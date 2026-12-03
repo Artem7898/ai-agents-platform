@@ -8,6 +8,8 @@ from django.urls import include, path
 from django.views.generic import RedirectView
 
 from src.console.ui import console
+from src.side_effects.urls import session_api_urlpatterns as effects_session_urls
+from src.side_effects.views import review_console
 
 
 def health_check(request):
@@ -36,9 +38,12 @@ urlpatterns = [
     path("admin/", admin.site.urls),
     path("health/", health_check, name="health-check"),
     path("ready/", readiness_check, name="readiness-check"),
+    path("api/v1/external-operations/", include("src.side_effects.urls")),
     path("api/v1/", include("src.api.drf.urls")),
     path("api/demo/triage/", include("src.triage.urls")),
+    path("console/api/external-operations/", include(effects_session_urls)),
     path("console/api/", include("src.console.urls")),
+    path("console/side-effects/", review_console, name="external-operation-review-console"),
     path("console/", console, name="console"),
     path("console/<path:path>", console, name="console-page"),
 ]

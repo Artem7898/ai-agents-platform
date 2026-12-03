@@ -1,0 +1,256 @@
+{
+  "application_git_sha": "0ab6edc44ff147621e746859e8dfc9e518420ac8",
+  "database_vendor": "postgresql",
+  "provider": "independent_synthetic_email_http_fixture",
+  "provider_storage": "SQLite outside the application PostgreSQL database",
+  "real_email_delivery": false,
+  "real_provider_guarantees_assessed": false,
+  "test_file": "tests/integration/test_side_effects_crash.py",
+  "test_file_sha256": "b1e6da235d8ee3c0cede34c18c09b2fae56ac5d2e252bc2f69d27d6182e36476",
+  "cases": [
+    {
+      "artifact": "test_authoritative_non_accepta0/non-acceptance-retry-evidence.json",
+      "sha256": "58d9b3aef3b331c02fc4a7ac442e9091e9ffd7e0198fcacfeda3288d34771f5e",
+      "result": {
+        "scenario": "authoritative_non_acceptance_then_reviewed_retry",
+        "operation_id": "d381e583-e764-4bff-919e-1596af07c7c8",
+        "state": "accepted",
+        "attempt_count": 2,
+        "provider_observations": {
+          "provider": "independent_synthetic_email_http_fixture",
+          "real_email_delivery": false,
+          "storage": "SQLite outside application PostgreSQL",
+          "provider_idempotency_enabled": false,
+          "requests": [
+            {
+              "endpoint": "/send",
+              "intent_key": "44cb879a-6adb-4038-98ae-9ad494bb2e17:notify:tool",
+              "payload_hash": "0ddc93da1a94cccb14450937856db776714331e515c9a2646664a9f0e5dfe548"
+            },
+            {
+              "endpoint": "/reconcile",
+              "intent_key": "44cb879a-6adb-4038-98ae-9ad494bb2e17:notify:tool",
+              "payload_hash": "0ddc93da1a94cccb14450937856db776714331e515c9a2646664a9f0e5dfe548"
+            },
+            {
+              "endpoint": "/send",
+              "intent_key": "44cb879a-6adb-4038-98ae-9ad494bb2e17:notify:tool",
+              "payload_hash": "0ddc93da1a94cccb14450937856db776714331e515c9a2646664a9f0e5dfe548"
+            }
+          ],
+          "send_requests": 2,
+          "reconcile_requests": 1,
+          "simulated_delivery_count": 1,
+          "receipts": [
+            {
+              "provider_reference": "4b284574-2362-4154-b3a6-16f1a0ac66b5",
+              "intent_key": "44cb879a-6adb-4038-98ae-9ad494bb2e17:notify:tool",
+              "payload_hash": "0ddc93da1a94cccb14450937856db776714331e515c9a2646664a9f0e5dfe548"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "artifact": "test_delayed_provider_lookup_n0/delayed-provider-evidence.json",
+      "sha256": "67a77c020e54d313289a540b4d616c43ac09e558bf4a80baeb29c13c77e92ae1",
+      "result": {
+        "scenario": "delayed_lookup_then_late_acceptance",
+        "lookup_response": "empty",
+        "queued_decision": "retry",
+        "decision_result": "superseded",
+        "operation_id": "f24ac883-b959-41e1-b3a8-7bf6a5038ac9",
+        "state": "accepted",
+        "provider_observations": {
+          "provider": "independent_synthetic_email_http_fixture",
+          "real_email_delivery": false,
+          "storage": "SQLite outside application PostgreSQL",
+          "provider_idempotency_enabled": false,
+          "requests": [
+            {
+              "endpoint": "/send",
+              "intent_key": "f6f83522-73e7-48fb-abba-b46df35c4b17:notify:tool",
+              "payload_hash": "124f082377b4bfd80fb74f4c4ac983ddff0f8b20be47a1758e60a221f59f32f4"
+            },
+            {
+              "endpoint": "/reconcile",
+              "intent_key": "f6f83522-73e7-48fb-abba-b46df35c4b17:notify:tool",
+              "payload_hash": "124f082377b4bfd80fb74f4c4ac983ddff0f8b20be47a1758e60a221f59f32f4"
+            },
+            {
+              "endpoint": "/reconcile",
+              "intent_key": "f6f83522-73e7-48fb-abba-b46df35c4b17:notify:tool",
+              "payload_hash": "124f082377b4bfd80fb74f4c4ac983ddff0f8b20be47a1758e60a221f59f32f4"
+            },
+            {
+              "endpoint": "/reconcile",
+              "intent_key": "f6f83522-73e7-48fb-abba-b46df35c4b17:notify:tool",
+              "payload_hash": "124f082377b4bfd80fb74f4c4ac983ddff0f8b20be47a1758e60a221f59f32f4"
+            }
+          ],
+          "send_requests": 1,
+          "reconcile_requests": 3,
+          "simulated_delivery_count": 1,
+          "receipts": [
+            {
+              "provider_reference": "48183ad1-84de-417d-a1ec-82217171a156",
+              "intent_key": "f6f83522-73e7-48fb-abba-b46df35c4b17:notify:tool",
+              "payload_hash": "124f082377b4bfd80fb74f4c4ac983ddff0f8b20be47a1758e60a221f59f32f4"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "artifact": "test_delayed_provider_lookup_n1/delayed-provider-evidence.json",
+      "sha256": "772a4e3488ff33804bb647d03db55e88fc4a12b214d4a1a39d648aec7809b7bf",
+      "result": {
+        "scenario": "delayed_lookup_then_late_acceptance",
+        "lookup_response": "unknown",
+        "queued_decision": "reconcile",
+        "decision_result": "superseded",
+        "operation_id": "3a5d7f67-e6e7-4e79-8f09-2f026c7c3af2",
+        "state": "accepted",
+        "provider_observations": {
+          "provider": "independent_synthetic_email_http_fixture",
+          "real_email_delivery": false,
+          "storage": "SQLite outside application PostgreSQL",
+          "provider_idempotency_enabled": false,
+          "requests": [
+            {
+              "endpoint": "/send",
+              "intent_key": "d333d141-7c95-423f-b415-77e6b75060b3:notify:tool",
+              "payload_hash": "d6ca2772b769679498ced3f92ba6fe9a289e82443b7ff169177585a265d46a7f"
+            },
+            {
+              "endpoint": "/reconcile",
+              "intent_key": "d333d141-7c95-423f-b415-77e6b75060b3:notify:tool",
+              "payload_hash": "d6ca2772b769679498ced3f92ba6fe9a289e82443b7ff169177585a265d46a7f"
+            },
+            {
+              "endpoint": "/reconcile",
+              "intent_key": "d333d141-7c95-423f-b415-77e6b75060b3:notify:tool",
+              "payload_hash": "d6ca2772b769679498ced3f92ba6fe9a289e82443b7ff169177585a265d46a7f"
+            },
+            {
+              "endpoint": "/reconcile",
+              "intent_key": "d333d141-7c95-423f-b415-77e6b75060b3:notify:tool",
+              "payload_hash": "d6ca2772b769679498ced3f92ba6fe9a289e82443b7ff169177585a265d46a7f"
+            }
+          ],
+          "send_requests": 1,
+          "reconcile_requests": 3,
+          "simulated_delivery_count": 1,
+          "receipts": [
+            {
+              "provider_reference": "020051ad-0444-4f7e-a98d-04a96c605d3a",
+              "intent_key": "d333d141-7c95-423f-b415-77e6b75060b3:notify:tool",
+              "payload_hash": "d6ca2772b769679498ced3f92ba6fe9a289e82443b7ff169177585a265d46a7f"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "artifact": "test_independent_provider_nega0/negative-control-evidence.json",
+      "sha256": "3e18c5cca11f5dde1327a4aa3fb147104f30652475763e606755514b33bd3113",
+      "result": {
+        "scenario": "unsafe_direct_replay_counter_control",
+        "provider": "independent_synthetic_email_http_fixture",
+        "real_email_delivery": false,
+        "storage": "SQLite outside application PostgreSQL",
+        "provider_idempotency_enabled": false,
+        "requests": [
+          {
+            "endpoint": "/send",
+            "intent_key": "negative-control-intent",
+            "payload_hash": "719fbe517d58d53cd8aedafb42f5113e52e139b3dd68ce8ba60625e8ec3f4955"
+          },
+          {
+            "endpoint": "/send",
+            "intent_key": "negative-control-intent",
+            "payload_hash": "719fbe517d58d53cd8aedafb42f5113e52e139b3dd68ce8ba60625e8ec3f4955"
+          }
+        ],
+        "send_requests": 2,
+        "reconcile_requests": 0,
+        "simulated_delivery_count": 2,
+        "receipts": [
+          {
+            "provider_reference": "96a7397a-72ee-41c4-8d9e-dcc834f69070",
+            "intent_key": "negative-control-intent",
+            "payload_hash": "719fbe517d58d53cd8aedafb42f5113e52e139b3dd68ce8ba60625e8ec3f4955"
+          },
+          {
+            "provider_reference": "0b4ae87f-609f-48a5-b7b3-627261043e71",
+            "intent_key": "negative-control-intent",
+            "payload_hash": "719fbe517d58d53cd8aedafb42f5113e52e139b3dd68ce8ba60625e8ec3f4955"
+          }
+        ]
+      }
+    },
+    {
+      "artifact": "test_provider_accepted_then_si0/side-effects-crash-evidence.json",
+      "sha256": "5a28c9614e5700954295fd4924562ac815866e85c3063a1ac9edc0bb1cfa38b0",
+      "result": {
+        "scenario": "accepted_then_sigkill_then_reconciliation",
+        "real_email_delivery": false,
+        "worker_signal": "SIGKILL",
+        "worker_returncode": -9,
+        "lease_expires_at": "2026-12-03T23:29:46.130569+00:00",
+        "database_state_or_clock_rewritten": false,
+        "operation_id": "fea0aac0-0196-4dd1-a8cc-9d9cbada418a",
+        "run_id": "625c26fb-fc36-4f10-ad75-ae3039998d56",
+        "intent_key": "625c26fb-fc36-4f10-ad75-ae3039998d56:notify:tool",
+        "state": "accepted",
+        "attempts": [
+          {
+            "attempt_no": 1,
+            "transport_outcome": "unknown",
+            "provider_reference": null,
+            "error_kind": "lease_expired"
+          }
+        ],
+        "provider_evidence": [
+          {
+            "finding": "accepted",
+            "event_type": "accepted",
+            "source": "reconciliation",
+            "provider_reference": "94a61e3d-287d-420e-adbb-92f41c9c9ced",
+            "is_authoritative": true,
+            "completeness_scope": "intent",
+            "evidence_hash": "c38933370d3a8d1fee37ece4bd8983287468f6f440cd0b03e0308eca4140ad16"
+          }
+        ],
+        "provider_observations": {
+          "provider": "independent_synthetic_email_http_fixture",
+          "real_email_delivery": false,
+          "storage": "SQLite outside application PostgreSQL",
+          "provider_idempotency_enabled": false,
+          "requests": [
+            {
+              "endpoint": "/send",
+              "intent_key": "625c26fb-fc36-4f10-ad75-ae3039998d56:notify:tool",
+              "payload_hash": "cd9ef48cdffd46410634aebce0b70793e4b3c176f216760bdf4592b2ba2359d6"
+            },
+            {
+              "endpoint": "/reconcile",
+              "intent_key": "625c26fb-fc36-4f10-ad75-ae3039998d56:notify:tool",
+              "payload_hash": "cd9ef48cdffd46410634aebce0b70793e4b3c176f216760bdf4592b2ba2359d6"
+            }
+          ],
+          "send_requests": 1,
+          "reconcile_requests": 1,
+          "simulated_delivery_count": 1,
+          "receipts": [
+            {
+              "provider_reference": "94a61e3d-287d-420e-adbb-92f41c9c9ced",
+              "intent_key": "625c26fb-fc36-4f10-ad75-ae3039998d56:notify:tool",
+              "payload_hash": "cd9ef48cdffd46410634aebce0b70793e4b3c176f216760bdf4592b2ba2359d6"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
