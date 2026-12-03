@@ -50,6 +50,12 @@ def main() -> None:
                 "import config.asgi; import src.runs.executor; "
                 "import src.gguf.artifacts; import src.gguf.pilot; "
                 "import src.billing.services; import src.billing.api; "
+                "import src.side_effects.services; import src.side_effects.worker; "
+                "from django.template.loader import get_template; "
+                "get_template('side_effects/review.html'); "
+                "from src.agents.tool_registry import ToolRegistry; "
+                "assert not any(s.name == 'record_demo_email_intent' "
+                "for s in ToolRegistry.get_specs()), 'Opt-in tool enabled by default'; "
                 "import src.console.ui; from pathlib import Path; "
                 "ui_root = Path(src.console.ui.__file__).parent / 'static' / 'console'; "
                 "assert (ui_root / 'index.html').is_file(), 'Build the console before packaging'; "
@@ -59,6 +65,24 @@ def main() -> None:
                 "assert (ui_root / 'licenses' / 'Inter-OFL.txt').is_file(), 'Font license missing'; "
                 "print('wheel console assets smoke passed'); "
                 "print('wheel base import smoke passed')",
+            ],
+            cwd=root,
+            check=True,
+        )
+        subprocess.run(
+            [
+                str(python),
+                "-I",
+                "-c",
+                "import os; os.environ['DJANGO_SETTINGS_MODULE'] = 'config.settings.test'; "
+                "os.environ['SIDE_EFFECTS_ENABLED'] = 'true'; "
+                "import django; django.setup(); "
+                "from src.agents.tool_registry import ToolRegistry; "
+                "tool = next(s for s in ToolRegistry.get_specs() "
+                "if s.name == 'record_demo_email_intent'); "
+                "assert 'context' not in tool.parameters_schema['properties']; "
+                "import src.side_effects.tools; "
+                "print('wheel opt-in external operation tool smoke passed')",
             ],
             cwd=root,
             check=True,

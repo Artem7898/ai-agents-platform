@@ -29,6 +29,10 @@ The [ticket triage acceptance scenario](docs/triage-demo.md) connects a local mu
 
 The walkthrough shows agent creation, workflow configuration, Confirmar / Corregir and worker recovery without a duplicate record. It has Russian captions and no audio. LLM responses are simulated and labeled throughout; the application, PostgreSQL, workflow and worker restart are real. UI actions are scripted and all tickets are fictional. This recording does not assess a real model's quality.
 
+## External-operation recovery
+
+The optional [external-operation ledger](docs/side-effects.md) records logical intents, attempts, provider evidence and versioned review decisions separately from workflow commands. It preserves unknown outcomes after a crash and reconciles before a permitted retry; strict policy does not treat missing provider records as proof of rejection. The feature is disabled by default and initially uses a local fake-email protocol with synthetic data. It does not send real email or payments. Existing outbox, workflow and triage contracts are preserved. See the [ADR](docs/adr/side-effect-outcome-uncertainty.md) for evidence requirements and the limits of local fencing.
+
 ## Local setup
 
 Install [uv](https://docs.astral.sh/uv/), Node.js 24 and Docker with Compose, then:
