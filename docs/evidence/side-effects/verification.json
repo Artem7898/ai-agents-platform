@@ -1,0 +1,63 @@
+{
+  "verified_at": "2026-12-04T02:33:41.656865+03:00",
+  "application_git_sha": "0ab6edc44ff147621e746859e8dfc9e518420ac8",
+  "base_main_sha": "6d3517b4e5586d6051218ab981ff8cfc631057c6",
+  "feature_enabled_by_default": false,
+  "policy_default": "strict",
+  "baseline": {
+    "checkout_sha": "90c6000a50f90cc2d749f91bbd6edcab2453ed90",
+    "application_source_matches_base_main": true,
+    "test_files": [
+      "tests/integration/test_outbox.py",
+      "tests/integration/test_triage_harness.py"
+    ],
+    "passed": 20,
+    "duration_seconds": 55.52
+  },
+  "full_regression": {
+    "database_vendor": "postgresql",
+    "browser_tests_enabled": true,
+    "passed": 1291,
+    "new_side_effect_tests": 198,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "duration_seconds": 208.031,
+    "junit_sha256": "5ad6959b8628953a5bf8b8642237301be69c2b41be1f58135dad4a331c426923",
+    "command": "CONSOLE_BROWSER_TESTS=1 DJANGO_SETTINGS_MODULE=config.settings.test uv run --frozen --all-extras pytest -q"
+  },
+  "frontend": {
+    "unit_tests_passed": 38,
+    "build": "passed",
+    "typecheck": "passed as part of build",
+    "format": "passed"
+  },
+  "checks": {
+    "ruff": "passed",
+    "pyright": "0 errors, 0 warnings",
+    "django_system_check": "passed",
+    "migration_consistency": "No changes detected",
+    "isolated_wheel_base_imports": "passed",
+    "isolated_wheel_cloud_extras": "passed",
+    "isolated_wheel_opt_in_tool": "passed",
+    "wheel_app_bytes_match_source": true
+  },
+  "wheel_sha256": "447ea6cb9fb7edd873b91a336b25ce0b2e547df9669f2014203fe012292a40f9",
+  "unchanged_core_paths": [
+    "src/runs",
+    "src/triage",
+    "src/billing",
+    "src/agents",
+    "frontend/src",
+    "pyproject.toml",
+    "uv.lock"
+  ],
+  "real_email_delivery": false,
+  "real_payment_calls": false,
+  "limitations": [
+    "Only the configured local synthetic provider is implemented.",
+    "Acceptance is distinct from delivery or reading.",
+    "Provider-side guarantees are required to close the final local-check/network-call race.",
+    "Real-provider integration, operational alerts/SLA and external validation remain follow-up work."
+  ]
+}
