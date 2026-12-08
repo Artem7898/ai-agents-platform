@@ -33,6 +33,8 @@ The walkthrough shows agent creation, workflow configuration, Confirmar / Correg
 
 The optional [external-operation ledger](docs/side-effects.md) records logical intents, attempts, provider evidence and versioned review decisions separately from workflow commands. It preserves unknown outcomes after a crash and reconciles before a permitted retry; strict policy does not treat missing provider records as proof of rejection. The feature is disabled by default and initially uses a local fake-email protocol with synthetic data. It does not send real email or payments. Existing outbox, workflow and triage contracts are preserved. See the [ADR](docs/adr/side-effect-outcome-uncertainty.md) for evidence requirements and the limits of local fencing.
 
+[Recovery Safety + Independent Evidence + Human-Centered UX audit](docs/audits/recovery-evidence-ux.md) separates existing functionality, completed gaps and deferred real-provider work. The optional path adds a versioned transition journal, fresh-proof collector/offline verifier, clearer operator review and read-only overdue monitoring. [Reproduce the local proof](docs/recovery-evidence-demo.md); it checks a separate synthetic receiver and does not certify real email delivery.
+
 ## Local setup
 
 Install [uv](https://docs.astral.sh/uv/), Node.js 24 and Docker with Compose, then:

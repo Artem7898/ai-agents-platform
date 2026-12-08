@@ -50,6 +50,7 @@ import {
 import { DashboardProvider, useDashboard } from "./lib/dashboard";
 import { NewRunProvider, useNewRun } from "./lib/run-dialog";
 import { useSession } from "./lib/session";
+import { RecoveryReviewLink } from "./components/RecoveryReviewLink";
 const Dashboard = lazy(() => import("./pages/Dashboard"));
 const Agents = lazy(() => import("./pages/Agents"));
 const Workflows = lazy(() => import("./pages/Workflows"));
@@ -432,6 +433,9 @@ function Layout() {
               <span>{item.label}</span>
             </NavLink>
           ))}
+          <RecoveryReviewLink
+            enabled={session.capabilities.side_effects_enabled === true}
+          />
         </nav>
         <div className="sidebar-bottom">
           <Link className="sidebar-health" to="/observability">

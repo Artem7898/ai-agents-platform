@@ -1,0 +1,162 @@
+{
+  "scenario": "delayed_lookup_then_late_acceptance",
+  "lookup_response": "empty",
+  "queued_decision": "retry",
+  "decision_result": "superseded",
+  "operation_id": "c06d6382-1125-4f71-b00b-24a35c616474",
+  "state": "accepted",
+  "provider_observations": {
+    "provider": "independent_synthetic_email_http_fixture",
+    "real_email_delivery": false,
+    "storage": "SQLite outside application PostgreSQL",
+    "provider_idempotency_enabled": false,
+    "requests": [
+      {
+        "endpoint": "/send",
+        "intent_key": "2fc1dadd-1c76-4e6b-a2b1-0ff09b436e73:notify:tool",
+        "payload_hash": "bc48a7082e477a8425b8486864aee8532b5122cc1e63104d0c7e23c3d91e931e"
+      },
+      {
+        "endpoint": "/reconcile",
+        "intent_key": "2fc1dadd-1c76-4e6b-a2b1-0ff09b436e73:notify:tool",
+        "payload_hash": "bc48a7082e477a8425b8486864aee8532b5122cc1e63104d0c7e23c3d91e931e"
+      },
+      {
+        "endpoint": "/reconcile",
+        "intent_key": "2fc1dadd-1c76-4e6b-a2b1-0ff09b436e73:notify:tool",
+        "payload_hash": "bc48a7082e477a8425b8486864aee8532b5122cc1e63104d0c7e23c3d91e931e"
+      },
+      {
+        "endpoint": "/reconcile",
+        "intent_key": "2fc1dadd-1c76-4e6b-a2b1-0ff09b436e73:notify:tool",
+        "payload_hash": "bc48a7082e477a8425b8486864aee8532b5122cc1e63104d0c7e23c3d91e931e"
+      }
+    ],
+    "send_requests": 1,
+    "reconcile_requests": 3,
+    "simulated_delivery_count": 1,
+    "receipts": [
+      {
+        "provider_reference": "299f7218-9ea5-418e-a07d-70589629706c",
+        "intent_key": "2fc1dadd-1c76-4e6b-a2b1-0ff09b436e73:notify:tool",
+        "payload_hash": "bc48a7082e477a8425b8486864aee8532b5122cc1e63104d0c7e23c3d91e931e",
+        "accepted_at": "2026-12-08T14:02:19.186448+00:00"
+      }
+    ]
+  },
+  "operation_trace": {
+    "operation_id": "c06d6382-1125-4f71-b00b-24a35c616474",
+    "run_id": "2fc1dadd-1c76-4e6b-a2b1-0ff09b436e73",
+    "node_id": "notify",
+    "intent_key": "2fc1dadd-1c76-4e6b-a2b1-0ff09b436e73:notify:tool",
+    "payload_hash": "bc48a7082e477a8425b8486864aee8532b5122cc1e63104d0c7e23c3d91e931e",
+    "provider_binding_hash": "dca0160d23f60a1fd45f587edaf4bb63776d04da18cd39aaefeb307a25a2eed0",
+    "provider_reference": "299f7218-9ea5-418e-a07d-70589629706c",
+    "state": "accepted",
+    "state_version": 9,
+    "transitions_complete": true,
+    "history_origin": "created",
+    "transitions": [
+      {
+        "state_version": 0,
+        "from_state": null,
+        "to_state": "intent_recorded",
+        "reason_code": "intent_recorded",
+        "payload_hash": "bc48a7082e477a8425b8486864aee8532b5122cc1e63104d0c7e23c3d91e931e",
+        "provider_binding_hash": "dca0160d23f60a1fd45f587edaf4bb63776d04da18cd39aaefeb307a25a2eed0",
+        "provider_reference": null,
+        "created_at": "2026-12-08T14:02:18.478667+00:00"
+      },
+      {
+        "state_version": 1,
+        "from_state": "intent_recorded",
+        "to_state": "dispatching",
+        "reason_code": "dispatch_claimed",
+        "payload_hash": "bc48a7082e477a8425b8486864aee8532b5122cc1e63104d0c7e23c3d91e931e",
+        "provider_binding_hash": "dca0160d23f60a1fd45f587edaf4bb63776d04da18cd39aaefeb307a25a2eed0",
+        "provider_reference": null,
+        "created_at": "2026-12-08T14:02:19.096935+00:00"
+      },
+      {
+        "state_version": 2,
+        "from_state": "dispatching",
+        "to_state": "outcome_unknown",
+        "reason_code": "lease_expired",
+        "payload_hash": "bc48a7082e477a8425b8486864aee8532b5122cc1e63104d0c7e23c3d91e931e",
+        "provider_binding_hash": "dca0160d23f60a1fd45f587edaf4bb63776d04da18cd39aaefeb307a25a2eed0",
+        "provider_reference": null,
+        "created_at": "2026-12-08T14:02:22.738393+00:00"
+      },
+      {
+        "state_version": 3,
+        "from_state": "outcome_unknown",
+        "to_state": "reconciling",
+        "reason_code": "reconciliation_claimed",
+        "payload_hash": "bc48a7082e477a8425b8486864aee8532b5122cc1e63104d0c7e23c3d91e931e",
+        "provider_binding_hash": "dca0160d23f60a1fd45f587edaf4bb63776d04da18cd39aaefeb307a25a2eed0",
+        "provider_reference": null,
+        "created_at": "2026-12-08T14:02:22.742297+00:00"
+      },
+      {
+        "state_version": 4,
+        "from_state": "reconciling",
+        "to_state": "review_required",
+        "reason_code": "reconciliation_observed",
+        "payload_hash": "bc48a7082e477a8425b8486864aee8532b5122cc1e63104d0c7e23c3d91e931e",
+        "provider_binding_hash": "dca0160d23f60a1fd45f587edaf4bb63776d04da18cd39aaefeb307a25a2eed0",
+        "provider_reference": null,
+        "created_at": "2026-12-08T14:02:22.843212+00:00"
+      },
+      {
+        "state_version": 5,
+        "from_state": "review_required",
+        "to_state": "reconciling",
+        "reason_code": "reconciliation_claimed",
+        "payload_hash": "bc48a7082e477a8425b8486864aee8532b5122cc1e63104d0c7e23c3d91e931e",
+        "provider_binding_hash": "dca0160d23f60a1fd45f587edaf4bb63776d04da18cd39aaefeb307a25a2eed0",
+        "provider_reference": null,
+        "created_at": "2026-12-08T14:02:23.539550+00:00"
+      },
+      {
+        "state_version": 6,
+        "from_state": "reconciling",
+        "to_state": "review_required",
+        "reason_code": "reconciliation_observed",
+        "payload_hash": "bc48a7082e477a8425b8486864aee8532b5122cc1e63104d0c7e23c3d91e931e",
+        "provider_binding_hash": "dca0160d23f60a1fd45f587edaf4bb63776d04da18cd39aaefeb307a25a2eed0",
+        "provider_reference": null,
+        "created_at": "2026-12-08T14:02:23.621678+00:00"
+      },
+      {
+        "state_version": 7,
+        "from_state": "review_required",
+        "to_state": "retry_authorized",
+        "reason_code": "review_queued",
+        "payload_hash": "bc48a7082e477a8425b8486864aee8532b5122cc1e63104d0c7e23c3d91e931e",
+        "provider_binding_hash": "dca0160d23f60a1fd45f587edaf4bb63776d04da18cd39aaefeb307a25a2eed0",
+        "provider_reference": null,
+        "created_at": "2026-12-08T14:02:23.805698+00:00"
+      },
+      {
+        "state_version": 8,
+        "from_state": "retry_authorized",
+        "to_state": "reconciling",
+        "reason_code": "reconciliation_claimed",
+        "payload_hash": "bc48a7082e477a8425b8486864aee8532b5122cc1e63104d0c7e23c3d91e931e",
+        "provider_binding_hash": "dca0160d23f60a1fd45f587edaf4bb63776d04da18cd39aaefeb307a25a2eed0",
+        "provider_reference": null,
+        "created_at": "2026-12-08T14:02:24.286138+00:00"
+      },
+      {
+        "state_version": 9,
+        "from_state": "reconciling",
+        "to_state": "accepted",
+        "reason_code": "reconciliation_observed",
+        "payload_hash": "bc48a7082e477a8425b8486864aee8532b5122cc1e63104d0c7e23c3d91e931e",
+        "provider_binding_hash": "dca0160d23f60a1fd45f587edaf4bb63776d04da18cd39aaefeb307a25a2eed0",
+        "provider_reference": "299f7218-9ea5-418e-a07d-70589629706c",
+        "created_at": "2026-12-08T14:02:24.370338+00:00"
+      }
+    ]
+  }
+}

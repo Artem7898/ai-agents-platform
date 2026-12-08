@@ -1,0 +1,144 @@
+{
+  "scenario": "accepted_then_sigkill_then_reconciliation",
+  "real_email_delivery": false,
+  "worker_signal": "SIGKILL",
+  "worker_returncode": -9,
+  "lease_expires_at": "2026-12-08T14:02:16.903879+00:00",
+  "killed_at": "2026-12-08T14:02:14.014615+00:00",
+  "before_crash": {
+    "operation_id": "bbb29953-4650-4492-a48b-d09cae0a70da",
+    "run_id": "32c408ce-5705-40d1-a271-72b4ec16b63e",
+    "node_id": "notify",
+    "intent_key": "32c408ce-5705-40d1-a271-72b4ec16b63e:notify:tool",
+    "payload_hash": "573c99b945809b769820b721f29220d0741e9e447c133c62d0e1e09a50d1f7e1",
+    "provider_binding_hash": "529e2598a363e70aa81b17da944f0f0d111c749ba79fa9c38660e135ebef989d",
+    "state": "dispatching",
+    "state_version": 1,
+    "provider_reference": null,
+    "attempt_count": 1,
+    "lease_expires_at": "2026-12-08T14:02:16.903879+00:00"
+  },
+  "worker_log": {
+    "file": "logs/killed-worker.log",
+    "sha256": "b443a85eabe428a069d4ddc1359ead2c773625b5f60405920097dd6ad3ff38a7"
+  },
+  "replacement_started_at": "2026-12-08T14:02:16.914907+00:00",
+  "database_state_or_clock_rewritten": false,
+  "operation_id": "bbb29953-4650-4492-a48b-d09cae0a70da",
+  "run_id": "32c408ce-5705-40d1-a271-72b4ec16b63e",
+  "intent_key": "32c408ce-5705-40d1-a271-72b4ec16b63e:notify:tool",
+  "state": "accepted",
+  "attempts": [
+    {
+      "attempt_no": 1,
+      "transport_outcome": "unknown",
+      "provider_reference": null,
+      "error_kind": "lease_expired"
+    }
+  ],
+  "provider_evidence": [
+    {
+      "finding": "accepted",
+      "event_type": "accepted",
+      "source": "reconciliation",
+      "provider_reference": "c59ad09d-17b7-417e-8763-338b4d4dbada",
+      "is_authoritative": true,
+      "completeness_scope": "intent",
+      "evidence_hash": "d30d03eaff0e0a61d8b25126c4bafa0acb9fb350e341b5453be192bdce95caf2"
+    }
+  ],
+  "provider_observations": {
+    "provider": "independent_synthetic_email_http_fixture",
+    "real_email_delivery": false,
+    "storage": "SQLite outside application PostgreSQL",
+    "provider_idempotency_enabled": false,
+    "requests": [
+      {
+        "endpoint": "/send",
+        "intent_key": "32c408ce-5705-40d1-a271-72b4ec16b63e:notify:tool",
+        "payload_hash": "573c99b945809b769820b721f29220d0741e9e447c133c62d0e1e09a50d1f7e1"
+      },
+      {
+        "endpoint": "/reconcile",
+        "intent_key": "32c408ce-5705-40d1-a271-72b4ec16b63e:notify:tool",
+        "payload_hash": "573c99b945809b769820b721f29220d0741e9e447c133c62d0e1e09a50d1f7e1"
+      }
+    ],
+    "send_requests": 1,
+    "reconcile_requests": 1,
+    "simulated_delivery_count": 1,
+    "receipts": [
+      {
+        "provider_reference": "c59ad09d-17b7-417e-8763-338b4d4dbada",
+        "intent_key": "32c408ce-5705-40d1-a271-72b4ec16b63e:notify:tool",
+        "payload_hash": "573c99b945809b769820b721f29220d0741e9e447c133c62d0e1e09a50d1f7e1",
+        "accepted_at": "2026-12-08T14:02:14.010648+00:00"
+      }
+    ]
+  },
+  "operation_trace": {
+    "operation_id": "bbb29953-4650-4492-a48b-d09cae0a70da",
+    "run_id": "32c408ce-5705-40d1-a271-72b4ec16b63e",
+    "node_id": "notify",
+    "intent_key": "32c408ce-5705-40d1-a271-72b4ec16b63e:notify:tool",
+    "payload_hash": "573c99b945809b769820b721f29220d0741e9e447c133c62d0e1e09a50d1f7e1",
+    "provider_binding_hash": "529e2598a363e70aa81b17da944f0f0d111c749ba79fa9c38660e135ebef989d",
+    "provider_reference": "c59ad09d-17b7-417e-8763-338b4d4dbada",
+    "state": "accepted",
+    "state_version": 4,
+    "transitions_complete": true,
+    "history_origin": "created",
+    "transitions": [
+      {
+        "state_version": 0,
+        "from_state": null,
+        "to_state": "intent_recorded",
+        "reason_code": "intent_recorded",
+        "payload_hash": "573c99b945809b769820b721f29220d0741e9e447c133c62d0e1e09a50d1f7e1",
+        "provider_binding_hash": "529e2598a363e70aa81b17da944f0f0d111c749ba79fa9c38660e135ebef989d",
+        "provider_reference": null,
+        "created_at": "2026-12-08T14:02:13.332261+00:00"
+      },
+      {
+        "state_version": 1,
+        "from_state": "intent_recorded",
+        "to_state": "dispatching",
+        "reason_code": "dispatch_claimed",
+        "payload_hash": "573c99b945809b769820b721f29220d0741e9e447c133c62d0e1e09a50d1f7e1",
+        "provider_binding_hash": "529e2598a363e70aa81b17da944f0f0d111c749ba79fa9c38660e135ebef989d",
+        "provider_reference": null,
+        "created_at": "2026-12-08T14:02:13.908777+00:00"
+      },
+      {
+        "state_version": 2,
+        "from_state": "dispatching",
+        "to_state": "outcome_unknown",
+        "reason_code": "lease_expired",
+        "payload_hash": "573c99b945809b769820b721f29220d0741e9e447c133c62d0e1e09a50d1f7e1",
+        "provider_binding_hash": "529e2598a363e70aa81b17da944f0f0d111c749ba79fa9c38660e135ebef989d",
+        "provider_reference": null,
+        "created_at": "2026-12-08T14:02:17.472775+00:00"
+      },
+      {
+        "state_version": 3,
+        "from_state": "outcome_unknown",
+        "to_state": "reconciling",
+        "reason_code": "reconciliation_claimed",
+        "payload_hash": "573c99b945809b769820b721f29220d0741e9e447c133c62d0e1e09a50d1f7e1",
+        "provider_binding_hash": "529e2598a363e70aa81b17da944f0f0d111c749ba79fa9c38660e135ebef989d",
+        "provider_reference": null,
+        "created_at": "2026-12-08T14:02:17.477014+00:00"
+      },
+      {
+        "state_version": 4,
+        "from_state": "reconciling",
+        "to_state": "accepted",
+        "reason_code": "reconciliation_observed",
+        "payload_hash": "573c99b945809b769820b721f29220d0741e9e447c133c62d0e1e09a50d1f7e1",
+        "provider_binding_hash": "529e2598a363e70aa81b17da944f0f0d111c749ba79fa9c38660e135ebef989d",
+        "provider_reference": "c59ad09d-17b7-417e-8763-338b4d4dbada",
+        "created_at": "2026-12-08T14:02:17.576043+00:00"
+      }
+    ]
+  }
+}

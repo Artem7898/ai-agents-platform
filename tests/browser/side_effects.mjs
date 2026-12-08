@@ -33,7 +33,7 @@ try {
   const stale = await context.newPage();
   const url = `${config.base_url}/console/side-effects/?operation_id=${config.operation_id}`;
   for (const page of [first, stale]) {
-    const response = await page.goto(url);
+    const response = await page.goto(`${url}&queued=1`);
     assert.equal(response.status(), 200);
     await page
       .getByRole("heading", { name: "Внешние операции", exact: true })
@@ -44,6 +44,16 @@ try {
     );
     assert.ok(
       await page.locator('input[name="csrfmiddlewaretoken"]').inputValue(),
+    );
+    assert.equal(await page.getByRole("status").count(), 0);
+    assert.equal(
+      await page.locator('option[value="retry"]').isDisabled(),
+      true,
+    );
+    assert.ok(await page.locator(".snapshot time").getAttribute("datetime"));
+    assert.match(
+      await page.locator("body").innerText(),
+      /Последнее авторитетное подтверждение/,
     );
   }
   fs.mkdirSync(config.output, { recursive: true });
@@ -56,6 +66,8 @@ try {
     .fill("Check fresh provider evidence.");
   await first.getByRole("button", { name: "Записать решение" }).click();
   await first.getByRole("status").waitFor();
+  assert.match(first.url(), /decision_id=/);
+  assert.ok(!first.url().includes("queued=1"));
   assert.match(
     await first.getByRole("status").innerText(),
     /Нажатие кнопки само по себе не отправляет/,
@@ -75,6 +87,16 @@ try {
     await stale.getByRole("alert").innerText(),
     /Состояние изменилось/,
   );
+  assert.equal(
+    await stale
+      .getByLabel("Обоснование без персональных данных и секретов")
+      .inputValue(),
+    "Stale tab must not authorize another attempt.",
+  );
+  assert.equal(
+    await stale.getByLabel("Действие", { exact: true }).inputValue(),
+    "",
+  );
 
   await first.setViewportSize({ width: 390, height: 844 });
   await first.goto(url);
@@ -87,6 +109,21 @@ try {
     path: path.join(config.output, "side-effects-mobile.png"),
     fullPage: true,
   });
+  await first.getByLabel("Действие", { exact: true }).selectOption("hold");
+  await first
+    .getByLabel("Обоснование без персональных данных и секретов")
+    .fill("Hold this synthetic operation while reviewing its evidence.");
+  await first.getByRole("button", { name: "Записать решение" }).click();
+  await first.getByRole("status").waitFor();
+  assert.match(
+    await first.getByRole("status").innerText(),
+    /Удержание сохранено/,
+  );
+  assert.ok(
+    !(await first.getByRole("status").innerText()).includes(
+      "ожидает проверки worker",
+    ),
+  );
   console.log(
     JSON.stringify({
       native_browser_form: true,
@@ -94,6 +131,9 @@ try {
       stale_tab_http_status: 409,
       full_recipient_hidden: true,
       mobile_overflow: false,
+      forged_flash_ignored: true,
+      reason_preserved_on_stale: true,
+      hold_feedback_verified: true,
     }),
   );
 } finally {

@@ -1,0 +1,63 @@
+{
+  "verified_at": "2026-12-08T17:08:25.239181+03:00",
+  "audit_document_sha256": "d1066dbd0fb3db011e2f6383054f462eec0380e2fcc6b169389e17fb62742a23",
+  "base_main_sha": "e1c614d54b2699700d577142b75bcef866b51c60",
+  "application_git_sha": "cc7365da400732ba22be6998a9b14d29f9b03567",
+  "baseline": {
+    "application_checkout_sha": "0e36b2892a171b8120884bd5d1795f0c096f2200",
+    "matches_base_main_application": true,
+    "passed": 218,
+    "duration_seconds": 101.26
+  },
+  "reproduced_safety_regressions_on_base": 2,
+  "full_regression": {
+    "database_vendor": "postgresql",
+    "browser_tests_enabled": true,
+    "passed": 1426,
+    "new_python_tests": 135,
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "duration_seconds": 227.011,
+    "command": "CONSOLE_BROWSER_TESTS=1 DJANGO_SETTINGS_MODULE=config.settings.test uv run --frozen --all-extras pytest -q"
+  },
+  "frontend": {
+    "passed": 40,
+    "new_tests": 2,
+    "build_typecheck": "passed",
+    "format": "passed"
+  },
+  "checks": {
+    "ruff": "passed",
+    "pyright": "0 errors, 0 warnings",
+    "migration_consistency": "No changes detected",
+    "isolated_wheel": "base/cloud-extra/feature-on imports, commands and template passed",
+    "wheel_source_bytes_match": true
+  },
+  "wheel_sha256": "5365050a63f39cfb1565c6611b50355f9a363e3802d4feb6b0d989a4bba9574e",
+  "fresh_proof": {
+    "cases": 5,
+    "source_dirty": false,
+    "offline_verification": "passed outside checkout with pinned manifest digest",
+    "manifest_sha256": "8d2331a30c26f2099e121eb4c8421c09046529650d65b2401f0bdcd7c72248e2",
+    "independent_receiver": "HTTP fixture with SQLite outside application PostgreSQL",
+    "real_email_delivery": false,
+    "external_attestation": false
+  },
+  "unchanged_core_paths": [
+    "src/runs",
+    "src/triage",
+    "src/agents",
+    "src/billing",
+    "pyproject.toml",
+    "uv.lock"
+  ],
+  "feature_enabled_by_default": false,
+  "real_provider_pilot": "deferred by explicit user decision",
+  "external_notifications_sent": false,
+  "external_peer_review_performed": false,
+  "kumomta": {
+    "source_review_sha": "b6034bb762e9f6343d8e0f5bca50178148e3086e",
+    "smtp_runtime_tested": false
+  }
+}

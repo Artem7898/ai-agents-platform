@@ -130,3 +130,5 @@ def test_review_console_native_browser_post_stale_tab_and_mobile(
     assert operation.attempt_count == 0
     assert HumanDecision.objects.filter(operation=operation, result="queued").count() == 1
     assert HumanDecision.objects.filter(operation=operation, result="stale").count() == 1
+    assert HumanDecision.objects.filter(operation=operation, result="held").count() == 1
+    assert operation.state == "held"

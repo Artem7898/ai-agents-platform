@@ -1,0 +1,145 @@
+{
+  "scenario": "authoritative_non_acceptance_then_reviewed_retry",
+  "operation_id": "e43f214e-cbf3-4338-8f45-9eb72cc6c7c2",
+  "state": "accepted",
+  "attempt_count": 2,
+  "provider_observations": {
+    "provider": "independent_synthetic_email_http_fixture",
+    "real_email_delivery": false,
+    "storage": "SQLite outside application PostgreSQL",
+    "provider_idempotency_enabled": false,
+    "requests": [
+      {
+        "endpoint": "/send",
+        "intent_key": "617f19a6-5d38-419b-97d4-cb9d5883e7fd:notify:tool",
+        "payload_hash": "6f52e3d4e9c8769aed3ac24de6568e69aeeb3a02d6f54cbee27147ddb20ead57"
+      },
+      {
+        "endpoint": "/reconcile",
+        "intent_key": "617f19a6-5d38-419b-97d4-cb9d5883e7fd:notify:tool",
+        "payload_hash": "6f52e3d4e9c8769aed3ac24de6568e69aeeb3a02d6f54cbee27147ddb20ead57"
+      },
+      {
+        "endpoint": "/send",
+        "intent_key": "617f19a6-5d38-419b-97d4-cb9d5883e7fd:notify:tool",
+        "payload_hash": "6f52e3d4e9c8769aed3ac24de6568e69aeeb3a02d6f54cbee27147ddb20ead57"
+      }
+    ],
+    "send_requests": 2,
+    "reconcile_requests": 1,
+    "simulated_delivery_count": 1,
+    "receipts": [
+      {
+        "provider_reference": "9a5ee73a-349f-4193-b154-4c13a05ebf38",
+        "intent_key": "617f19a6-5d38-419b-97d4-cb9d5883e7fd:notify:tool",
+        "payload_hash": "6f52e3d4e9c8769aed3ac24de6568e69aeeb3a02d6f54cbee27147ddb20ead57",
+        "accepted_at": "2026-12-08T14:02:32.665567+00:00"
+      }
+    ]
+  },
+  "operation_trace": {
+    "operation_id": "e43f214e-cbf3-4338-8f45-9eb72cc6c7c2",
+    "run_id": "617f19a6-5d38-419b-97d4-cb9d5883e7fd",
+    "node_id": "notify",
+    "intent_key": "617f19a6-5d38-419b-97d4-cb9d5883e7fd:notify:tool",
+    "payload_hash": "6f52e3d4e9c8769aed3ac24de6568e69aeeb3a02d6f54cbee27147ddb20ead57",
+    "provider_binding_hash": "6fc6257c42705c87a2486643c2ae2b3a1749c842fa88a5dd5b5711b7c2108d73",
+    "provider_reference": "9a5ee73a-349f-4193-b154-4c13a05ebf38",
+    "state": "accepted",
+    "state_version": 8,
+    "transitions_complete": true,
+    "history_origin": "created",
+    "transitions": [
+      {
+        "state_version": 0,
+        "from_state": null,
+        "to_state": "intent_recorded",
+        "reason_code": "intent_recorded",
+        "payload_hash": "6f52e3d4e9c8769aed3ac24de6568e69aeeb3a02d6f54cbee27147ddb20ead57",
+        "provider_binding_hash": "6fc6257c42705c87a2486643c2ae2b3a1749c842fa88a5dd5b5711b7c2108d73",
+        "provider_reference": null,
+        "created_at": "2026-12-08T14:02:31.306513+00:00"
+      },
+      {
+        "state_version": 1,
+        "from_state": "intent_recorded",
+        "to_state": "dispatching",
+        "reason_code": "dispatch_claimed",
+        "payload_hash": "6f52e3d4e9c8769aed3ac24de6568e69aeeb3a02d6f54cbee27147ddb20ead57",
+        "provider_binding_hash": "6fc6257c42705c87a2486643c2ae2b3a1749c842fa88a5dd5b5711b7c2108d73",
+        "provider_reference": null,
+        "created_at": "2026-12-08T14:02:31.786915+00:00"
+      },
+      {
+        "state_version": 2,
+        "from_state": "dispatching",
+        "to_state": "not_accepted_proven",
+        "reason_code": "dispatch_observed",
+        "payload_hash": "6f52e3d4e9c8769aed3ac24de6568e69aeeb3a02d6f54cbee27147ddb20ead57",
+        "provider_binding_hash": "6fc6257c42705c87a2486643c2ae2b3a1749c842fa88a5dd5b5711b7c2108d73",
+        "provider_reference": null,
+        "created_at": "2026-12-08T14:02:31.873197+00:00"
+      },
+      {
+        "state_version": 3,
+        "from_state": "not_accepted_proven",
+        "to_state": "retry_authorized",
+        "reason_code": "review_queued",
+        "payload_hash": "6f52e3d4e9c8769aed3ac24de6568e69aeeb3a02d6f54cbee27147ddb20ead57",
+        "provider_binding_hash": "6fc6257c42705c87a2486643c2ae2b3a1749c842fa88a5dd5b5711b7c2108d73",
+        "provider_reference": null,
+        "created_at": "2026-12-08T14:02:32.021580+00:00"
+      },
+      {
+        "state_version": 4,
+        "from_state": "retry_authorized",
+        "to_state": "reconciling",
+        "reason_code": "reconciliation_claimed",
+        "payload_hash": "6f52e3d4e9c8769aed3ac24de6568e69aeeb3a02d6f54cbee27147ddb20ead57",
+        "provider_binding_hash": "6fc6257c42705c87a2486643c2ae2b3a1749c842fa88a5dd5b5711b7c2108d73",
+        "provider_reference": null,
+        "created_at": "2026-12-08T14:02:32.533471+00:00"
+      },
+      {
+        "state_version": 5,
+        "from_state": "reconciling",
+        "to_state": "not_accepted_proven",
+        "reason_code": "reconciliation_observed",
+        "payload_hash": "6f52e3d4e9c8769aed3ac24de6568e69aeeb3a02d6f54cbee27147ddb20ead57",
+        "provider_binding_hash": "6fc6257c42705c87a2486643c2ae2b3a1749c842fa88a5dd5b5711b7c2108d73",
+        "provider_reference": null,
+        "created_at": "2026-12-08T14:02:32.620513+00:00"
+      },
+      {
+        "state_version": 6,
+        "from_state": "not_accepted_proven",
+        "to_state": "retry_authorized",
+        "reason_code": "retry_prepared",
+        "payload_hash": "6f52e3d4e9c8769aed3ac24de6568e69aeeb3a02d6f54cbee27147ddb20ead57",
+        "provider_binding_hash": "6fc6257c42705c87a2486643c2ae2b3a1749c842fa88a5dd5b5711b7c2108d73",
+        "provider_reference": null,
+        "created_at": "2026-12-08T14:02:32.633309+00:00"
+      },
+      {
+        "state_version": 7,
+        "from_state": "retry_authorized",
+        "to_state": "dispatching",
+        "reason_code": "dispatch_claimed",
+        "payload_hash": "6f52e3d4e9c8769aed3ac24de6568e69aeeb3a02d6f54cbee27147ddb20ead57",
+        "provider_binding_hash": "6fc6257c42705c87a2486643c2ae2b3a1749c842fa88a5dd5b5711b7c2108d73",
+        "provider_reference": null,
+        "created_at": "2026-12-08T14:02:32.646938+00:00"
+      },
+      {
+        "state_version": 8,
+        "from_state": "dispatching",
+        "to_state": "accepted",
+        "reason_code": "dispatch_observed",
+        "payload_hash": "6f52e3d4e9c8769aed3ac24de6568e69aeeb3a02d6f54cbee27147ddb20ead57",
+        "provider_binding_hash": "6fc6257c42705c87a2486643c2ae2b3a1749c842fa88a5dd5b5711b7c2108d73",
+        "provider_reference": "9a5ee73a-349f-4193-b154-4c13a05ebf38",
+        "created_at": "2026-12-08T14:02:32.675265+00:00"
+      }
+    ]
+  }
+}

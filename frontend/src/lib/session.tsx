@@ -16,7 +16,10 @@ const anonymous: Session = {
   environment: "development",
   timezone: "UTC",
   billing: { enabled: false, mode: "test" },
-  capabilities: { knowledge_search_configured: false },
+  capabilities: {
+    knowledge_search_configured: false,
+    side_effects_enabled: false,
+  },
 };
 const SessionContext = createContext<{
   session: Session;
