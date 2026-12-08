@@ -5,8 +5,35 @@ from typing import TYPE_CHECKING
 
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 from .schemas import OperationPolicy, OperationState
+
+
+class TransitionReason(models.TextChoices):
+    INTENT_RECORDED = "intent_recorded", "Intent recorded"
+    BASELINE_IMPORTED = "baseline_imported", "Existing state imported; earlier history unavailable"
+    LEASE_EXPIRED = "lease_expired", "Worker lease expired"
+    PROVIDER_BINDING_CHANGED = "provider_binding_changed", "Provider binding changed"
+    RETRY_DENIED = "retry_denied", "Retry safety check denied dispatch"
+    OWNER_AUTHORIZATION_CHANGED = (
+        "owner_authorization_changed",
+        "Intent owner authorization changed",
+    )
+    DISPATCH_BUDGET_EXHAUSTED = "dispatch_budget_exhausted", "Dispatch budget exhausted"
+    DISPATCH_CLAIMED = "dispatch_claimed", "Dispatch claimed"
+    DISPATCH_GUARD_DENIED = "dispatch_guard_denied", "Final dispatch guard denied request"
+    DISPATCH_OBSERVED = "dispatch_observed", "Dispatch result observed"
+    PROVIDER_EVIDENCE_OBSERVED = "provider_evidence_observed", "Provider evidence observed"
+    RECONCILIATION_BUDGET_EXHAUSTED = (
+        "reconciliation_budget_exhausted",
+        "Reconciliation budget exhausted",
+    )
+    RECONCILIATION_CLAIMED = "reconciliation_claimed", "Reconciliation claimed"
+    RECONCILIATION_OBSERVED = "reconciliation_observed", "Reconciliation result observed"
+    RETRY_PREPARED = "retry_prepared", "Retry prepared after reconciliation"
+    REVIEW_QUEUED = "review_queued", "Operator review queued"
+    REVIEW_HOLD = "review_hold", "Operator requested hold"
 
 
 class AppendOnlyQuerySet(models.QuerySet):
@@ -169,6 +196,9 @@ class ExternalOperation(models.Model):
 
 
 class ExternalAttempt(models.Model):
+    if TYPE_CHECKING:
+        authorization_id: uuid.UUID | None
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     operation = models.ForeignKey(
         ExternalOperation, on_delete=models.PROTECT, related_name="attempts"
@@ -252,3 +282,39 @@ class HumanDecision(AppendOnlyModel):
 
     class Meta:
         ordering = ["created_at", "id"]
+
+
+class OperationTransition(AppendOnlyModel):
+    """Versioned local history, not independent proof of provider delivery.
+
+    Existing operations receive one explicit baseline row during migration.
+    That row never invents events for the versions preceding its import.
+    """
+
+    if TYPE_CHECKING:
+        operation_id: uuid.UUID
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    operation = models.ForeignKey(
+        ExternalOperation, on_delete=models.PROTECT, related_name="transitions"
+    )
+    state_version = models.PositiveIntegerField()
+    from_state = models.CharField(
+        max_length=32, choices=[(s.value, s.name) for s in OperationState], null=True, blank=True
+    )
+    to_state = models.CharField(max_length=32, choices=[(s.value, s.name) for s in OperationState])
+    reason_code = models.CharField(max_length=40, choices=TransitionReason.choices)
+    payload_hash = models.CharField(max_length=64)
+    provider_binding_hash = models.CharField(max_length=64)
+    provider_reference = models.CharField(max_length=128, null=True, blank=True)
+    evidence_id = models.UUIDField(null=True, blank=True)
+    decision_id = models.UUIDField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now, editable=False)
+
+    class Meta:
+        ordering = ["state_version"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["operation", "state_version"], name="effects_unique_transition_version"
+            )
+        ]

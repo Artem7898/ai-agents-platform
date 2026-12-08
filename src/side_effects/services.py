@@ -22,7 +22,14 @@ from pydantic import ValidationError
 
 from src.runs.models import WorkflowRun
 
-from .models import ExternalAttempt, ExternalOperation, HumanDecision, ProviderEvidence
+from .models import (
+    ExternalAttempt,
+    ExternalOperation,
+    HumanDecision,
+    OperationTransition,
+    ProviderEvidence,
+    TransitionReason,
+)
 from .providers.base import Finding, ReconciliationFinding
 from .schemas import OperationPolicy, OperationState, SyntheticEmailPayload
 from .state_machine import proven_finding, safe_retry, state_for_finding
@@ -103,9 +110,49 @@ def _clear_lease(operation: ExternalOperation) -> None:
     operation.lease_expires_at = None
 
 
-def _save(operation: ExternalOperation) -> None:
-    operation.state_version += 1
-    operation.save()
+def _transition(
+    operation: ExternalOperation,
+    *,
+    from_state: str | None,
+    reason_code: TransitionReason,
+    evidence_id=None,
+    decision_id=None,
+) -> None:
+    OperationTransition.objects.create(
+        operation=operation,
+        state_version=operation.state_version,
+        from_state=from_state,
+        to_state=OperationState(operation.state).value,
+        reason_code=TransitionReason(reason_code).value,
+        payload_hash=operation.payload_hash,
+        provider_binding_hash=operation.provider_binding_hash,
+        provider_reference=operation.provider_reference,
+        evidence_id=evidence_id,
+        decision_id=decision_id,
+    )
+
+
+def _save(
+    operation: ExternalOperation,
+    *,
+    reason_code: TransitionReason,
+    evidence_id=None,
+    decision_id=None,
+) -> None:
+    """Commit the state/version and its append-only transition as one write."""
+    with transaction.atomic():
+        previous = ExternalOperation.objects.select_for_update().get(pk=operation.pk)
+        if previous.state_version != operation.state_version:
+            raise StateConflict()
+        operation.state_version += 1
+        operation.save()
+        _transition(
+            operation,
+            from_state=previous.state,
+            reason_code=reason_code,
+            evidence_id=evidence_id,
+            decision_id=decision_id,
+        )
 
 
 def _claim(operation: ExternalOperation, attempt_id=None) -> OperationClaim:
@@ -221,6 +268,8 @@ def create_operation(
             )
         ):
             raise IntentConflict("The intent key already identifies different immutable data")
+        if created:
+            _transition(operation, from_state=None, reason_code=TransitionReason.INTENT_RECORDED)
         return operation
 
 
@@ -258,7 +307,7 @@ def _expire(operation: ExternalOperation, now: datetime) -> bool:
     operation.retry_ready = False
     operation.next_reconcile_at = now
     _clear_lease(operation)
-    _save(operation)
+    _save(operation, reason_code=TransitionReason.LEASE_EXPIRED)
     return True
 
 
@@ -290,7 +339,7 @@ def hold_for_provider_change(operation_id) -> ExternalOperation:
         operation.next_reconcile_at = None
         _clear_lease(operation)
         _outcome(operation, "denied")
-        _save(operation)
+        _save(operation, reason_code=TransitionReason.PROVIDER_BINDING_CHANGED)
         return operation
 
 
@@ -319,7 +368,7 @@ def claim_dispatch(operation_id, *, expected_version: int | None = None) -> Disp
                 operation.retry_ready = False
                 operation.state = OperationState.REVIEW_REQUIRED
                 _outcome(operation, "denied")
-                _save(operation)
+                _save(operation, reason_code=TransitionReason.RETRY_DENIED)
                 return None
         else:
             return None
@@ -328,12 +377,12 @@ def claim_dispatch(operation_id, *, expected_version: int | None = None) -> Disp
             operation.retry_ready = False
             operation.next_reconcile_at = None
             _outcome(operation, "denied")
-            _save(operation)
+            _save(operation, reason_code=TransitionReason.OWNER_AUTHORIZATION_CHANGED)
             return None
         if operation.attempt_count >= int(getattr(settings, "SIDE_EFFECTS_MAX_ATTEMPTS", 3)):
             operation.state = OperationState.HELD
             _outcome(operation, "denied")
-            _save(operation)
+            _save(operation, reason_code=TransitionReason.DISPATCH_BUDGET_EXHAUSTED)
             return None
         _lease(operation)
         if operation.attempt_count == 0 and operation.supports_idempotent_dispatch:
@@ -350,7 +399,11 @@ def claim_dispatch(operation_id, *, expected_version: int | None = None) -> Disp
             authorization=operation.pending_decision,
         )
         _outcome(operation, "applied")
-        _save(operation)
+        _save(
+            operation,
+            reason_code=TransitionReason.DISPATCH_CLAIMED,
+            decision_id=attempt.authorization_id,
+        )
         return _claim(operation, attempt.id)
 
 
@@ -376,6 +429,13 @@ def is_dispatch_current(operation_id, token) -> bool:
             operation, attempt.authorization
         ):
             error_kind = "review_authorization_revoked"
+        if attempt.authorization is not None and (
+            operation.last_reconciled_at is None
+            or operation.last_reconciled_at < attempt.authorization.created_at
+        ):
+            # A later observation can invalidate the fresh lookup after the
+            # retry claim but before this final local network guard.
+            error_kind = "provider_evidence_changed"
         if attempt.authorization is not None and operation.last_finding == Finding.UNKNOWN:
             from .providers.fake_email import REQUEST_TIMEOUT_SECONDS
 
@@ -395,7 +455,7 @@ def is_dispatch_current(operation_id, token) -> bool:
                     operation=operation,
                     reviewer_id=attempt.authorization.reviewer_id,
                     decision="retry",
-                    reason="Authorization was no longer current at the dispatch guard",
+                    reason="Authorization or evidence was no longer current at the dispatch guard",
                     expected_state_version=operation.state_version,
                     result="denied",
                     applied_at=now,
@@ -404,7 +464,11 @@ def is_dispatch_current(operation_id, token) -> bool:
             operation.retry_ready = False
             operation.next_reconcile_at = None
             _clear_lease(operation)
-            _save(operation)
+            _save(
+                operation,
+                reason_code=TransitionReason.DISPATCH_GUARD_DENIED,
+                decision_id=attempt.authorization_id,
+            )
             return False
         return True
 
@@ -492,7 +556,9 @@ def _evidence(
     return evidence
 
 
-def _apply(operation: ExternalOperation, finding: ReconciliationFinding, *, source: str) -> None:
+def _apply(
+    operation: ExternalOperation, finding: ReconciliationFinding, *, source: str
+) -> ProviderEvidence:
     evidence = _evidence(operation, finding, source)
     operation.last_evidence_at = max(
         filter(None, [operation.last_evidence_at, evidence.observed_at])
@@ -500,7 +566,7 @@ def _apply(operation: ExternalOperation, finding: ReconciliationFinding, *, sour
     proven = proven_finding(finding)
     # Once positive acceptance is proven, later absence/rejection cannot erase it.
     if operation.state == OperationState.ACCEPTED:
-        return
+        return evidence
     operation.last_finding = proven
     operation.state = state_for_finding(proven)
     operation.retry_ready = False
@@ -526,6 +592,7 @@ def _apply(operation: ExternalOperation, finding: ReconciliationFinding, *, sour
             else None
         )
     _clear_lease(operation)
+    return evidence
 
 
 def complete_attempt(operation_id, token, finding: ReconciliationFinding) -> ExternalOperation:
@@ -541,8 +608,12 @@ def complete_attempt(operation_id, token, finding: ReconciliationFinding) -> Ext
         attempt.save(
             update_fields=["response_at", "transport_outcome", "provider_reference", "error_kind"]
         )
-        _apply(operation, finding, source="dispatch")
-        _save(operation)
+        evidence = _apply(operation, finding, source="dispatch")
+        _save(
+            operation,
+            reason_code=TransitionReason.DISPATCH_OBSERVED,
+            evidence_id=evidence.pk,
+        )
         return operation
 
 
@@ -554,7 +625,7 @@ def record_evidence(
     with transaction.atomic():
         operation = ExternalOperation.objects.select_for_update().get(pk=operation_id)
         if proven_finding(finding) == Finding.ACCEPTED:
-            _apply(operation, finding, source=source)
+            evidence = _apply(operation, finding, source=source)
             # This proves acceptance but does not prove whether a concurrent
             # claim had already reached the network. Retain that distinction.
             ExternalAttempt.objects.filter(operation=operation, transport_outcome="pending").update(
@@ -571,7 +642,11 @@ def record_evidence(
             # It neither revokes an active lease nor authorizes a later send.
             operation.retry_ready = False
             operation.last_reconciled_at = None
-        _save(operation)
+        _save(
+            operation,
+            reason_code=TransitionReason.PROVIDER_EVIDENCE_OBSERVED,
+            evidence_id=evidence.pk,
+        )
         return operation
 
 
@@ -594,10 +669,20 @@ def claim_reconciliation(operation_id) -> ReconciliationClaim | None:
         if operation.reconciliation_count - baseline >= maximum:
             if requested:
                 _outcome(operation, "denied")
+            # This also covers the last *automatic* lookup crashing before its
+            # result is saved. Leaving its expired due marker would repeatedly
+            # select this old row and starve newer intents in small batches.
+            if (
+                operation.state != OperationState.REVIEW_REQUIRED
+                or operation.retry_ready
+                or operation.next_reconcile_at is not None
+                or requested
+            ):
                 operation.state = OperationState.REVIEW_REQUIRED
                 operation.retry_ready = False
                 operation.next_reconcile_at = None
-                _save(operation)
+                _clear_lease(operation)
+                _save(operation, reason_code=TransitionReason.RECONCILIATION_BUDGET_EXHAUSTED)
             return None
         if not requested and operation.next_reconcile_at and operation.next_reconcile_at > now:
             return None
@@ -605,7 +690,7 @@ def claim_reconciliation(operation_id) -> ReconciliationClaim | None:
         operation.retry_ready = False
         operation.reconciliation_count += 1
         _lease(operation)
-        _save(operation)
+        _save(operation, reason_code=TransitionReason.RECONCILIATION_CLAIMED)
         return _claim(operation)
 
 
@@ -614,11 +699,15 @@ def apply_reconciliation(operation_id, token, finding: ReconciliationFinding) ->
     with transaction.atomic():
         operation = ExternalOperation.objects.select_for_update().get(pk=operation_id)
         _fenced(operation, token, OperationState.RECONCILING)
-        _apply(operation, finding, source="reconciliation")
+        evidence = _apply(operation, finding, source="reconciliation")
         operation.last_reconciled_at = timezone.now()
         if operation.pending_decision_id and operation.pending_decision.decision == "reconcile":
             _outcome(operation, "applied")
-        _save(operation)
+        _save(
+            operation,
+            reason_code=TransitionReason.RECONCILIATION_OBSERVED,
+            evidence_id=evidence.pk,
+        )
         return operation
 
 
@@ -690,7 +779,12 @@ def prepare_authorized_retry(operation_id) -> ExternalOperation:
             operation.state = OperationState.REVIEW_REQUIRED
             operation.retry_ready = False
             _outcome(operation, "denied")
-        _save(operation)
+        _save(
+            operation,
+            reason_code=TransitionReason.RETRY_PREPARED
+            if operation.retry_ready
+            else TransitionReason.RETRY_DENIED,
+        )
         return operation
 
 
@@ -758,7 +852,13 @@ def queue_decision(
                     else OperationState.OUTCOME_UNKNOWN
                 )
                 operation.next_reconcile_at = timezone.now()
-            _save(operation)
+            _save(
+                operation,
+                reason_code=TransitionReason.REVIEW_HOLD
+                if decision == "hold"
+                else TransitionReason.REVIEW_QUEUED,
+                decision_id=row.pk,
+            )
     if conflict:
         raise StateConflict(decision_id=row.id)
     return row
