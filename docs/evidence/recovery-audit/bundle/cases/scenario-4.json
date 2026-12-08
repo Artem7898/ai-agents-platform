@@ -1,0 +1,36 @@
+{
+  "scenario": "unsafe_direct_replay_counter_control",
+  "provider": "independent_synthetic_email_http_fixture",
+  "real_email_delivery": false,
+  "storage": "SQLite outside application PostgreSQL",
+  "provider_idempotency_enabled": false,
+  "requests": [
+    {
+      "endpoint": "/send",
+      "intent_key": "negative-control-intent",
+      "payload_hash": "719fbe517d58d53cd8aedafb42f5113e52e139b3dd68ce8ba60625e8ec3f4955"
+    },
+    {
+      "endpoint": "/send",
+      "intent_key": "negative-control-intent",
+      "payload_hash": "719fbe517d58d53cd8aedafb42f5113e52e139b3dd68ce8ba60625e8ec3f4955"
+    }
+  ],
+  "send_requests": 2,
+  "reconcile_requests": 0,
+  "simulated_delivery_count": 2,
+  "receipts": [
+    {
+      "provider_reference": "5f6e1ddd-d71c-4990-8232-6b002323666a",
+      "intent_key": "negative-control-intent",
+      "payload_hash": "719fbe517d58d53cd8aedafb42f5113e52e139b3dd68ce8ba60625e8ec3f4955",
+      "accepted_at": "2026-12-08T14:02:33.347051+00:00"
+    },
+    {
+      "provider_reference": "10930d4f-3ec9-4ec8-bb57-6db73c18c994",
+      "intent_key": "negative-control-intent",
+      "payload_hash": "719fbe517d58d53cd8aedafb42f5113e52e139b3dd68ce8ba60625e8ec3f4955",
+      "accepted_at": "2026-12-08T14:02:33.348933+00:00"
+    }
+  ]
+}

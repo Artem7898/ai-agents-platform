@@ -2,6 +2,8 @@
 
 This walkthrough uses the platform's local synthetic HTTP provider. It does not send real email, certify an email service, or require paid-service credentials. Provider observations are stored outside the application PostgreSQL database.
 
+A [reviewed sample bundle and validation results](evidence/recovery-audit/README.md) are published for application revision `cc7365da400732ba22be6998a9b14d29f9b03567`. Use the commands below to generate your own fresh observations; do not treat the sample as a new run of a different revision.
+
 The fixture accepts one logical request, withholds its HTTP response, and lets the test terminate only its own child worker with `SIGKILL`. Recovery waits for the actual persisted lease and reconciles the same operation. An independent receiver records request and receipt lists; the negative control demonstrates that it can count two simulated effects.
 
 ## Prepare the test environment

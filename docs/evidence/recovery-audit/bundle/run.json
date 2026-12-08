@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "provider": "independent_synthetic_email_http_fixture",
+  "real_email_delivery": false,
+  "external_attestation": false,
+  "application_git_sha": "cc7365da400732ba22be6998a9b14d29f9b03567",
+  "source_fingerprint_sha256": "8af4973040bf2c19ff12f4f5a3eb6b8e697439afbd69ec7c6881879f174b2673",
+  "command": [
+    "/workspace/ai-agents-platform-triage/.venv/bin/python",
+    "-m",
+    "pytest",
+    "-q",
+    "tests/integration/test_side_effects_crash.py",
+    "--basetemp=/tmp/effects-proof-9peohsbn/cases",
+    "--junitxml=/tmp/effects-proof-9peohsbn/pytest-results.xml"
+  ],
+  "pytest": {
+    "tests": 5,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "cases": [
+    {
+      "file": "cases/scenario-1.json"
+    },
+    {
+      "file": "cases/scenario-2.json"
+    },
+    {
+      "file": "cases/scenario-3.json"
+    },
+    {
+      "file": "cases/scenario-4.json"
+    },
+    {
+      "file": "cases/scenario-5.json"
+    }
+  ]
+}

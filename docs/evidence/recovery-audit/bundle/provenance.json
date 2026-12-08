@@ -1,0 +1,9 @@
+{
+  "git_sha": "cc7365da400732ba22be6998a9b14d29f9b03567",
+  "git_tree_sha": "9b3f8eaffe5c2a12bb68a2e4c9ed078cf8571452",
+  "tracked_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "untracked_files": {},
+  "fingerprint_sha256": "8af4973040bf2c19ff12f4f5a3eb6b8e697439afbd69ec7c6881879f174b2673",
+  "source_dirty": false,
+  "after_fingerprint_sha256": "8af4973040bf2c19ff12f4f5a3eb6b8e697439afbd69ec7c6881879f174b2673"
+}
