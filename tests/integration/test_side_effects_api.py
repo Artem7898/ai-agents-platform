@@ -400,3 +400,191 @@ def test_bounded_json_parser_does_not_echo_large_content(api, enabled):
     response = api.post(API, '{"content":"' + "x" * 9000 + '"}', content_type="application/json")
     assert response.status_code == 413
     assert len(response.content) < 200
+
+
+def test_unverified_url_flag_cannot_claim_a_recorded_decision(operation, reviewer):
+    client = Client()
+    client.force_login(reviewer)
+    response = client.get(
+        UI, {"operation_id": operation.pk, "queued": "1", "decision_id": uuid.uuid4()}
+    )
+    assert response.status_code == 200
+    assert 'role="status"' not in response.content.decode()
+    assert not HumanDecision.objects.exists()
+
+
+def test_hold_redirect_identifies_the_real_decision_and_explains_holding(operation, reviewer):
+    client = Client()
+    client.force_login(reviewer)
+    response = client.post(
+        UI, {**review_body(operation), "decision": "hold", "operation_id": str(operation.pk)}
+    )
+    assert response.status_code == 302
+    decision = HumanDecision.objects.get(operation=operation)
+    assert f"decision_id={decision.pk}" in response["Location"]
+    assert "queued=1" not in response["Location"]
+    page = client.get(response["Location"])
+    text = page.content.decode()
+    assert "Удержание сохранено" in text
+    assert "ожидает проверки worker" not in text
+    assert ExternalOperation.objects.get(pk=operation.pk).state == "held"
+
+
+def test_flash_decision_must_belong_to_the_selected_owned_operation(operation, reviewer, other):
+    decision = HumanDecision.objects.create(
+        operation=operation,
+        reviewer=other,
+        decision="reconcile",
+        reason="Other reviewer fixture",
+        expected_state_version=operation.state_version,
+        result="queued",
+    )
+    client = Client()
+    client.force_login(reviewer)
+    response = client.get(UI, {"operation_id": operation.pk, "decision_id": decision.pk})
+    assert response.status_code == 200
+    assert 'role="status"' not in response.content.decode()
+
+
+def test_stale_form_preserves_text_but_requires_a_fresh_explicit_choice(operation, reviewer):
+    client = Client()
+    client.force_login(reviewer)
+    form = {**review_body(operation), "operation_id": str(operation.pk)}
+    assert client.post(UI, form).status_code == 302
+    reason = "Keep this <script>synthetic review</script> note"
+    response = client.post(UI, {**form, "reason": reason})
+    text = response.content.decode()
+    assert response.status_code == 409
+    assert "Состояние изменилось" in text
+    assert "Keep this &lt;script&gt;synthetic review&lt;/script&gt; note" in text
+    assert "Ваш предыдущий выбор" in text
+    assert '<option value="" disabled selected>' in text
+    operation.refresh_from_db()
+    assert f'name="expected_state_version" value="{operation.state_version}"' in text
+    assert operation.attempt_count == 0
+
+
+def test_invalid_form_preserves_bounded_reason(operation, reviewer):
+    client = Client()
+    client.force_login(reviewer)
+    response = client.post(
+        UI,
+        {
+            **review_body(operation),
+            "operation_id": str(operation.pk),
+            "expected_state_version": "invalid",
+            "reason": "Preserve my explanation",
+        },
+    )
+    assert response.status_code == 422
+    assert "Preserve my explanation" in response.content.decode()
+    assert not HumanDecision.objects.exists()
+
+
+def test_review_snapshot_exposes_refresh_and_unknown_retry_explanation(operation, reviewer):
+    client = Client()
+    client.force_login(reviewer)
+    response = client.get(UI, {"operation_id": operation.pk})
+    text = response.content.decode()
+    assert "Снимок состояния" in text and "Обновить состояние" in text
+    assert "Результат неизвестен" in text
+    assert '<option value="retry" disabled' in text
+    assert "Последнее наблюдение" in text and "Последнее авторитетное подтверждение" in text
+    assert "введённый" not in text
+
+
+def test_new_observation_is_not_mislabeled_authoritative(api, operation):
+    from src.side_effects.providers.base import Finding, ReconciliationFinding
+    from src.side_effects.services import record_evidence
+
+    record_evidence(operation.pk, ReconciliationFinding(Finding.UNKNOWN, event_type="unknown"))
+    data = api.get(f"{API}{operation.pk}/").json()
+    assert data["last_observation_at"] is not None
+    assert data["last_authoritative_evidence_at"] is None
+    assert data["authoritative_evidence_age_seconds"] is None
+    assert data["transition_provenance"]["history_complete"] is False
+    assert data["transition_provenance"]["origin"] != "intent_recorded"
+
+
+def test_detail_and_metrics_show_overdue_without_authorizing_dispatch(api, operation, settings):
+    settings.SIDE_EFFECTS_REVIEW_SLA_SECONDS = 1
+    detail = api.get(f"{API}{operation.pk}/").json()
+    metrics = api.get(API + "metrics/").json()
+    assert detail["review_overdue"] is True and metrics["review_overdue_count"] == 1
+    assert metrics["review_sla_seconds"] == 1
+    operation.refresh_from_db()
+    assert operation.attempt_count == 0 and operation.state == "outcome_unknown"
+
+
+def test_transition_pages_include_zero_and_do_not_claim_capped_history_is_complete(
+    api, run, payload
+):
+    from src.side_effects.models import OperationTransition
+
+    created = api.post(
+        API, {"run_id": str(run.pk), "node_id": "demo_email", "payload": payload}, format="json"
+    )
+    assert created.status_code == 202
+    operation = ExternalOperation.objects.get(pk=created.json()["id"])
+    OperationTransition.objects.bulk_create(
+        [
+            OperationTransition(
+                operation=operation,
+                state_version=version,
+                from_state="intent_recorded" if version == 1 else "review_required",
+                to_state="review_required",
+                reason_code="provider_evidence_observed",
+                payload_hash=operation.payload_hash,
+                provider_binding_hash=operation.provider_binding_hash,
+            )
+            for version in range(1, 206)
+        ]
+    )
+    ExternalOperation.objects.filter(pk=operation.pk).update(
+        state="review_required", state_version=205
+    )
+    detail = api.get(f"{API}{operation.pk}/").json()
+    assert len(detail["transitions"]) == 200
+    assert detail["timeline_has_more"]["transitions"] is True
+    assert detail["transition_provenance"]["history_complete"] is True
+    assert detail["transition_history_complete"] is False
+    after = -1
+    versions = []
+    while True:
+        data = api.get(f"{API}{operation.pk}/transitions/", {"after": after, "limit": 100}).json()
+        assert data["returned_history_complete"] is False
+        versions.extend(row["state_version"] for row in data["results"])
+        after = data["next_after"]
+        if not data["has_more"]:
+            break
+    assert versions == list(range(206))
+
+
+@pytest.mark.parametrize("kind", ["attempts", "evidence", "decisions"])
+def test_full_timeline_page_preserves_owner_scope(api, operation, other, kind):
+    assert api.get(f"{API}{operation.pk}/timeline/{kind}/", {"limit": 1}).status_code == 200
+    other.is_staff = True
+    other.save(update_fields=["is_staff"])
+    outsider = APIClient()
+    outsider.credentials(HTTP_AUTHORIZATION="Token " + Token.objects.create(user=other).key)
+    assert outsider.get(f"{API}{operation.pk}/timeline/{kind}/").status_code == 404
+
+
+@pytest.mark.parametrize("query", [{"limit": 0}, {"limit": 201}, {"after": -2}, {"offset": 1}])
+def test_transition_pagination_is_bounded(api, operation, query):
+    assert api.get(f"{API}{operation.pk}/transitions/", query).status_code == 400
+
+
+def test_browser_session_capability_exposes_the_optional_entry_only_when_enabled(owner, settings):
+    settings.SIDE_EFFECTS_ENABLED = True
+    anonymous = Client().get("/console/api/session/").json()
+    assert anonymous["capabilities"]["side_effects_enabled"] is False
+    client = Client()
+    client.force_login(owner)
+    assert (
+        client.get("/console/api/session/").json()["capabilities"]["side_effects_enabled"] is True
+    )
+    settings.SIDE_EFFECTS_ENABLED = False
+    assert (
+        client.get("/console/api/session/").json()["capabilities"]["side_effects_enabled"] is False
+    )

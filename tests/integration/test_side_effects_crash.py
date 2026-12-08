@@ -190,9 +190,14 @@ class IndependentProvider:
                 )
             ]
             deliveries = [
-                {"provider_reference": identity, "intent_key": key, "payload_hash": digest}
-                for identity, key, digest in database.execute(
-                    "SELECT id,intent_key,payload_hash FROM deliveries ORDER BY rowid"
+                {
+                    "provider_reference": identity,
+                    "intent_key": key,
+                    "payload_hash": digest,
+                    "accepted_at": accepted_at,
+                }
+                for identity, key, digest, accepted_at in database.execute(
+                    "SELECT id,intent_key,payload_hash,accepted_at FROM deliveries ORDER BY rowid"
                 )
             ]
         return {
@@ -293,7 +298,9 @@ def worker_command(operation):
     ]
 
 
-def run_worker(provider, operation):
+def run_worker(provider, operation, *, timing=None):
+    if timing is not None:
+        timing["replacement_started_at"] = django_timezone.now().isoformat()
     result = subprocess.run(
         worker_command(operation),
         env=child_environment(provider),
@@ -329,6 +336,21 @@ def crash_after_independent_acceptance(provider, operation, directory):
             assert operation.lease_expires_at > django_timezone.now()
             assert provider.observations()["simulated_delivery_count"] == 1
             lease_expiry = operation.lease_expires_at
+            before_crash = {
+                "operation_id": str(operation.pk),
+                "run_id": str(operation.run_id),
+                "node_id": operation.node_id,
+                "intent_key": operation.intent_key,
+                "payload_hash": operation.payload_hash,
+                "provider_binding_hash": operation.provider_binding_hash,
+                "state": operation.state,
+                "state_version": operation.state_version,
+                "provider_reference": operation.provider_reference,
+                "attempt_count": operation.attempt_count,
+                "lease_expires_at": lease_expiry.isoformat(),
+            }
+            killed_at = django_timezone.now()
+            assert killed_at < lease_expiry
             process.send_signal(signal.SIGKILL)
             assert process.wait(timeout=5) == -signal.SIGKILL
         finally:
@@ -341,7 +363,50 @@ def crash_after_independent_acceptance(provider, operation, directory):
     while django_timezone.now() <= lease_expiry:
         assert time.monotonic() < deadline
         time.sleep(0.04)
-    return lease_expiry
+    return {
+        "lease_expires_at": lease_expiry.isoformat(),
+        "killed_at": killed_at.isoformat(),
+        "before_crash": before_crash,
+        "worker_log": {
+            "file": "killed-worker.log",
+            "sha256": hashlib.sha256((directory / "killed-worker.log").read_bytes()).hexdigest(),
+        },
+    }
+
+
+def operation_trace(operation):
+    """Export the complete fresh-operation journal, never a 200-row API excerpt."""
+    operation.refresh_from_db()
+    entries = list(
+        operation.transitions.order_by("state_version").values(
+            "state_version",
+            "from_state",
+            "to_state",
+            "reason_code",
+            "payload_hash",
+            "provider_binding_hash",
+            "provider_reference",
+            "created_at",
+        )
+    )
+    assert 0 < len(entries) <= 10_000
+    assert [entry["state_version"] for entry in entries] == list(range(operation.state_version + 1))
+    for entry in entries:
+        entry["created_at"] = entry["created_at"].isoformat()
+    return {
+        "operation_id": str(operation.pk),
+        "run_id": str(operation.run_id),
+        "node_id": operation.node_id,
+        "intent_key": operation.intent_key,
+        "payload_hash": operation.payload_hash,
+        "provider_binding_hash": operation.provider_binding_hash,
+        "provider_reference": operation.provider_reference,
+        "state": operation.state,
+        "state_version": operation.state_version,
+        "transitions_complete": True,
+        "history_origin": "created",
+        "transitions": entries,
+    }
 
 
 def require_postgresql():
@@ -355,11 +420,11 @@ def test_provider_accepted_then_sigkill_reconciles_without_resending(settings, t
     with provider_fixture(tmp_path, block_send=True) as provider:
         _, run, operation = make_operation(settings, provider)
         original_id, original_key = operation.pk, operation.intent_key
-        lease_expiry = crash_after_independent_acceptance(provider, operation, tmp_path)
+        crash = crash_after_independent_acceptance(provider, operation, tmp_path)
         before = provider.observations()
         assert before["send_requests"] == before["simulated_delivery_count"] == 1
         original_receipt = before["receipts"][0]["provider_reference"]
-        run_worker(provider, operation)
+        run_worker(provider, operation, timing=crash)
         after = provider.observations()
         assert operation.pk == original_id and operation.run_id == run.pk
         assert operation.intent_key == original_key and operation.state == "accepted"
@@ -377,7 +442,7 @@ def test_provider_accepted_then_sigkill_reconciles_without_resending(settings, t
             "real_email_delivery": False,
             "worker_signal": "SIGKILL",
             "worker_returncode": -signal.SIGKILL,
-            "lease_expires_at": lease_expiry.isoformat(),
+            **crash,
             "database_state_or_clock_rewritten": False,
             "operation_id": str(operation.pk),
             "run_id": str(run.pk),
@@ -400,6 +465,7 @@ def test_provider_accepted_then_sigkill_reconciles_without_resending(settings, t
                 )
             ),
             "provider_observations": after,
+            "operation_trace": operation_trace(operation),
         }
         (tmp_path / "side-effects-crash-evidence.json").write_text(
             json.dumps(evidence, indent=2) + "\n"
@@ -454,6 +520,7 @@ def test_delayed_provider_lookup_never_becomes_permission_to_resend(
                     "operation_id": str(operation.pk),
                     "state": operation.state,
                     "provider_observations": observed,
+                    "operation_trace": operation_trace(operation),
                 },
                 indent=2,
             )
@@ -494,6 +561,7 @@ def test_authoritative_non_acceptance_allows_only_the_reviewed_retry(settings, t
                     "state": operation.state,
                     "attempt_count": operation.attempt_count,
                     "provider_observations": observed,
+                    "operation_trace": operation_trace(operation),
                 },
                 indent=2,
             )

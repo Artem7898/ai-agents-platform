@@ -12,7 +12,10 @@ export interface Session {
   environment: "development" | "production";
   timezone: string;
   billing: { enabled: boolean; mode: "test" | "live" };
-  capabilities: { knowledge_search_configured: boolean };
+  capabilities: {
+    knowledge_search_configured: boolean;
+    side_effects_enabled?: boolean;
+  };
 }
 export interface Paginated<T> {
   count: number;

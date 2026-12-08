@@ -15,6 +15,16 @@ api_urlpatterns = [
         api.OperationDecisionView.as_view(),
         name="external-operation-decisions",
     ),
+    path(
+        "<uuid:operation_id>/transitions/",
+        api.OperationTimelineView.as_view(),
+        name="external-operation-transitions",
+    ),
+    path(
+        "<uuid:operation_id>/timeline/<str:kind>/",
+        api.OperationTimelineView.as_view(),
+        name="external-operation-timeline",
+    ),
 ]
 
 session_api_urlpatterns = [
@@ -33,6 +43,16 @@ session_api_urlpatterns = [
         "<uuid:operation_id>/decisions/",
         api.SessionOperationDecisionView.as_view(),
         name="console-external-operation-decisions",
+    ),
+    path(
+        "<uuid:operation_id>/transitions/",
+        api.SessionOperationTimelineView.as_view(),
+        name="console-external-operation-transitions",
+    ),
+    path(
+        "<uuid:operation_id>/timeline/<str:kind>/",
+        api.SessionOperationTimelineView.as_view(),
+        name="console-external-operation-timeline",
     ),
 ]
 

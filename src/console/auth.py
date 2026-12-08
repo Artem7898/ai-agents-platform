@@ -78,6 +78,7 @@ def _session_payload(request):
         "timezone": settings.TIME_ZONE,
         "capabilities": {
             "knowledge_search_configured": bool(settings.KNOWLEDGE_BASE_SEARCH_URL),
+            "side_effects_enabled": bool(authenticated and settings.SIDE_EFFECTS_ENABLED),
         },
     }
 
