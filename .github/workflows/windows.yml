@@ -36,11 +36,24 @@ jobs:
           if ($first -notmatch '^[0-9a-f]{64}$' -or $first -eq $second) {
             throw 'Local secret generation failed'
           }
-          $refused = $false
-          try {
-            Invoke-Checked -Program (Join-Path $PSHOME 'pwsh.exe') -Arguments @('-NoProfile', '-NonInteractive', '-Command', 'exit 17')
-          } catch { $refused = $_.Exception.Message -match 'exit code 17' }
-          if (-not $refused) { throw 'A failed native process did not stop the installer' }
+          foreach ($nativePreference in @($false, $true)) {
+            $PSNativeCommandUseErrorActionPreference = $nativePreference
+            Invoke-Checked -Program (Join-Path $PSHOME 'pwsh.exe') -Arguments @('-NoProfile', '-NonInteractive', '-Command', 'exit 0')
+            $refused = $false
+            $continued = $false
+            try {
+              Invoke-Checked -Program (Join-Path $PSHOME 'pwsh.exe') -Arguments @('-NoProfile', '-NonInteractive', '-Command', 'exit 17')
+              $continued = $true
+            } catch { $refused = $_.Exception.Message -match 'exit code 17' }
+            if (-not $refused -or $continued) { throw 'A failed native process did not stop the installer' }
+            if ($PSNativeCommandUseErrorActionPreference -ne $nativePreference) {
+              throw 'The helper changed its caller native error preference'
+            }
+          }
+          # The intentional caught exit17 leaves LASTEXITCODE=17. Actions adds
+          # an epilogue which would treat it as a test failure; all assertions
+          # above must succeed before this explicit successful test exit.
+          exit 0
       - run: uv python install 3.12
       - run: uv sync --frozen --extra dev --python 3.12
       - name: Test native runtime/version contract and production defaults

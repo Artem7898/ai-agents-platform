@@ -6,9 +6,14 @@ function Invoke-Checked {
         [Parameter(Mandatory = $true)][string]$Program,
         [Parameter(Mandatory = $true)][string[]]$Arguments
     )
+    # PowerShell 7 may turn a native nonzero exit into an exception before our
+    # check. Keep one stable failure contract without changing the caller's
+    # preference. This assignment is local to the function invocation.
+    $PSNativeCommandUseErrorActionPreference = $false
     & $Program @Arguments
-    if ($LASTEXITCODE -ne 0) {
-        throw "$Program failed with exit code $LASTEXITCODE. Later steps were not run."
+    $nativeExitCode = $global:LASTEXITCODE
+    if ($nativeExitCode -ne 0) {
+        throw "$Program failed with exit code $nativeExitCode. Later steps were not run."
     }
 }
 
