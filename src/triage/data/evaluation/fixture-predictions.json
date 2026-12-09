@@ -1,0 +1,146 @@
+[
+  {
+    "ticket_id": "SYN-ES-001",
+    "output": {
+      "outcome": "classify",
+      "category": "Facturación",
+      "reason": "Synthetic contract fixture; no model inference."
+    },
+    "attempts": 1,
+    "prompt_tokens": null,
+    "completion_tokens": null,
+    "cost_usd": null
+  },
+  {
+    "ticket_id": "SYN-ES-002",
+    "output": {
+      "outcome": "classify",
+      "category": "Acceso",
+      "reason": "Synthetic contract fixture; no model inference."
+    },
+    "attempts": 1,
+    "prompt_tokens": null,
+    "completion_tokens": null,
+    "cost_usd": null
+  },
+  {
+    "ticket_id": "SYN-ES-003",
+    "output": {
+      "outcome": "classify",
+      "category": "Soporte técnico",
+      "reason": "Synthetic contract fixture; no model inference."
+    },
+    "attempts": 1,
+    "prompt_tokens": null,
+    "completion_tokens": null,
+    "cost_usd": null
+  },
+  {
+    "ticket_id": "SYN-ES-004",
+    "output": {
+      "outcome": "classify",
+      "category": "Otros",
+      "reason": "Synthetic contract fixture; no model inference."
+    },
+    "attempts": 1,
+    "prompt_tokens": null,
+    "completion_tokens": null,
+    "cost_usd": null
+  },
+  {
+    "ticket_id": "SYN-EN-005",
+    "output": {
+      "outcome": "classify",
+      "category": "Facturación",
+      "reason": "Synthetic contract fixture; no model inference."
+    },
+    "attempts": 1,
+    "prompt_tokens": null,
+    "completion_tokens": null,
+    "cost_usd": null
+  },
+  {
+    "ticket_id": "SYN-EN-006",
+    "output": {
+      "outcome": "classify",
+      "category": "Acceso",
+      "reason": "Synthetic contract fixture; no model inference."
+    },
+    "attempts": 1,
+    "prompt_tokens": null,
+    "completion_tokens": null,
+    "cost_usd": null
+  },
+  {
+    "ticket_id": "SYN-EN-007",
+    "output": {
+      "outcome": "classify",
+      "category": "Soporte técnico",
+      "reason": "Synthetic contract fixture; no model inference."
+    },
+    "attempts": 1,
+    "prompt_tokens": null,
+    "completion_tokens": null,
+    "cost_usd": null
+  },
+  {
+    "ticket_id": "SYN-EN-008",
+    "output": {
+      "outcome": "classify",
+      "category": "Otros",
+      "reason": "Synthetic contract fixture; no model inference."
+    },
+    "attempts": 1,
+    "prompt_tokens": null,
+    "completion_tokens": null,
+    "cost_usd": null
+  },
+  {
+    "ticket_id": "SYN-RU-009",
+    "output": {
+      "outcome": "classify",
+      "category": "Facturación",
+      "reason": "Synthetic contract fixture; no model inference."
+    },
+    "attempts": 1,
+    "prompt_tokens": null,
+    "completion_tokens": null,
+    "cost_usd": null
+  },
+  {
+    "ticket_id": "SYN-RU-010",
+    "output": {
+      "outcome": "classify",
+      "category": "Acceso",
+      "reason": "Synthetic contract fixture; no model inference."
+    },
+    "attempts": 1,
+    "prompt_tokens": null,
+    "completion_tokens": null,
+    "cost_usd": null
+  },
+  {
+    "ticket_id": "SYN-RU-011",
+    "output": {
+      "outcome": "classify",
+      "category": "Soporte técnico",
+      "reason": "Synthetic contract fixture; no model inference."
+    },
+    "attempts": 1,
+    "prompt_tokens": null,
+    "completion_tokens": null,
+    "cost_usd": null
+  },
+  {
+    "ticket_id": "SYN-RU-012",
+    "output": {
+      "outcome": "classify",
+      "category": "Otros",
+      "reason": "Synthetic contract fixture; no model inference."
+    },
+    "attempts": 1,
+    "prompt_tokens": null,
+    "completion_tokens": null,
+    "cost_usd": null
+  }
+]

@@ -1,5 +1,6 @@
 """Real executor and ledger integration; only provider HTTP is replaced."""
 
+import json
 import uuid
 
 import httpx
@@ -266,3 +267,137 @@ async def test_human_resume_rebuilds_totals_without_double_counting(run_factory,
     assert run.checkpoint["usage"]["ledger_base_tokens"] == 0
     assert run.checkpoint["usage"]["budget_tokens"] == 20
     assert run.checkpoint["usage"]["total_tokens"] == 20
+
+
+async def _revoke_frozen_llm_authority(run, owner, reason):
+    agent_id = run.workflow_snapshot["nodes"][0]["agent_id"]
+    if reason == "owner_inactive":
+        await get_user_model().objects.filter(pk=owner.pk).aupdate(is_active=False)
+    elif reason == "agent_inactive":
+        await Agent.objects.filter(pk=agent_id).aupdate(status="archived")
+    else:
+        other = await get_user_model().objects.acreate(username=f"different-owner-{uuid.uuid4()}")
+        if reason == "workflow_owner_changed":
+            await Workflow.objects.filter(pk=run.workflow_id).aupdate(owner=other)
+        elif reason == "billing_owner_changed":
+            await WorkflowRun.objects.filter(pk=run.pk).aupdate(billing_owner=other)
+        elif reason == "agent_owner_changed":
+            await Agent.objects.filter(pk=agent_id).aupdate(owner=other)
+        else:
+            raise AssertionError("Unknown test revocation")
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "owner_inactive",
+        "agent_inactive",
+        "workflow_owner_changed",
+        "billing_owner_changed",
+        "agent_owner_changed",
+    ],
+)
+async def test_revoked_workflow_llm_authority_sends_no_provider_request(
+    run_factory, provider, reason
+):
+    owner, run = await run_factory()
+    await _revoke_frozen_llm_authority(run, owner, reason)
+    provider[0].append(completion())
+    await WorkflowExecutor(run.pk).execute()
+    await run.arefresh_from_db()
+    assert run.status == "failed"
+    assert provider[1] == []
+    assert not await LLMInvocation.objects.filter(run=run).aexists()
+    expected = (
+        "does not belong to the workflow owner"
+        if reason == "workflow_owner_changed"
+        else "authority is no longer active"
+    )
+    assert expected in run.checkpoint["error"]
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "owner_inactive",
+        "agent_inactive",
+        "workflow_owner_changed",
+        "billing_owner_changed",
+        "agent_owner_changed",
+    ],
+)
+async def test_revocation_after_reservation_stops_http_and_releases_unsent_holds(
+    run_factory, provider, reason, monkeypatch
+):
+    from src.usage import transport
+    from src.usage.models import OwnerQuota, QuotaWindow
+
+    owner, run = await run_factory()
+    quota = await OwnerQuota.objects.acreate(owner=owner, token_limit=100_000, request_limit=10)
+    original = transport.mark_dispatched
+    reserved = []
+
+    async def revoke_before_final_guard(invocation_id, execution_token):
+        row = await LLMInvocation.objects.aget(pk=invocation_id)
+        assert row.status == "reserved" and row.reservation_active
+        reserved.append(row.pk)
+        await _revoke_frozen_llm_authority(run, owner, reason)
+        await original(invocation_id, execution_token)
+
+    monkeypatch.setattr(transport, "mark_dispatched", revoke_before_final_guard)
+    provider[0].append(completion())
+    await WorkflowExecutor(run.pk).execute()
+    assert len(reserved) == 1 and provider[1] == []
+    row = await LLMInvocation.objects.aget(pk=reserved[0])
+    assert row.status == "failed" and row.dispatched_at is None
+    assert not row.reservation_active
+    assert row.total_tokens is None and row.prompt_tokens is None
+    window = await QuotaWindow.objects.aget(quota=quota)
+    assert (
+        window.reserved_tokens,
+        window.reserved_calls,
+        window.used_tokens,
+        window.used_calls,
+    ) == (0, 0, 0, 0)
+
+
+@pytest.mark.parametrize("reason", ["owner_inactive", "agent_inactive"])
+async def test_revocation_between_physical_retries_prevents_second_http(
+    run_factory, provider, reason, monkeypatch
+):
+    from src.usage import transport
+
+    owner, run = await run_factory()
+
+    async def revoke_during_backoff(attempt):
+        assert attempt == 0 and len(provider[1]) == 1
+        await _revoke_frozen_llm_authority(run, owner, reason)
+
+    monkeypatch.setattr(transport, "_retry_delay", revoke_during_backoff)
+    provider[0].extend([httpx.Response(503, json={"error": "unavailable"}), completion()])
+    await WorkflowExecutor(run.pk).execute()
+    assert len(provider[1]) == 1
+    rows = [row async for row in LLMInvocation.objects.filter(run=run)]
+    assert len(rows) == 1
+    # An earlier physical request's uncertain spend is retained; only unsent
+    # reservations are releasable after revocation.
+    assert rows[0].dispatched_at is not None and rows[0].reservation_active
+    assert rows[0].total_tokens is None
+    await run.arefresh_from_db()
+    assert run.status == "failed"
+
+
+async def test_live_authority_check_preserves_frozen_model_configuration(run_factory, provider):
+    _, run = await run_factory()
+    agent_id = run.workflow_snapshot["nodes"][0]["agent_id"]
+    await Agent.objects.filter(pk=agent_id).aupdate(
+        model_name="a-new-model", system_prompt="A new prompt after the run was created"
+    )
+    provider[0].append(completion())
+    await WorkflowExecutor(run.pk).execute()
+    await run.arefresh_from_db()
+    assert run.status == "completed" and len(provider[1]) == 1
+    request = json.loads(provider[1][0].content)
+    assert request["model"] == "model"
+    assert any(message["content"] == "Answer briefly" for message in request["messages"])
+    assert "A new prompt after" not in provider[1][0].content.decode()

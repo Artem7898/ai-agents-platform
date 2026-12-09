@@ -30,6 +30,51 @@ _FINAL_STATUSES = {"succeeded", "failed", "cancelled", "unknown"}
 _METRICS = ("prompt_tokens", "completion_tokens", "total_tokens")
 
 
+def _assert_live_llm_authority(run: WorkflowRun, node_id: str) -> None:
+    """Frozen configuration is not a permanent authorization to send data.
+
+    Check fresh records at admission and again immediately before recording a
+    physical dispatch. Metadata-only legacy accounting records cannot execute a
+    public graph and retain their original frozen billing semantics.
+    """
+    from django.contrib.auth import get_user_model
+
+    from src.agents.models import Agent
+    from src.workflows.models import Workflow
+
+    current_owner = Workflow.objects.values_list("owner_id", flat=True).get(pk=run.workflow_id)
+    authority_owner = run.billing_owner_id if run.billing_owner_id is not None else current_owner
+    if (
+        authority_owner is not None
+        and not get_user_model().objects.filter(pk=authority_owner, is_active=True).exists()
+    ):
+        raise ValueError("Workflow LLM authority is no longer active")
+    snapshot = run.workflow_snapshot
+    nodes = snapshot.get("nodes") if isinstance(snapshot, dict) else None
+    if nodes is None:
+        return
+    if not isinstance(nodes, list) or (
+        run.billing_owner_id is not None and run.billing_owner_id != current_owner
+    ):
+        raise ValueError("Workflow LLM authority is no longer active")
+    matches = [node for node in nodes if isinstance(node, dict) and node.get("id") == node_id]
+    if len(matches) != 1 or matches[0].get("kind") != "llm_call":
+        raise ValueError("Workflow LLM authority is no longer active")
+    try:
+        agent_id = UUID(str(matches[0].get("agent_id")))
+    except (TypeError, ValueError, AttributeError):
+        raise ValueError("Workflow LLM authority is no longer active") from None
+    frozen = (
+        run.agent_snapshots.get(str(agent_id)) if isinstance(run.agent_snapshots, dict) else None
+    )
+    if (
+        not isinstance(frozen, dict)
+        or str(frozen.get("owner_id")) != str(authority_owner)
+        or not Agent.objects.filter(pk=agent_id, owner_id=authority_owner, status="active").exists()
+    ):
+        raise ValueError("Workflow LLM authority is no longer active")
+
+
 def _usage(values: dict[str, Any] | None) -> dict[str, int | None]:
     values = values if isinstance(values, dict) else {}
     result = {
@@ -190,6 +235,7 @@ def reserve(
             raise CancellationRequested("The run owner requested cancellation")
         if run.status != "running":
             raise RunStateConflict("Only running workflows can reserve LLM quota")
+        _assert_live_llm_authority(run, context.node_id)
         now = timezone.now()
         checkpoint_usage = run.checkpoint.get("usage", {})
         existing_calls = (
@@ -305,6 +351,7 @@ def mark_dispatched(invocation_id: UUID, execution_token: UUID | None = None) ->
         run, period, window, invocation = _locked(invocation_id)
         _assert_invocation_token(invocation, execution_token)
         _assert_lease(run, execution_token)
+        _assert_live_llm_authority(run, invocation.node_id)
         if invocation.dispatched_at is not None:
             return
         if run.cancel_requested:

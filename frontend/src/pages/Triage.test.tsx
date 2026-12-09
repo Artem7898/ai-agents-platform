@@ -330,4 +330,171 @@ describe("Spanish request review", () => {
     expect(container.textContent).toContain("RECIBO-TRAS-CONFIRMACIÓN");
     expect(container.textContent).not.toContain("RESPUESTA OBSOLETA");
   });
+
+  it("uses signed queue pages and a separate completed history", async () => {
+    const next = {
+      ...run,
+      id: "22222222-2222-4222-8222-222222222222",
+      text: "SEGUNDA PÁGINA",
+    };
+    respond(async (path) => {
+      const query = new URLSearchParams(path.split("?")[1]);
+      if (query.get("scope") === "history") {
+        return {
+          enabled: true,
+          categories,
+          results: [
+            {
+              ...run,
+              status: "completed",
+              text: "SOLO HISTORIAL",
+              waiting_for_approval: false,
+            },
+          ],
+          next_cursor: null,
+        };
+      }
+      return {
+        enabled: true,
+        categories,
+        results: query.get("cursor") ? [next] : [run],
+        next_cursor: query.get("cursor") ? null : "signed-cursor",
+      };
+    });
+    await renderPage();
+    expect(container.textContent).toContain(run.text);
+    await click("Página siguiente");
+    expect(container.textContent).toContain("SEGUNDA PÁGINA");
+    expect(mockedApi.mock.calls.at(-1)?.[0]).toContain("cursor=signed-cursor");
+    await click("Página anterior");
+    expect(container.textContent).toContain(run.text);
+    await click("Historial");
+    expect(container.textContent).toContain("SOLO HISTORIAL");
+    expect(mockedApi.mock.calls.at(-1)?.[0]).toContain("scope=history");
+    expect(writes()).toHaveLength(0);
+  });
+
+  it("keeps a selected server receipt visible after the run leaves the waiting queue", async () => {
+    let completed = false;
+    respond(async (path, options) => {
+      if (options.method === "POST") {
+        completed = true;
+        return { run_id: run.id, status: "queued" };
+      }
+      return completed
+        ? {
+            enabled: true,
+            categories,
+            results: [],
+            selected: {
+              ...run,
+              status: "completed",
+              waiting_for_approval: false,
+              confirmation: {
+                approved: true,
+                category: "Facturación",
+                note: "",
+              },
+              receipt: { receipt_id: "RECIBO-FUERA-DE-LA-COLA" },
+            },
+          }
+        : { enabled: true, categories, results: [run] };
+    });
+    await renderPage();
+    await click("Confirmar");
+    expect(container.textContent).toContain("RECIBO-FUERA-DE-LA-COLA");
+    expect(mockedApi.mock.calls.at(-1)?.[0]).toContain(`selected=${run.id}`);
+  });
+
+  it("sends an explicit version-two rejection without authorizing a destination write", async () => {
+    let decision: unknown;
+    respond(async (_path, options) => {
+      if (options.method === "POST") {
+        decision = options.body;
+        return { run_id: run.id, status: "queued" };
+      }
+      return {
+        enabled: true,
+        categories,
+        results: [
+          {
+            ...run,
+            schema_version: 2,
+            classification: {
+              outcome: "handoff",
+              category: null,
+              reason: "Datos insuficientes para clasificar.",
+            },
+            confirmation: decision ?? null,
+          },
+        ],
+      };
+    });
+    await renderPage();
+    await change(field<HTMLSelectElement>("Acción del operador"), "reject");
+    await change(
+      field<HTMLTextAreaElement>("Motivo de la decisión"),
+      "Solicitud ficticia sin datos válidos.",
+    );
+    await click("Rechazar sin guardar");
+    expect(writes()[0][1]?.body).toEqual({
+      action: "reject",
+      approved: false,
+      category: null,
+      note: "Solicitud ficticia sin datos válidos.",
+    });
+    expect(container.textContent).toContain("Sin escritura externa");
+    expect(container.textContent).not.toContain(
+      "Esperando el recibo guardado por el servidor.",
+    );
+  });
+
+  it("requires a new explicit decision and a fresh request key after worker revocation", async () => {
+    let queued = false;
+    let revoked = false;
+    respond(async (_path, options) => {
+      if (options.method === "POST") {
+        queued = true;
+        revoked = false;
+        return { run_id: run.id, status: "queued" };
+      }
+      return {
+        enabled: true,
+        categories,
+        results: [
+          {
+            ...run,
+            waiting_for_approval: !queued || revoked,
+            confirmation:
+              queued && !revoked
+                ? { approved: true, category: "Facturación", note: "" }
+                : null,
+            review_actor: queued
+              ? {
+                  id: "12",
+                  username: "operador",
+                  submitted_at: run.created_at,
+                  decision_id: "decision-id",
+                  revoked,
+                }
+              : null,
+          },
+        ],
+      };
+    });
+    await renderPage();
+    await click("Confirmar");
+    const oldKey = writes()[0][1]?.headers?.["Idempotency-Key"];
+    revoked = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(container.textContent).toContain(
+      "La autorización anterior fue revocada",
+    );
+    expect(writes()).toHaveLength(1);
+    await click("Confirmar");
+    expect(writes()).toHaveLength(2);
+    expect(writes()[1][1]?.headers?.["Idempotency-Key"]).not.toBe(oldKey);
+  });
 });

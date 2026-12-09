@@ -1,0 +1,43 @@
+# Native Windows 11 app processes use these isolated local dependencies.
+# This is a development environment, not a production deployment.
+name: ai-agents-windows
+services:
+  postgres:
+    image: postgres:16-bookworm
+    environment:
+      POSTGRES_DB: agents_windows
+      POSTGRES_USER: agents_windows
+      POSTGRES_PASSWORD: ${WINDOWS_POSTGRES_PASSWORD:?Run scripts/windows/Setup.ps1 first}
+    ports:
+      - "127.0.0.1:55434:5432"
+    volumes:
+      - windows-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agents_windows -d agents_windows"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  redis:
+    image: redis:7.4-bookworm
+    ports:
+      - "127.0.0.1:56380:6379"
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  ollama:
+    image: ollama/ollama:0.6.5
+    ports:
+      - "127.0.0.1:11436:11434"
+    volumes:
+      - windows-models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+volumes:
+  windows-postgres:
+  windows-models:

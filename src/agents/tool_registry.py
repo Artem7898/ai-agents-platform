@@ -231,7 +231,9 @@ class ToolRegistry:
             kwargs[context_parameter] = execution_context
         token = _execution_key.set(idempotency_key)
         try:
-            with trace.get_tracer(__name__).start_as_current_span("tool.execute") as span:
+            with trace.get_tracer(__name__).start_as_current_span(
+                "tool.execute", record_exception=False, set_status_on_exception=False
+            ) as span:
                 span.set_attribute("tool.name", tool_name)
                 async with asyncio.timeout(timeout):
                     result = await cls._executors[tool_name](**kwargs)

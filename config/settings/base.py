@@ -5,10 +5,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 import dj_database_url
-import structlog
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from structlog.types import EventDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -34,6 +32,15 @@ class EnvSettings(BaseSettings):
     SECURE_HSTS_SECONDS: int = 3600
     TRUST_PROXY_HEADERS: bool = False
     KNOWLEDGE_BASE_SEARCH_URL: str = ""
+    KNOWLEDGE_BASE_PROFILES: dict[str, dict[str, Any]] = {}
+    TOOL_DISABLED_OWNER_IDS: list[int] = []
+    TOOL_DISABLED_IDS: list[str] = []
+    EXECUTION_MAX_BODY_BYTES: int = Field(default=65536, ge=1024, le=1048576)
+    EXECUTION_BODY_TIMEOUT_SECONDS: float = Field(default=10, ge=1, le=60)
+    EXECUTION_RATE_LIMIT: int = Field(default=60, ge=1, le=100000)
+    EXECUTION_MAX_PENDING_RUNS: int = Field(default=100, ge=1, le=100000)
+    HELPDESK_LOCAL_ENABLED: bool = False
+    HELPDESK_WEBHOOK_MAX_AGE_SECONDS: int = Field(default=300, ge=30, le=3600)
     OPENAI_API_KEY: SecretStr | None = None
     OPENAI_BASE_URL: str | None = None
     LLM_ALLOWED_BASE_URLS: list[str] = ["https://api.openai.com/v1"]
@@ -87,6 +94,15 @@ class EnvSettings(BaseSettings):
 env = EnvSettings()
 SECRET_KEY = env.SECRET_KEY
 KNOWLEDGE_BASE_SEARCH_URL = env.KNOWLEDGE_BASE_SEARCH_URL
+KNOWLEDGE_BASE_PROFILES = env.KNOWLEDGE_BASE_PROFILES
+TOOL_DISABLED_OWNER_IDS = env.TOOL_DISABLED_OWNER_IDS
+TOOL_DISABLED_IDS = env.TOOL_DISABLED_IDS
+EXECUTION_MAX_BODY_BYTES = env.EXECUTION_MAX_BODY_BYTES
+EXECUTION_BODY_TIMEOUT_SECONDS = env.EXECUTION_BODY_TIMEOUT_SECONDS
+EXECUTION_RATE_LIMIT = env.EXECUTION_RATE_LIMIT
+EXECUTION_MAX_PENDING_RUNS = env.EXECUTION_MAX_PENDING_RUNS
+HELPDESK_LOCAL_ENABLED = env.HELPDESK_LOCAL_ENABLED
+HELPDESK_WEBHOOK_MAX_AGE_SECONDS = env.HELPDESK_WEBHOOK_MAX_AGE_SECONDS
 OPENAI_API_KEY = env.OPENAI_API_KEY.get_secret_value() if env.OPENAI_API_KEY else None
 OPENAI_BASE_URL = env.OPENAI_BASE_URL
 LLM_ALLOWED_BASE_URLS = env.LLM_ALLOWED_BASE_URLS
@@ -155,9 +171,11 @@ INSTALLED_APPS = [
     "src.runs",
     "src.triage",
     "src.side_effects",
+    "src.helpdesk",
 ]
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "src.api.body_limit.DjangoCommandBodyLimit",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "corsheaders.middleware.CorsMiddleware",
@@ -221,46 +239,22 @@ REST_FRAMEWORK = {
 }
 
 
-def add_otel_context(_logger: Any, _method: str, event_dict: EventDict) -> EventDict:
-    from opentelemetry import trace
+# One content-free metadata channel for web, worker and dependency logs.
+from src.core.logging import configure_logging  # noqa: E402
 
-    span = trace.get_current_span()
-    if span.is_recording():
-        context = span.get_span_context()
-        event_dict["trace_id"] = format(context.trace_id, "032x")
-        event_dict["span_id"] = format(context.span_id, "016x")
-    return event_dict
-
-
-structlog.configure(
-    processors=[
-        structlog.contextvars.merge_contextvars,
-        structlog.processors.add_log_level,
-        structlog.processors.TimeStamper(fmt="iso"),
-        add_otel_context,
-        structlog.processors.format_exc_info,
-        structlog.processors.JSONRenderer(),
-    ],
-    logger_factory=structlog.PrintLoggerFactory(),
-    cache_logger_on_first_use=True,
-)
+configure_logging()
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
-    "handlers": {"console": {"class": "logging.StreamHandler"}},
+    "formatters": {"metadata": {"()": "src.core.logging.MetadataLogFormatter"}},
+    "handlers": {"console": {"class": "logging.StreamHandler", "formatter": "metadata"}},
     "root": {"handlers": ["console"], "level": env.LOG_LEVEL},
-    # Vendor debug/request logs can include secret payloads, auth headers or
-    # locators. Secret lifecycle events use our own bounded audit metadata.
     "loggers": {
         name: {"handlers": ["console"], "level": "WARNING", "propagate": False}
         for name in (
-            "httpx",
-            "httpcore",
-            "boto3",
-            "botocore",
-            "google.auth",
-            "google.api_core",
-            "google.cloud.secretmanager_v1",
+            "django", "django.request", "django.server", "uvicorn", "uvicorn.error",
+            "uvicorn.access", "httpx", "httpcore", "openai", "boto3", "botocore",
+            "google.auth", "google.api_core", "google.cloud.secretmanager_v1",
             "google.cloud.secretmanager",
         )
     },

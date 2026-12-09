@@ -41,6 +41,7 @@ urlpatterns = [
     path("api/v1/external-operations/", include("src.side_effects.urls")),
     path("api/v1/", include("src.api.drf.urls")),
     path("api/demo/triage/", include("src.triage.urls")),
+    path("api/integrations/local-helpdesk/", include("src.helpdesk.urls")),
     path("console/api/external-operations/", include(effects_session_urls)),
     path("console/api/", include("src.console.urls")),
     path("console/side-effects/", review_console, name="external-operation-review-console"),

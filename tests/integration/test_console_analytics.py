@@ -26,6 +26,7 @@ NOW = datetime(2026, 11, 6, 12, 30, tzinfo=UTC)
 def records(monkeypatch, settings):
     monkeypatch.setattr(analytics, "timezone", SimpleNamespace(now=lambda: NOW))
     settings.KNOWLEDGE_BASE_SEARCH_URL = ""
+    settings.KNOWLEDGE_BASE_PROFILES = {}
     settings.BILLING_ENABLED = False
     settings.BILLING_MODE = "test"
     user = get_user_model().objects.create(username="dashboard-owner", is_staff=True)
@@ -141,9 +142,11 @@ def test_staff_dashboard_remains_personal_and_history_uses_frozen_owner_and_name
     records.call(foreign, owner=records.other, total=999)
     OutboxMessage.objects.create(run=owned, topic="run_workflow")
     OutboxMessage.objects.create(run=foreign, topic="run_workflow")
-    records.workflow.owner = records.other
-    records.workflow.name = "private-current-title"
-    records.workflow.save()
+    # Simulate historical/imported drift from before ownership became
+    # immutable at save(). Current writes must not permit reassignment.
+    Workflow.objects.filter(pk=records.workflow.pk).update(
+        owner=records.other, name="private-current-title"
+    )
     result = analytics.dashboard(records.user)
     assert result["metrics"]["active_runs"] == 1
     assert result["metrics"]["queued_tasks"] == 1
@@ -250,7 +253,13 @@ def test_activity_uses_persisted_terminal_updates_and_wall_duration(records):
 
 
 def test_preview_and_configuration_do_not_expose_private_payloads(records, settings):
-    settings.KNOWLEDGE_BASE_SEARCH_URL = "https://private-search.example/internal"
+    settings.KNOWLEDGE_BASE_PROFILES = {
+        str(records.user.pk): {
+            "endpoint": "https://private-search.example/internal",
+            "secret_ref": "private-read-only-alias",
+            "authorization_contract": "owner_only_v1",
+        }
+    }
     records.run()
     result = analytics.dashboard(records.user)
     assert result["knowledge"]["configured"] is True
@@ -264,8 +273,35 @@ def test_preview_and_configuration_do_not_expose_private_payloads(records, setti
         "output-secret",
         "config-secret",
         "private-search.example",
+        "private-read-only-alias",
     ):
         assert secret not in serialized
+
+
+def test_dashboard_knowledge_configuration_is_personal_even_for_staff(records, settings):
+    settings.KNOWLEDGE_BASE_SEARCH_URL = "https://legacy-global.example/search"
+    settings.KNOWLEDGE_BASE_PROFILES = {
+        str(records.other.pk): {
+            "endpoint": "https://foreign-knowledge.example/search",
+            "secret_ref": "foreign-read-alias",
+            "authorization_contract": "owner_only_v1",
+        }
+    }
+    assert records.user.is_staff
+    dashboard = analytics.dashboard(records.user)
+    assert dashboard["knowledge"]["configured"] is False
+    assert "foreign-knowledge" not in json.dumps(dashboard)
+    assert "foreign-read-alias" not in json.dumps(dashboard)
+    settings.KNOWLEDGE_BASE_PROFILES = {}
+    assert analytics.dashboard(records.user)["knowledge"]["configured"] is False
+    settings.KNOWLEDGE_BASE_PROFILES = {
+        str(records.user.pk): {
+            "endpoint": "http://169.254.169.254/private",
+            "secret_ref": "invalid-profile",
+            "authorization_contract": "owner_only_v1",
+        }
+    }
+    assert analytics.dashboard(records.user)["knowledge"]["configured"] is False
 
 
 def test_billing_summary_selects_current_mode_without_reusing_test_funding(records, settings):

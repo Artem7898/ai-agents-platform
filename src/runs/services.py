@@ -13,6 +13,7 @@ from django.db.models import Max
 from src.agents.models import Agent
 from src.agents.schemas import AgentStatus
 from src.agents.tool_registry import ToolRegistry
+from src.api.limits import admit_create, validate_command_size
 from src.runtimes.access import snapshot_run_runtimes
 from src.workflows.models import Workflow
 from src.workflows.output_schemas import OutputSchemaRegistry
@@ -41,6 +42,13 @@ def _require_user(user: Any) -> None:
 
 
 def _check_visible(run: WorkflowRun, user: Any) -> None:
+    from src.triage.access import is_triage_run, require_review_access
+
+    if run.billing_owner_id is not None and run.billing_owner_id != run.workflow.owner_id:
+        raise ObjectDoesNotExist("Workflow or run not found")
+    if is_triage_run(run):
+        require_review_access(run, user)
+        return
     if not user.is_staff and run.workflow.owner_id != user.pk:
         raise ObjectDoesNotExist("Workflow or run not found")
 
@@ -101,8 +109,7 @@ def _agent_snapshots(spec: WorkflowSpec, workflow: Workflow) -> dict[str, Any]:
     return result
 
 
-@sync_to_async(thread_sensitive=True)
-def create_run(
+def create_run_sync(
     workflow_id: uuid.UUID,
     input_data: dict[str, Any],
     user: Any,
@@ -110,6 +117,7 @@ def create_run(
     idempotency_key: str | None = None,
 ) -> WorkflowRun:
     _require_user(user)
+    validate_command_size(input_data)
     input_data = json.loads(_json(input_data))
     if not isinstance(input_data, dict):
         raise ValueError("input_data must be an object")
@@ -131,6 +139,7 @@ def create_run(
         output_schemas = OutputSchemaRegistry.snapshot_for_nodes(spec.nodes)
         snapshots = _agent_snapshots(spec, workflow)
         runtimes = snapshot_run_runtimes(snapshots, getattr(workflow, "owner_id"))
+        admit_create(getattr(workflow, "owner_id"))
         try:
             # A savepoint lets a concurrent unique-key conflict be resolved without
             # leaving a half-created run or poisoning the outer transaction.
@@ -166,6 +175,9 @@ def create_run(
             raise
 
 
+create_run = sync_to_async(create_run_sync, thread_sensitive=True)
+
+
 def _existing_resume(
     command: OutboxMessage, run_id: uuid.UUID, human_input: dict[str, Any], user: Any
 ) -> WorkflowRun:
@@ -184,6 +196,9 @@ def enqueue_resume(
     run_id: uuid.UUID, human_input: dict[str, Any], user: Any, *, idempotency_key: str | None = None
 ) -> WorkflowRun:
     _require_user(user)
+    from src.api.limits import validate_command_size
+
+    validate_command_size(human_input)
     request = ResumeRequest.model_validate(human_input)
     envelope = request.model_dump(mode="json", exclude_none=True)
     _json(envelope)
@@ -191,8 +206,15 @@ def enqueue_resume(
     with transaction.atomic():
         query = WorkflowRun.objects.select_for_update().select_related("workflow")
         if not user.is_staff:
-            query = query.filter(workflow__owner_id=user.pk)
+            from src.triage.access import visible_run_ids
+
+            query = query.filter(pk__in=visible_run_ids(user))
         run = query.get(pk=run_id)
+        _check_visible(run, user)
+        from src.triage.access import is_triage_run, require_review_access
+
+        if is_triage_run(run):
+            require_review_access(run, user, lock=True)
         if supplied_key:
             existing = (
                 OutboxMessage.objects.select_related("run__workflow")
@@ -210,6 +232,9 @@ def enqueue_resume(
         elif len(checkpoint.waiting) != 1:
             raise ValueError("node_id is required when multiple approvals are waiting")
         envelope["node_id"] = request.node_id or checkpoint.waiting[0]
+        from src.triage.access import validate_review_input
+
+        validate_review_input(run, user, envelope)
         checkpoint_hash = hashlib.sha256(_json(run.checkpoint).encode()).hexdigest()
         # A DAG node is approved once per run. Scope deduplication to that node,
         # so independent approvals remain queueable as other checkpoints advance.
@@ -228,7 +253,7 @@ def enqueue_resume(
                 raise ValueError("A different resume is already queued for this waiting state")
         try:
             with transaction.atomic():
-                OutboxMessage.objects.create(
+                command = OutboxMessage.objects.create(
                     run=run,
                     topic="resume_workflow",
                     dedupe_key=supplied_key or auto_key,
@@ -238,6 +263,9 @@ def enqueue_resume(
                         "checkpoint_hash": checkpoint_hash,
                     },
                 )
+                from src.triage.access import record_decision
+
+                record_decision(run, user, command, envelope)
         except IntegrityError:
             existing = (
                 OutboxMessage.objects.select_related("run__workflow")

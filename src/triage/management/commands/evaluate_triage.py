@@ -1,0 +1,97 @@
+"""Score supplied V2 predictions without sending data to an LLM or helpdesk."""
+
+import hashlib
+import subprocess
+from pathlib import Path
+
+from django.conf import settings
+from django.core.management.base import BaseCommand, CommandError
+from pydantic import ValidationError
+
+from src.triage.evaluation import (
+    CATEGORIES,
+    read_json,
+    read_regular_bytes,
+    score_evaluation,
+    write_report,
+)
+
+
+class Command(BaseCommand):
+    help = "Score held-out triage predictions, a keyword baseline, language errors and supplied costs/timings"
+
+    def add_arguments(self, parser):
+        for name in ("inputs", "labels", "predictions", "metadata", "prompt-file", "output"):
+            parser.add_argument("--" + name, required=True)
+        parser.add_argument("--development-inputs")
+        parser.add_argument("--operator-timings")
+        parser.add_argument("--critical-category", choices=CATEGORIES, default="Facturación")
+
+    def handle(self, *args, **options):
+        files = {}
+        values = {}
+        try:
+            for name in (
+                "inputs",
+                "labels",
+                "predictions",
+                "metadata",
+                "development_inputs",
+                "operator_timings",
+            ):
+                if options.get(name):
+                    values[name], files[name] = read_json(options[name])
+            prompt = Path(options["prompt_file"])
+            prompt_bytes = read_regular_bytes(prompt, limit=64_000)
+            if not prompt_bytes.decode("utf-8").strip():
+                raise ValueError("The evaluation prompt must not be empty")
+            prompt_digest = hashlib.sha256(prompt_bytes).hexdigest()
+            if (
+                not isinstance(values["metadata"], dict)
+                or values["metadata"].get("prompt_sha256") != prompt_digest
+            ):
+                raise ValueError("The prompt digest does not match the declared model evaluation")
+            files["prompt"] = prompt_digest
+            report = score_evaluation(
+                values["inputs"],
+                values["labels"],
+                values["predictions"],
+                values["metadata"],
+                development_inputs=values.get("development_inputs"),
+                timings=values.get("operator_timings"),
+                critical_category=options["critical_category"],
+            )
+            report["files_sha256"] = files
+            try:
+                revision = subprocess.run(
+                    ["git", "rev-parse", "HEAD"],
+                    cwd=settings.BASE_DIR,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    timeout=10,
+                ).stdout.strip()
+                dirty = subprocess.run(
+                    ["git", "status", "--porcelain"],
+                    cwd=settings.BASE_DIR,
+                    capture_output=True,
+                    check=True,
+                    timeout=10,
+                ).stdout
+                report["application"] = {"git_sha": revision, "source_dirty": bool(dirty)}
+            except (OSError, subprocess.SubprocessError):
+                report["application"] = {"git_sha": None, "source_dirty": None}
+            from src.workflows.output_schemas import OutputSchemaRegistry
+
+            contract = OutputSchemaRegistry.get({"id": "ticket_classification", "version": 2})
+            report["schema"] = {
+                "id": contract.id,
+                "version": contract.version,
+                "fingerprint": contract.fingerprint,
+            }
+            write_report(options["output"], report)
+        except (OSError, ValueError, TypeError, ValidationError):
+            raise CommandError(
+                "Evaluation rejected: check bounded input contracts, IDs, held-out threads, prompt digest and a fresh output path"
+            ) from None
+        self.stdout.write(str(Path(options["output"]).resolve()))

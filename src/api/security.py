@@ -51,6 +51,9 @@ class TrustedProxyScheme:
 
 
 def secure_application(app):
+    from src.api.body_limit import CommandBodyLimit
+
+    app = CommandBodyLimit(app)
     app = SecurityHeaders(app)
     if getattr(settings, "SECURE_SSL_REDIRECT", False):
         app = HTTPSRedirectMiddleware(app)

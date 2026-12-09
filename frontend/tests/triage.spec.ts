@@ -59,7 +59,9 @@ test("Spanish review keeps the recommendation and queues the corrected human dec
 
   const loaded = page.waitForResponse(
     (response) =>
-      response.url() === inboxUrl && response.request().method() === "GET",
+      new URL(response.url()).pathname === new URL(inboxUrl).pathname &&
+      new URL(response.url()).searchParams.get("scope") === "queue" &&
+      response.request().method() === "GET",
   );
   await page.goto(url("/console/triage"));
   const response = await loaded;
@@ -107,6 +109,15 @@ test("Spanish review keeps the recommendation and queues the corrected human dec
     animations: "disabled",
   });
   await page.setViewportSize({ width: 1440, height: 1050 });
+
+  await page.getByRole("button", { name: "Historial", exact: true }).click();
+  await expect(
+    page.getByText("No hay ejecuciones terminadas", { exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Pendientes", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Corregir", exact: true }),
+  ).toBeVisible();
 
   await page.getByRole("button", { name: "Corregir", exact: true }).click();
   const category = page.getByRole("combobox", {

@@ -7,9 +7,9 @@ from django.db import transaction
 from django.http import HttpRequest, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
-from .schemas import SinkSubmissionV1
+from .schemas import SinkSubmissionV1, SinkSubmissionV2
 from .services import accept_submission
 from .tools import is_valid_sink_token
 
@@ -38,7 +38,7 @@ def sink(request: HttpRequest) -> JsonResponse:
     if len(body) > 16_384:
         return JsonResponse({"error": "Submission exceeds the demo size limit"}, status=413)
     try:
-        submission = SinkSubmissionV1.model_validate_json(body)
+        submission = TypeAdapter(SinkSubmissionV1 | SinkSubmissionV2).validate_json(body)
     except ValidationError:
         return JsonResponse({"error": "Invalid confirmed ticket submission"}, status=400)
     if request.headers.get("Idempotency-Key") != submission.idempotency_key:

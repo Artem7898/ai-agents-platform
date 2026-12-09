@@ -61,8 +61,8 @@ def test_console_execute_is_durable_idempotent_and_owner_scoped(console):
         HTTP_IDEMPOTENCY_KEY="browser-command",
     )
     assert changed.status_code == 409 and OutboxMessage.objects.count() == 1
-    workflow.owner = other
-    workflow.save()
+    # Simulate legacy/manual database drift; normal model saves now reject a transfer.
+    Workflow.objects.filter(pk=workflow.pk).update(owner=other)
     assert post(client, "/console/api/execute/", values, csrf).status_code == 404
     assert client.get(f"/console/api/runs/{run.pk}/").status_code == 404
 
@@ -156,8 +156,7 @@ def test_console_events_are_bounded_and_have_resumable_cursor(console):
     assert second["next_after"] == 3 and not second["has_more"]
     assert client.get(f"/console/api/runs/{run.pk}/events/?limit=201").status_code == 400
     assert client.get(f"/console/api/runs/{run.pk}/events/?after=-1").status_code == 400
-    workflow.owner = other
-    workflow.save()
+    Workflow.objects.filter(pk=workflow.pk).update(owner=other)
     assert client.get(f"/console/api/runs/{run.pk}/events/").status_code == 404
 
 

@@ -207,10 +207,17 @@ def _require_capability(runtime: RuntimeSpec | None, name: str) -> None:
 @contextmanager
 def safe_nova_span(name: str, **attributes: str | int | float | bool):
     """Use inside the awaited operation, never as a sync coroutine decorator."""
-    with trace.get_tracer(__name__).start_as_current_span(name) as span:
+    with trace.get_tracer(__name__).start_as_current_span(
+        name, record_exception=False, set_status_on_exception=False
+    ) as span:
         for key, value in attributes.items():
             span.set_attribute(key, value)
-        yield span
+        try:
+            yield span
+        except Exception:
+            span.set_attribute("operation.failed", True)
+            span.set_status(trace.Status(trace.StatusCode.ERROR))
+            raise
 
 
 def _map_tools_to_openai_spec(

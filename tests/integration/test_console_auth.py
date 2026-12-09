@@ -72,6 +72,47 @@ def test_browser_login_rotates_csrf_uses_httponly_session_and_mints_no_api_token
     assert client.get("/console/api/agents/").status_code == 401
 
 
+@pytest.mark.parametrize("is_staff", [False, True])
+def test_knowledge_capability_requires_own_valid_authenticated_profile(account, settings, is_staff):
+    account.is_staff = is_staff
+    account.save(update_fields=["is_staff"])
+    foreign = get_user_model().objects.create_user(username="foreign-knowledge-owner")
+    valid = {
+        "endpoint": "https://private-knowledge.example/search",
+        "secret_ref": "private-search-read-only",
+        "authorization_contract": "owner_only_v1",
+    }
+    settings.KNOWLEDGE_BASE_SEARCH_URL = "https://legacy-global.example/search"
+    settings.KNOWLEDGE_BASE_PROFILES = {str(foreign.pk): valid}
+    client = Client()
+    assert (
+        client.get("/console/api/session/").json()["capabilities"]["knowledge_search_configured"]
+        is False
+    )
+    client.force_login(account)
+    assert (
+        client.get("/console/api/session/").json()["capabilities"]["knowledge_search_configured"]
+        is False
+    )
+    settings.KNOWLEDGE_BASE_PROFILES[str(account.pk)] = valid
+    response = client.get("/console/api/session/")
+    assert response.json()["capabilities"]["knowledge_search_configured"] is True
+    assert "private-knowledge.example" not in response.content.decode()
+    assert "private-search-read-only" not in response.content.decode()
+    settings.KNOWLEDGE_BASE_PROFILES[str(account.pk)] = dict(
+        valid, endpoint="http://169.254.169.254/"
+    )
+    assert (
+        client.get("/console/api/session/").json()["capabilities"]["knowledge_search_configured"]
+        is False
+    )
+    settings.KNOWLEDGE_BASE_PROFILES = {}
+    assert (
+        client.get("/console/api/session/").json()["capabilities"]["knowledge_search_configured"]
+        is False
+    )
+
+
 def test_login_rejects_cross_origin_even_with_a_valid_csrf_cookie(account):
     client = Client(enforce_csrf_checks=True)
     csrf = bootstrap(client)

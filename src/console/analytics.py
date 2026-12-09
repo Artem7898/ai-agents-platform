@@ -16,6 +16,7 @@ from django.db.models import BigIntegerField, Count, Max, Q, Sum, Value
 from django.db.models.functions import Coalesce, TruncHour
 from django.utils import timezone
 
+from src.agents.knowledge import search_profile_configured
 from src.agents.models import Agent
 from src.billing.models import BillingPeriod, Invoice, Subscription
 from src.runs.models import OutboxMessage, WorkflowRun
@@ -368,7 +369,7 @@ def dashboard(user) -> dict:
         "workflow_preview": _workflow_preview(user.pk),
         "alerts": alerts,
         "knowledge": {
-            "configured": bool(settings.KNOWLEDGE_BASE_SEARCH_URL),
+            "configured": search_profile_configured(user.pk),
             "index_status": "not_connected",
             "documents_count": None,
             "memory_status": "not_available",

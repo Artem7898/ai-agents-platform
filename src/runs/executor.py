@@ -412,6 +412,7 @@ class WorkflowExecutor:
             for index in range(state["next_call"], len(state["pending_calls"])):
                 call = state["pending_calls"][index]
                 await self._reserve_tool_call(f"{node.id}:{call['id']}")
+                await self._authorize_tool_dispatch(node.id, call["id"], call["name"])
                 result = await self.registry.execute(
                     call["name"],
                     call["arguments"],
@@ -709,6 +710,17 @@ class WorkflowExecutor:
             idempotency_key=f"{self.run_id}:{node_id}:{call_id}",
         )
 
+    async def _authorize_tool_dispatch(self, node_id: str, call_id: str, tool_name: str) -> None:
+        from src.agents.tool_access import authorize_tool_execution
+        from src.runs.models import WorkflowRun
+
+        # Pure in-memory protocol fixtures can supply their own fake registry.
+        # Every ORM run and every actual registered adapter rechecks authority,
+        # including when persistence was explicitly injected by a caller.
+        if isinstance(self.run, WorkflowRun) or self.registry is ToolRegistry:
+            spec = next(spec for spec in self.registry.get_specs() if spec.name == tool_name)
+            await authorize_tool_execution(self._tool_context(node_id, call_id), spec.id)
+
     async def _load_agent(self, agent_id: uuid.UUID | None) -> Any:
         snapshot = self.run.agent_snapshots.get(str(agent_id))
         if not snapshot:
@@ -738,6 +750,7 @@ class WorkflowExecutor:
         if not isinstance(arguments, dict):
             raise WorkflowExecutionError("Tool arguments must resolve to an object")
         await self._reserve_tool_call(f"{node.id}:tool")
+        await self._authorize_tool_dispatch(node.id, "tool", spec.name)
         result = await self.registry.execute(
             spec.name,
             arguments,

@@ -1,0 +1,54 @@
+name: Windows compatibility
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: "0.12.23"
+          enable-cache: true
+      - name: Parse native PowerShell scripts
+        shell: pwsh
+        run: |
+          $failed = $false
+          Get-ChildItem scripts/windows/*.ps1 | ForEach-Object {
+            $tokens = $null
+            $parseErrors = $null
+            [Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$parseErrors) | Out-Null
+            if ($parseErrors.Count -gt 0) {
+              $parseErrors | ForEach-Object { Write-Error $_.Message -ErrorAction Continue }
+              $failed = $true
+            }
+          }
+          if ($failed) { exit 1 }
+          . ./scripts/windows/Common.ps1
+          $first = New-RandomHex
+          $second = New-RandomHex
+          if ($first -notmatch '^[0-9a-f]{64}$' -or $first -eq $second) {
+            throw 'Local secret generation failed'
+          }
+          $refused = $false
+          try {
+            Invoke-Checked -Program (Join-Path $PSHOME 'pwsh.exe') -Arguments @('-NoProfile', '-NonInteractive', '-Command', 'exit 17')
+          } catch { $refused = $_.Exception.Message -match 'exit code 17' }
+          if (-not $refused) { throw 'A failed native process did not stop the installer' }
+      - run: uv python install 3.12
+      - run: uv sync --frozen --extra dev --python 3.12
+      - name: Test native runtime/version contract and production defaults
+        run: uv run --frozen --extra dev pytest -q tests/unit/test_windows_installation.py tests/unit/test_production_settings.py
+      - name: Verify interpreter can import web and worker entry points
+        shell: pwsh
+        env:
+          DJANGO_SETTINGS_MODULE: config.settings.test
+        run: |
+          uv run --frozen --extra dev python -c "import django; django.setup(); import config.asgi; from django.core.management import load_command_class; load_command_class('src.runs', 'runworker'); print(django.get_version())"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

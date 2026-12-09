@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from django.db import transaction
 
 from .models import TriageReceipt, TriageSinkAttempt
-from .schemas import SinkSubmissionV1
+from .schemas import SinkSubmissionV1, SinkSubmissionV2
 
 
 @dataclass(frozen=True)
@@ -17,12 +17,15 @@ class SinkResult:
 
 
 @transaction.atomic
-def accept_submission(submission: SinkSubmissionV1) -> SinkResult:
+def accept_submission(submission: SinkSubmissionV1 | SinkSubmissionV2) -> SinkResult:
     """Concurrent inserts contend on the database unique key, never a worker cache.
 
     The conflict is returned as data so its audit row commits before the caller
     emits HTTP 409. The receipt and each accepted attempt commit together.
     """
+    category = submission.confirmation.category
+    if category is None:
+        raise ValueError("A saved decision requires a category")
     payload = submission.model_dump(mode="json")
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     payload_hash = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
@@ -35,7 +38,7 @@ def accept_submission(submission: SinkSubmissionV1) -> SinkResult:
             "ticket_id": submission.ticket_id,
             "payload": payload,
             "payload_hash": payload_hash,
-            "category": submission.confirmation.category,
+            "category": category,
         },
     )
     outcome = "created" if created else "replayed"

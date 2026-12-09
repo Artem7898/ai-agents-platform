@@ -2,6 +2,9 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1"
 permissions:
   contents: read
 concurrency:
@@ -27,8 +30,8 @@ jobs:
       DATABASE_URL: postgresql://agents:ci-only@127.0.0.1:5432/agents_test
       CONSOLE_BROWSER_TESTS: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
           cache: npm
@@ -43,19 +46,20 @@ jobs:
         working-directory: frontend
       - run: npx playwright install --with-deps chromium
         working-directory: frontend
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
           version: "0.12.23"
           enable-cache: true
       - run: uv python install 3.12
       - run: uv sync --frozen --all-extras --python 3.12
       - run: uv run --frozen --all-extras ruff check .
+      - run: uv run --frozen --all-extras python scripts/audit_sql.py src config
       - run: uv run --frozen --all-extras pyright
       - run: uv run --frozen --all-extras python manage.py check
       - run: uv run --frozen --all-extras python manage.py makemigrations --check --dry-run
       - run: mkdir -p demo-evidence
       - run: uv run --frozen --all-extras pytest --basetemp=demo-evidence/pytest --junitxml=demo-evidence/pytest-results.xml
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: triage-test-evidence
@@ -66,9 +70,111 @@ jobs:
           retention-days: 7
       - run: uv build --wheel
       - run: uv run --frozen --all-extras python scripts/wheel_smoke.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: failure()
         with:
           name: console-browser-results
           path: frontend/test-results/
+          retention-days: 7
+  security-dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: "0.12.23"
+      - run: uv python install 3.12
+      - name: Export all registry pins and disclose source audit gaps
+        run: uv run --no-project --python 3.12 python scripts/security_inventory.py --output security-reports
+      - name: Audit Python lockfile against PyPI advisories
+        run: >-
+          uvx --from pip-audit==2.10.1 pip-audit
+          --require-hashes --disable-pip --strict --progress-spinner off --desc off
+          --requirement security-reports/python-requirements.txt
+          --format json --output security-reports/python-audit.json
+      - name: Audit npm lockfile (all severities reported; high and critical block)
+        if: always()
+        run: npm audit --package-lock-only --audit-level=high --json > ../security-reports/npm-audit.json
+        working-directory: frontend
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: dependency-audit
+          path: security-reports/
+          if-no-files-found: error
+          retention-days: 7
+  security-secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: mkdir -p security-reports
+      - name: Scan current source tree without publishing matched secret values
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          scan-type: fs
+          scan-ref: .
+          scanners: secret
+          exit-code: "1"
+          format: template
+          template: "@scripts/trivy-secrets.tpl"
+          output: security-reports/secrets.txt
+          skip-dirs: .git,.venv,frontend/node_modules,.cache,security-reports
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: secret-audit-locations-only
+          path: security-reports/
+          if-no-files-found: error
+          retention-days: 7
+  security-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-bookworm
+        env:
+          POSTGRES_DB: image_smoke
+          POSTGRES_USER: agents
+          POSTGRES_PASSWORD: ci-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U agents -d image_smoke"
+          --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      DATABASE_URL: postgresql://agents:ci-only@127.0.0.1:5432/image_smoke
+      DJANGO_SETTINGS_MODULE: config.settings.dev_postgres
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build one image for both web and worker
+        id: build
+        run: docker build --pull --tag ai-agents-platform:security .
+      - name: Run web and worker from the same image and record installed versions
+        run: python scripts/container_runtime_smoke.py --image ai-agents-platform:security --output security-reports/runtime.json
+      - name: Scan the built image (including unfixed high and critical advisories)
+        if: always() && steps.build.outcome == 'success'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          scan-type: image
+          image-ref: ai-agents-platform:security
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: "false"
+          exit-code: "1"
+          format: json
+          output: security-reports/image-audit.json
+          timeout: 10m
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: image-audit
+          path: security-reports/
+          if-no-files-found: error
           retention-days: 7

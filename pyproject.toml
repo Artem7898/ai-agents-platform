@@ -11,7 +11,7 @@ requires-python = ">=3.12"
 authors = [{name = "Artem Alimpiev", email = "alimpievne@gmail.com"}]
 license = "MIT"
 dependencies = [
-    "django>=5.2,<5.3",
+    "django>=5.2.20,<5.3",
     "django-nova[drf,fastapi,tracing,observability] @ git+https://github.com/Artem7898/django-nova.git@443efb7299c059d4fc7dc6c4b420de893412e355",
     "django-cors-headers>=4.7,<5",
     "django-unfold>=0.40,<1",
@@ -20,7 +20,7 @@ dependencies = [
     "redis>=5,<8",
     "pydantic>=2.8,<3",
     "pydantic-settings>=2.5,<3",
-    "djangorestframework>=3.16,<3.17",
+    "djangorestframework>=3.18.2,<3.19",
     "fastapi>=0.115,<1",
     "httpx>=0.27,<1",
     "openai>=2.54,<3",
