@@ -1,0 +1,4 @@
+# These files are verified by their exact bytes, including line endings.
+# Windows core.autocrlf must not change evidence or prompt fingerprints.
+docs/evidence/** text eol=lf
+src/triage/data/evaluation/*.json text eol=lf
