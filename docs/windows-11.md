@@ -81,6 +81,10 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\Start.ps1 -Servi
 во время проверки восстановления. Системные переменные окружения имеют приоритет
 над `.env`, поэтому не запускайте процессы с различающимися overrides.
 
+Файлы доказательств и fixtures оценщика закреплены как LF в `.gitattributes`.
+Это сохраняет их точные hashes при `core.autocrlf=true`. Не преобразовывайте их
+переносы строк вручную; Windows CI проверяет hashes и запускает оценщик.
+
 ## Модель и демонстрация
 
 ```powershell
