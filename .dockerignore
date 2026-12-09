@@ -24,3 +24,18 @@ frontend/node_modules
 frontend/test-results
 frontend/playwright-report
 src/console/static/console
+# Operator data and generated evidence must never become application layers.
+deploy/triage/reports
+deploy/windows/reports
+demo-evidence
+security-reports
+test-results
+.cache
+**/*.log
+**/*.pem
+**/*.key
+**/secrets
+**/.secrets
+**/keys
+**/*.sqlite3
+**/*.sqlite3-*

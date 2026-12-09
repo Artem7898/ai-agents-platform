@@ -1,0 +1,155 @@
+{
+  "schema_version": 1,
+  "source_sha": "acf434ecfcc8a1184b951d585ee0b0c59918bb6d",
+  "source_clean": true,
+  "image_id": "sha256:f30814dac079aa7ec9706ff5940a2831a790800a131ab9a842fc74bbb3a006cd",
+  "image_revision_label_verified": true,
+  "image_scan": {
+    "tool": "Trivy",
+    "version": "0.77.0",
+    "high": 0,
+    "critical": 0,
+    "includes_unfixed": true,
+    "package_inventory_counts": {
+      "alpine": 40,
+      "node-pkg": 1,
+      "python-pkg": 85,
+      "rustbinary": 512
+    },
+    "copied_libraries_visible": {
+      "libgcc": "15.2.0-r9",
+      "libstdc++": "15.2.0-r9"
+    },
+    "report": "final-image-audit.json"
+  },
+  "vulnerability_database": {
+    "metadata": {
+      "Version": 2,
+      "NextUpdate": "2026-12-10T01:22:29.458653519Z",
+      "UpdatedAt": "2026-12-09T01:22:29.458653649Z",
+      "DownloadedAt": "2026-12-09T02:17:10.417003428Z"
+    },
+    "sha256": "eff2b3060cad82e7d5574d7567c9eb7e7ad84b3071c736a2be91e2b20b71665f"
+  },
+  "runtime": {
+    "schema_version": 1,
+    "image_id": "sha256:f30814dac079aa7ec9706ff5940a2831a790800a131ab9a842fc74bbb3a006cd",
+    "web_ready": true,
+    "roles": [
+      {
+        "role": "web",
+        "pid": 1,
+        "django": "5.2.20",
+        "djangorestframework": "3.18.2",
+        "python": "3.12.16",
+        "image_id": "sha256:f30814dac079aa7ec9706ff5940a2831a790800a131ab9a842fc74bbb3a006cd"
+      },
+      {
+        "role": "worker",
+        "pid": 1,
+        "django": "5.2.20",
+        "djangorestframework": "3.18.2",
+        "python": "3.12.16",
+        "image_id": "sha256:f30814dac079aa7ec9706ff5940a2831a790800a131ab9a842fc74bbb3a006cd"
+      }
+    ],
+    "native_imports": {
+      "grpc": "1.85.1",
+      "psycopg": "3.3.6",
+      "psycopg_implementation": "binary",
+      "crc32c_implementation": "python",
+      "gcp_secret_manager_import": true,
+      "aws_sdk_import": true,
+      "otlp_grpc_import": true
+    },
+    "workflow": {
+      "run_id": "103fd49b-8438-4b4e-8eab-a1f706f0ac92",
+      "status": "completed",
+      "condition_result": true,
+      "idempotent_api_replay": true,
+      "event_types": [
+        "status_changed",
+        "status_changed",
+        "node_enter",
+        "node_exit",
+        "status_changed"
+      ],
+      "run_count": 1,
+      "command_count": 1,
+      "completed_commands": 1,
+      "llm_or_external_delivery": false
+    }
+  },
+  "boundary": {
+    "source_image": "node:24-alpine3.25@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54",
+    "packages": {
+      "libgcc": "15.2.0-r9",
+      "libstdc++": "15.2.0-r9"
+    },
+    "files": {
+      "/usr/lib/libgcc_s.so.1": "5ea51dd885b6fc691eccc569d0bda739204204f6161e97075b26dc9c050d1ca1",
+      "/usr/lib/libstdc++.so.6": "7b0bcdd718be1b74e7fe64873eb46798a0020cac52f216e9be95a0aea4d47145",
+      "/usr/lib/libstdc++.so.6.0.34": "7b0bcdd718be1b74e7fe64873eb46798a0020cac52f216e9be95a0aea4d47145"
+    },
+    "apk_inventory_preserved": true,
+    "symlinks": {
+      "/usr/lib/libstdc++.so.6": "libstdc++.so.6.0.34"
+    },
+    "uid": 10001,
+    "git_absent": true,
+    "ignored_operator_report_marker_absent": true,
+    "stdcpp_symlink_verified": true,
+    "library_hashes_verified": true
+  },
+  "python_registry_audit": {
+    "tool": "pip-audit",
+    "version": "2.10.1",
+    "advisory_count": 0,
+    "pin_count": 101,
+    "lock_sha256": "c2ebd053cfb5c5d2ad512a911a3b65ddc825bfc67463349cc4cda65e16937030",
+    "source_audit_gaps": [
+      {
+        "name": "ai-agents-platform",
+        "version": "1.0.0",
+        "source_kind": "local",
+        "commit": null,
+        "reason": "source_review_required; not covered by registry advisory scan"
+      },
+      {
+        "name": "django-nova",
+        "version": "0.6.4",
+        "source_kind": "git",
+        "commit": "443efb7299c059d4fc7dc6c4b420de893412e355",
+        "reason": "source_review_required; not covered by registry advisory scan"
+      }
+    ],
+    "report": "final-python-audit.json",
+    "coverage_report": "final-python-coverage.json"
+  },
+  "npm_audit": {
+    "advisory_count": 0,
+    "report": "final-npm-audit.json"
+  },
+  "secret_audit": {
+    "finding_count": 0,
+    "report": "final-secret-audit.txt",
+    "scope": "exact clean source acf434ecfcc8a1184b951d585ee0b0c59918bb6d; working-tree heuristic built-in rules, not Git history",
+    "negative_control": "disposable RSA PEM and OpenSSH keys detected outside example paths; matched values excluded"
+  },
+  "scope_limits": [
+    "integrity and isolated functional checks only; not external attestation",
+    "no real LLM or customer helpdesk delivery",
+    "build/donor images are not clean; donor npm tar advisories not copied to runtime",
+    "CRC32C is the correct pure-Python implementation; speed not benchmarked",
+    "Linux amd64 actually tested; Windows11/ARM64 require their own acceptance run"
+  ],
+  "artifact_sha256": {
+    "final-image-audit.json": "38dbdc595307e2e7c6bd1c8e942bc715f3639653fcccc4e6cb7525fdf4599a5c",
+    "final-runtime.json": "1a3d38c533b48bd02aabdf156da122e16f086f3b3c86b9ab658c3e1f78172ed6",
+    "final-native-boundary.json": "259dd8ef901a9f694be375ead6aa1e7a3c71cdd8e3ca9eff71b0ff69cc5aa751",
+    "final-python-audit.json": "f0cb68b1e109e18bcc7bd80add6c14d52a8596be93f09fdb80a35d80e59bcedd",
+    "final-python-coverage.json": "aacbb926120ed6da64c3c70f4fd797660003e0b56d27919ebc6e9517c6846452",
+    "final-npm-audit.json": "5e506828cc1b9fa9edc29ddc03fdb59bda03a06e8396e8ddef220c912f2b7294",
+    "final-secret-audit.txt": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b"
+  }
+}

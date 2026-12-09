@@ -6,11 +6,13 @@ from typing import Annotated, Any
 
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.db import IntegrityError
+from django.db.models import Q
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 from pydantic import ValidationError as PydanticValidationError
 
 from src.api.auth import require_user
+from src.api.limits import ExecutionLimitExceeded
 from src.runs.models import RunEvent, WorkflowRun
 from src.runs.schemas import ResumeRequest, RunRequest
 
@@ -52,6 +54,12 @@ class EventPage(BaseModel):
 
 
 def command_error(exc):
+    if isinstance(exc, ExecutionLimitExceeded):
+        return HTTPException(
+            status_code=exc.status,
+            detail=exc.code,
+            headers={"Retry-After": str(exc.retry_after)} if exc.status == 429 else None,
+        )
     if isinstance(exc, ObjectDoesNotExist):
         return HTTPException(status_code=404, detail="Workflow or run not found")
     if isinstance(exc, (ValidationError, PydanticValidationError)):
@@ -64,7 +72,9 @@ def command_error(exc):
 async def visible_run(run_id: uuid.UUID, user: Any) -> WorkflowRun:
     queryset = WorkflowRun.objects.select_related("workflow")
     if not user.is_staff:
-        queryset = queryset.filter(workflow__owner_id=user.pk)
+        queryset = queryset.filter(workflow__owner_id=user.pk).filter(
+            Q(billing_owner_id=user.pk) | Q(billing_owner_id__isnull=True)
+        )
     try:
         return await queryset.aget(pk=run_id)
     except WorkflowRun.DoesNotExist as exc:

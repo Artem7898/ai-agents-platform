@@ -31,7 +31,12 @@ from src.runs.services import create_run, enqueue_resume
 from src.runtimes.models import LLMRuntime
 from src.runtimes.policies import validate_runtime_endpoint
 from src.triage.models import TriageReceipt, TriageSinkAttempt
-from src.triage.scenario import PROMPT_TEMPLATE, SYSTEM_PROMPT, create_demo_workflow
+from src.triage.scenario import (
+    PROMPT_TEMPLATE,
+    SYSTEM_PROMPT,
+    classification_contract,
+    create_demo_workflow,
+)
 from src.triage.schemas import CATEGORIES, TicketClassificationV1
 from src.workflows.models import Workflow
 
@@ -198,7 +203,7 @@ def _scenario(path, user):
         or not runtime.capabilities.get("structured_outputs")
         or not runtime.capabilities.get("temperature")
         or agent.temperature != 0
-        or agent.system_prompt != SYSTEM_PROMPT
+        or agent.system_prompt != classification_contract(reference.version)[1]
     ):
         raise CommandError("The current agent/runtime no longer matches the probed scenario")
     return data, workflow
@@ -249,11 +254,12 @@ def ollama_identity(base_url, model, *, timeout):
     }
 
 
-def probe_ollama(base_url, model, *, timeout, mocked=False):
+def probe_ollama(base_url, model, *, timeout, mocked=False, schema_version=1):
     """Probe the exact allowlisted endpoint before granting its capability in DB."""
     endpoint = validate_runtime_endpoint(base_url, "ollama")
     identity = ollama_identity(endpoint, model, timeout=timeout)
-    schema = strict_json_schema(TicketClassificationV1.model_json_schema())
+    contract, system_prompt = classification_contract(schema_version)
+    schema = strict_json_schema(contract.model_json_schema())
     probe_input = SMOKE_INPUTS[0]
     request = {
         "model": model,
@@ -261,7 +267,7 @@ def probe_ollama(base_url, model, *, timeout, mocked=False):
         "max_tokens": 512,
         "temperature": 0,
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt},
             {
                 "role": "user",
                 "content": PROMPT_TEMPLATE.format(input=type("Ticket", (), probe_input)()),
@@ -270,7 +276,7 @@ def probe_ollama(base_url, model, *, timeout, mocked=False):
         "response_format": {
             "type": "json_schema",
             "json_schema": {
-                "name": "TicketClassificationV1",
+                "name": contract.__name__,
                 "strict": True,
                 "schema": schema,
             },
@@ -293,9 +299,7 @@ def probe_ollama(base_url, model, *, timeout, mocked=False):
     message = choices[0].get("message", {})
     if message.get("tool_calls") or not isinstance(message.get("content"), str):
         raise CommandError("The structured capability probe returned an invalid message")
-    classification = TicketClassificationV1.model_validate_json(
-        message["content"], strict=True, extra="forbid"
-    )
+    classification = contract.model_validate_json(message["content"], strict=True, extra="forbid")
     return {
         "provider": "mock_ollama_protocol" if mocked else "real_ollama",
         "mocked": mocked,
@@ -516,6 +520,7 @@ class Command(BaseCommand):
                 item.add_argument(
                     "--model", required=True, help="Exact already-pulled Ollama model tag"
                 )
+                item.add_argument("--schema-version", type=int, choices=(1, 2), default=1)
             if name == "start":
                 item.add_argument("--ticket", required=True)
                 item.add_argument("--queue-only", action="store_true")
@@ -582,6 +587,7 @@ class Command(BaseCommand):
                 options["model"],
                 timeout=options["timeout"],
                 mocked=options["mock_provider"],
+                schema_version=options.get("schema_version", 1),
             )
         except Exception as exc:
             _json(
@@ -595,8 +601,11 @@ class Command(BaseCommand):
         runtime.capabilities = {"structured_outputs": True, "temperature": True}
         runtime.enabled = True
         runtime.save(update_fields=["capabilities", "enabled"])
-        workflow = create_demo_workflow(user, runtime, options["model"])
+        workflow = create_demo_workflow(
+            user, runtime, options["model"], schema_version=options.get("schema_version", 1)
+        )
         scenario = {
+            "schema_version": options.get("schema_version", 1),
             "runtime_id": str(runtime.pk),
             "workflow_id": str(workflow.pk),
             "operator_id": user.pk,
@@ -624,6 +633,11 @@ class Command(BaseCommand):
         ticket = next((row for row in _fixtures() if row["ticket_id"] == options["ticket"]), None)
         if ticket is None:
             raise CommandError("Unknown fixture ticket ID")
+        reference = workflow.to_spec().nodes[0].output_schema
+        if reference is not None and reference.version == 2:
+            from src.core.privacy import minimize_ticket_input
+
+            ticket = minimize_ticket_input(ticket)
         run = async_to_sync(create_run)(workflow.pk, ticket, user)
         if not options["queue_only"]:
             supervisor = Supervisor(output, timeout=options["timeout"])
@@ -654,6 +668,11 @@ class Command(BaseCommand):
         if not getattr(settings, "DEMO_TRIAGE_ENABLED", False):
             raise CommandError("Enable the local demo first")
         scenario, workflow = _scenario(options["scenario"], user)
+        reference = workflow.to_spec().nodes[0].output_schema
+        if reference is None or reference.version != 1:
+            raise CommandError(
+                "The legacy crash proof uses schema V1; review V2 runs in the console"
+            )
         if bool(scenario.get("mocked", False)) != options["mock_provider"]:
             raise CommandError(
                 "Mocked scenarios require --mock-provider; evidence kinds cannot be changed"

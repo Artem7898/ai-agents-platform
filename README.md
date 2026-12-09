@@ -6,6 +6,17 @@ The project provides a foundation for authenticated workflow execution, graph va
 
 [Русская инструкция](README_RU.md) · [Browser console](docs/console.md) · [Operations and recovery](docs/operations.md) · [LLM runtimes](docs/llm-runtimes.md) · [Secret Manager](docs/secret-manager.md) · [GGUF pilot](docs/cloud-gguf.md) · [Subscriptions and billing](docs/subscriptions-billing.md)
 
+[Security roadmap implementation](docs/audits/security-roadmap-2026-12-09.md) · [Windows 11 setup](docs/windows-11.md)
+
+The security update requires Django 5.2.20+ and DRF 3.18.2+, adds a waiting-only
+triage queue with explicit team grants, versioned handoff/rejection outcomes,
+signed local helpdesk ingestion, bounded owner-scoped search and content-free
+diagnostics. Apply the new migrations before starting updated processes. Existing
+global knowledge-search configuration must be migrated to an explicit
+[owner profile](docs/knowledge-security.md); the old URL alone no longer grants
+access. Real-provider delivery and production-host controls require separate
+acceptance checks documented in the roadmap audit.
+
 The [AgentOps console](docs/console.md) at `/console/` adds a session-authenticated dashboard, agent/workflow management, run inspection and billing views. Build the frontend assets before serving the console, or use the application Docker build. The existing token APIs retain their authentication rules.
 
 ## Product demo
@@ -14,10 +25,9 @@ The [AgentOps console](docs/console.md) at `/console/` adds a session-authentica
 
 [Watch the demo on YouTube](https://youtu.be/JJQbyxYIONE) · [Interface guide](docs/console.md#interface-preview)
 
-## Authors of recent updates
+## Author
 
 - Author: [Artem7898](https://github.com/Artem7898).
-- Co-author: [alexander-pyrforos](https://github.com/alexander-pyrforos).
 
 ## Ticket triage demo
 

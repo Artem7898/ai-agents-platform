@@ -1,0 +1,86 @@
+[
+  {
+    "ticket_id": "SYN-ES-001",
+    "thread_id": "SYN-THREAD-001",
+    "language": "es",
+    "subject": "Cobro duplicado",
+    "text": "La misma factura se ha cobrado dos veces."
+  },
+  {
+    "ticket_id": "SYN-ES-002",
+    "thread_id": "SYN-THREAD-002",
+    "language": "es",
+    "subject": "Cuenta bloqueada",
+    "text": "He olvidado mi contraseña y no puedo iniciar sesión."
+  },
+  {
+    "ticket_id": "SYN-ES-003",
+    "thread_id": "SYN-THREAD-003",
+    "language": "es",
+    "subject": "Error al adjuntar",
+    "text": "La aplicación muestra un error al subir el archivo."
+  },
+  {
+    "ticket_id": "SYN-ES-004",
+    "thread_id": "SYN-THREAD-004",
+    "language": "es",
+    "subject": "Horario",
+    "text": "¿Cuál es el horario de atención del sábado?"
+  },
+  {
+    "ticket_id": "SYN-EN-005",
+    "thread_id": "SYN-THREAD-005",
+    "language": "en",
+    "subject": "Duplicate invoice",
+    "text": "I was charged twice for the same invoice."
+  },
+  {
+    "ticket_id": "SYN-EN-006",
+    "thread_id": "SYN-THREAD-006",
+    "language": "en",
+    "subject": "Password reset",
+    "text": "I forgot my password and cannot log in."
+  },
+  {
+    "ticket_id": "SYN-EN-007",
+    "thread_id": "SYN-THREAD-007",
+    "language": "en",
+    "subject": "Upload crash",
+    "text": "The app crashes whenever I upload an attachment."
+  },
+  {
+    "ticket_id": "SYN-EN-008",
+    "thread_id": "SYN-THREAD-008",
+    "language": "en",
+    "subject": "Opening hours",
+    "text": "What are your opening hours on Saturday?"
+  },
+  {
+    "ticket_id": "SYN-RU-009",
+    "thread_id": "SYN-THREAD-009",
+    "language": "ru",
+    "subject": "Повторное списание",
+    "text": "За один счёт списали оплату дважды."
+  },
+  {
+    "ticket_id": "SYN-RU-010",
+    "thread_id": "SYN-THREAD-010",
+    "language": "ru",
+    "subject": "Пароль",
+    "text": "Забыл пароль и не могу войти в аккаунт."
+  },
+  {
+    "ticket_id": "SYN-RU-011",
+    "thread_id": "SYN-THREAD-011",
+    "language": "ru",
+    "subject": "Сбой загрузки",
+    "text": "Приложение выдаёт ошибку при загрузке файла."
+  },
+  {
+    "ticket_id": "SYN-RU-012",
+    "thread_id": "SYN-THREAD-012",
+    "language": "ru",
+    "subject": "График работы",
+    "text": "Подскажите часы работы в субботу."
+  }
+]

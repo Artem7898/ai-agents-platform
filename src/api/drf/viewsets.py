@@ -3,6 +3,7 @@
 import uuid
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db.models import Q
 from django.db.models.deletion import ProtectedError
 from nova.core.exceptions import NovaValidationError
 from pydantic import ValidationError as PydanticValidationError
@@ -208,4 +209,6 @@ class WorkflowRunViewSet(viewsets.ReadOnlyModelViewSet):
         queryset = super().get_queryset()
         if self.request.user.is_staff:
             return queryset
-        return queryset.filter(workflow__owner=self.request.user)
+        return queryset.filter(workflow__owner=self.request.user).filter(
+            Q(billing_owner=self.request.user) | Q(billing_owner__isnull=True)
+        )

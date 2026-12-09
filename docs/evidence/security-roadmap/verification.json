@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "application_sha": "acf434ecfcc8a1184b951d585ee0b0c59918bb6d",
+  "base_sha": "1b9a7837078fb18769ed9e11ac739440848b818b",
+  "roadmap_document_sha256": "77bd60b8d84684368cc497280c26142c469ae154d7c8f155d4b8b8ea106c26c1",
+  "source_clean_when_tested": true,
+  "python_tests": {
+    "tests": 1747,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "duration_seconds": 321.736,
+    "postgresql": true,
+    "all_enabled_browser_checks": true,
+    "junit_captured_output_removed": 0,
+    "warnings": 223,
+    "warning_scope": "WhiteNoise missing test STATIC_ROOT; functional/browser/assets packaging checks passed"
+  },
+  "frontend": {
+    "passed": 44,
+    "failed": 0,
+    "build": true,
+    "typecheck": true,
+    "format": true
+  },
+  "static": {
+    "ruff": "passed",
+    "pyright_errors": 0,
+    "pyright_warnings": 0,
+    "sql_audit": "passed",
+    "migration_consistency": "passed"
+  },
+  "host_runtime": {
+    "python": "3.12.14",
+    "django": "5.2.20",
+    "drf": "3.18.2"
+  },
+  "wheel": {
+    "name": "ai_agents_platform-1.0.0-py3-none-any.whl",
+    "sha256": "6572d610c42e6d7d30563cadb2533eb6d27f582d11beb9b1ae40124f89080e6f",
+    "isolated_base_and_cloud_import_smoke": "passed",
+    "source_files_byte_matched": 206
+  },
+  "deployment_check": {
+    "scope": "isolated_configuration_only",
+    "errors": 0,
+    "warnings": [
+      "security.W021"
+    ],
+    "target_tls_mfa_redis_connection_and_restore_tested": false
+  },
+  "image": {
+    "image_id": "sha256:f30814dac079aa7ec9706ff5940a2831a790800a131ab9a842fc74bbb3a006cd",
+    "high": 0,
+    "critical": 0,
+    "includes_unfixed": true,
+    "actual_web_worker_workflow": "passed"
+  },
+  "external_acceptance": {
+    "real_helpdesk": false,
+    "real_model_quality": false,
+    "windows_11_manual": false,
+    "target_production_ready": false
+  },
+  "privacy_erasure_scope": "run_content_only",
+  "evidence_scope": "integrity_and_isolated_synthetic_functional_checks_not_external_attestation"
+}

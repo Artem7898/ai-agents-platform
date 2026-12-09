@@ -29,13 +29,27 @@ export type TriageCategory =
 export interface TriageRun {
   id: string;
   status: string;
+  schema_version?: number;
+  waiting_since?: string | null;
   ticket_id: string;
   text: string;
-  classification: { category: TriageCategory; reason: string } | null;
+  classification: {
+    category: TriageCategory | null;
+    reason: string;
+    outcome?: "classify" | "handoff" | "reject";
+  } | null;
   confirmation: {
     approved: boolean;
-    category: TriageCategory;
+    category: TriageCategory | null;
     note: string;
+    action?: "confirm" | "handoff" | "reject";
+  } | null;
+  review_actor?: {
+    id: string;
+    username: string;
+    submitted_at: string;
+    decision_id?: string;
+    revoked?: boolean;
   } | null;
   waiting_for_approval: boolean;
   created_at: string;
@@ -47,9 +61,13 @@ export interface TriageRunsResponse {
   enabled: boolean;
   categories: TriageCategory[];
   results: TriageRun[];
+  scope?: "queue" | "history";
+  next_cursor?: string | null;
+  selected?: TriageRun | null;
 }
 
 interface DecisionDraft {
+  action: "confirm" | "handoff" | "reject";
   correcting: boolean;
   category: TriageCategory;
   note: string;
@@ -131,6 +149,11 @@ function receiptValue(value: unknown): string {
 export default function Triage() {
   const [data, setData] = useState<TriageRunsResponse | null>(null);
   const [selectedId, setSelectedId] = useState("");
+  const selectedRef = useRef("");
+  selectedRef.current = selectedId;
+  const [scope, setScope] = useState<"queue" | "history">("queue");
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [previousCursors, setPreviousCursors] = useState<(string | null)[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -142,6 +165,7 @@ export default function Triage() {
   const requestKeys = useRef(
     new Map<string, { payload: string; key: string }>(),
   );
+  const acknowledged = useRef(new Set<string>());
   const mounted = useRef(true);
   const correctionSelect = useRef<HTMLSelectElement>(null);
 
@@ -167,22 +191,48 @@ export default function Triage() {
       setRefreshing(true);
       let keepPolling = true;
       try {
-        const response = await api<TriageRunsResponse>("triage/runs/", {
-          signal: controller.signal,
-        });
+        const query = new URLSearchParams({ scope });
+        if (cursor) query.set("cursor", cursor);
+        if (selectedRef.current) query.set("selected", selectedRef.current);
+        const response = await api<TriageRunsResponse>(
+          `triage/runs/?${query}`,
+          {
+            signal: controller.signal,
+          },
+        );
         if (!active) return;
         setData(response);
+        for (const run of [
+          ...response.results,
+          ...(response.selected ? [response.selected] : []),
+        ]) {
+          if (run.review_actor?.revoked && acknowledged.current.has(run.id)) {
+            acknowledged.current.delete(run.id);
+            requestKeys.current.delete(run.id);
+            setDrafts((current) => ({
+              ...current,
+              [run.id]: {
+                ...current[run.id],
+                submitted: false,
+                error:
+                  "La autorización anterior fue revocada. Revisa el estado y envía una nueva decisión explícita.",
+              },
+            }));
+          }
+        }
         setSelectedId((current) =>
-          response.results.some((run) => run.id === current)
+          response.results.some((run) => run.id === current) ||
+          response.selected?.id === current
             ? current
             : (response.results[0]?.id ?? ""),
         );
         setLoadError("");
         keepPolling =
           response.enabled &&
-          response.results.some(
-            (run) => !run.receipt && !terminalStatuses.has(run.status),
-          );
+          [
+            ...response.results,
+            ...(response.selected ? [response.selected] : []),
+          ].some((run) => !run.receipt && !terminalStatuses.has(run.status));
       } catch (error) {
         if (!active || controller.signal.aborted) return;
         setLoadError(requestError(error, false));
@@ -203,12 +253,19 @@ export default function Triage() {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [refreshCycle]);
+  }, [refreshCycle, scope, cursor]);
 
-  const selected = data?.results.find((run) => run.id === selectedId);
+  const selected =
+    data?.results.find((run) => run.id === selectedId) ??
+    (data?.selected?.id === selectedId ? data.selected : undefined);
   const draft = selected
     ? (drafts[selected.id] ?? {
-        correcting: false,
+        action:
+          selected.classification?.outcome === "handoff" ||
+          selected.classification?.outcome === "reject"
+            ? selected.classification.outcome
+            : "confirm",
+        correcting: !selected.classification?.category,
         category: selected.classification?.category ?? "Otros",
         note: "",
         error: "",
@@ -245,15 +302,26 @@ export default function Triage() {
     const category = draft.correcting
       ? draft.category
       : selected.classification.category;
-    if (!data.categories.includes(category)) {
+    const action = selected.schema_version === 2 ? draft.action : "confirm";
+    if (
+      action === "confirm" &&
+      (!category || !data.categories.includes(category))
+    ) {
       updateDraft({ error: "Selecciona una categoría válida." });
+      return;
+    }
+    if (action !== "confirm" && !draft.note.trim()) {
+      updateDraft({
+        error: "Explica el motivo de la derivación o del rechazo.",
+      });
       return;
     }
     const id = selected.id;
     const body = {
-      approved: true,
-      category,
-      note: draft.correcting ? draft.note.trim() : "",
+      ...(selected.schema_version === 2 ? { action } : {}),
+      approved: action === "confirm",
+      category: action === "confirm" ? category : null,
+      note: draft.correcting || action !== "confirm" ? draft.note.trim() : "",
     };
     const payload = JSON.stringify(body);
     let request = requestKeys.current.get(id);
@@ -276,6 +344,7 @@ export default function Triage() {
         },
       );
       if (!mounted.current || controller.signal.aborted) return;
+      acknowledged.current.add(id);
       setDrafts((current) => ({
         ...current,
         [id]: { ...current[id], submitted: true, error: "" },
@@ -323,6 +392,55 @@ export default function Triage() {
           </Button>
         }
       />
+      {data?.enabled && (
+        <div
+          className="triage-view-controls"
+          aria-label="Vistas de solicitudes"
+        >
+          <Button
+            aria-pressed={scope === "queue"}
+            onClick={() => {
+              setScope("queue");
+              setCursor(null);
+              setPreviousCursors([]);
+              setSelectedId("");
+            }}
+          >
+            Pendientes
+          </Button>
+          <Button
+            aria-pressed={scope === "history"}
+            onClick={() => {
+              setScope("history");
+              setCursor(null);
+              setPreviousCursors([]);
+              setSelectedId("");
+            }}
+          >
+            Historial
+          </Button>
+          <Button
+            disabled={refreshing || previousCursors.length === 0}
+            onClick={() => {
+              setCursor(previousCursors.at(-1) ?? null);
+              setPreviousCursors((current) => current.slice(0, -1));
+              setSelectedId("");
+            }}
+          >
+            Página anterior
+          </Button>
+          <Button
+            disabled={refreshing || !data.next_cursor}
+            onClick={() => {
+              setPreviousCursors((current) => [...current, cursor]);
+              setCursor(data.next_cursor ?? null);
+              setSelectedId("");
+            }}
+          >
+            Página siguiente
+          </Button>
+        </div>
+      )}
       <ErrorNotice message={loadError} />
       {loading ? (
         <Card className="triage-loading">
@@ -337,12 +455,20 @@ export default function Triage() {
             description="El administrador debe activar la demostración para que aparezcan las solicitudes y sus decisiones."
           />
         </Card>
-      ) : data && data.results.length === 0 ? (
+      ) : data && data.results.length === 0 && !selected ? (
         <Card>
           <EmptyState
             icon={ClipboardCheck}
-            title="No hay solicitudes para revisar"
-            description="Aquí aparecerán tus ejecuciones de clasificación. Actualiza la lista cuando se haya iniciado una solicitud ficticia."
+            title={
+              scope === "history"
+                ? "No hay ejecuciones terminadas"
+                : "No hay solicitudes para revisar"
+            }
+            description={
+              scope === "history"
+                ? "Las ejecuciones completadas, fallidas o canceladas aparecerán aquí."
+                : "Aquí aparecerán tus ejecuciones que esperan una decisión. Actualiza la lista cuando el modelo haya propuesto un resultado."
+            }
           />
         </Card>
       ) : selected && draft ? (
@@ -361,7 +487,9 @@ export default function Triage() {
                 <span>{data!.results.length}</span>
               </div>
               <p className="triage-inbox-description">
-                Tus últimas 50 ejecuciones como máximo
+                {scope === "queue"
+                  ? "Pendientes por antigüedad de espera. Las completadas están en Historial."
+                  : "Ejecuciones terminadas, separadas de la cola de revisión."}
               </p>
               <ul
                 className="triage-run-list"
@@ -439,7 +567,10 @@ export default function Triage() {
                 {selected.classification ? (
                   <>
                     <span className="triage-category">
-                      {selected.classification.category}
+                      {selected.classification.category ??
+                        (selected.classification.outcome === "reject"
+                          ? "Propuesta: rechazar"
+                          : "Propuesta: revisión humana")}
                     </span>
                     <p className="triage-reason">
                       {selected.classification.reason}
@@ -462,13 +593,66 @@ export default function Triage() {
                     <h3>Tu decisión</h3>
                   </div>
                 </div>
+                {selected.review_actor?.revoked && (
+                  <p className="triage-copy" role="alert">
+                    La autorización anterior fue revocada. Hace falta una nueva
+                    decisión explícita.
+                  </p>
+                )}
                 {canReview ? (
                   <form
                     className="triage-decision-form"
                     onSubmit={submitDecision}
                   >
                     <ErrorNotice message={draft.error} />
-                    {draft.correcting ? (
+                    {selected.schema_version === 2 && (
+                      <Field label="Acción del operador">
+                        <select
+                          value={draft.action}
+                          onChange={(event) =>
+                            updateDraft({
+                              action: event.target
+                                .value as DecisionDraft["action"],
+                              error: "",
+                            })
+                          }
+                          disabled={busy}
+                        >
+                          <option value="confirm">Confirmar categoría</option>
+                          <option value="handoff">
+                            Derivar a atención humana
+                          </option>
+                          <option value="reject">Rechazar sin guardar</option>
+                        </select>
+                      </Field>
+                    )}
+                    {selected.schema_version === 2 &&
+                    draft.action !== "confirm" ? (
+                      <>
+                        <Field
+                          label="Motivo de la decisión"
+                          hint="Obligatorio. Esta acción no escribe en el destino."
+                        >
+                          <textarea
+                            value={draft.note}
+                            onChange={(event) =>
+                              updateDraft({ note: event.target.value })
+                            }
+                            disabled={busy}
+                            maxLength={1000}
+                            required
+                            rows={3}
+                          />
+                        </Field>
+                        <Button type="submit" variant="primary" disabled={busy}>
+                          {busy
+                            ? "Enviando…"
+                            : draft.action === "handoff"
+                              ? "Derivar a atención humana"
+                              : "Rechazar sin guardar"}
+                        </Button>
+                      </>
+                    ) : draft.correcting ? (
                       <>
                         <Field label="Categoría definitiva">
                           <select
@@ -567,17 +751,25 @@ export default function Triage() {
                           : "Decisión recibida"}
                       </strong>
                       <p>
-                        {selected.receipt
-                          ? "El recibo guardado está disponible a continuación."
-                          : "Esperando el recibo guardado por el servidor."}
+                        {selected.confirmation?.approved === false
+                          ? "La decisión deriva o rechaza la solicitud sin escritura externa."
+                          : selected.receipt
+                            ? "El recibo guardado está disponible a continuación."
+                            : "Esperando el recibo guardado por el servidor."}
                       </p>
-                      {selected.confirmation && (
+                      {selected.confirmation?.category && (
                         <p>
                           Categoría definitiva: {selected.confirmation.category}
                         </p>
                       )}
                       {selected.confirmation?.note && (
                         <p>Nota: {selected.confirmation.note}</p>
+                      )}
+                      {selected.review_actor && (
+                        <p>
+                          Última decisión enviada por:{" "}
+                          {selected.review_actor.username}
+                        </p>
                       )}
                     </div>
                   </div>
@@ -601,7 +793,9 @@ export default function Triage() {
                     <h3>
                       {selected.receipt
                         ? "Recibo guardado"
-                        : "Recibo pendiente"}
+                        : selected.confirmation?.approved === false
+                          ? "Sin escritura externa"
+                          : "Recibo pendiente"}
                     </h3>
                   </div>
                 </div>
@@ -618,8 +812,9 @@ export default function Triage() {
                   </dl>
                 ) : (
                   <p className="triage-copy">
-                    El recibo aparecerá aquí cuando el servidor complete y
-                    guarde la decisión.
+                    {selected.confirmation?.approved === false
+                      ? "Esta decisión no autoriza el guardado en el destino."
+                      : "El recibo aparecerá aquí cuando el servidor complete y guarde la decisión."}
                   </p>
                 )}
               </Card>

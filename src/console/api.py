@@ -21,6 +21,7 @@ from rest_framework.views import APIView
 
 from src.agents.tool_registry import ToolRegistry
 from src.api.drf.viewsets import WorkflowRunSerializer, WorkflowRunViewSet
+from src.api.limits import ExecutionLimitExceeded
 from src.runs.models import RunEvent
 from src.runs.schemas import ResumeRequest, RunRequest
 from src.runs.services import create_run, enqueue_resume, request_cancel
@@ -46,6 +47,8 @@ class ConsoleCommandError(APIException):
 def _command(function, *args, **kwargs):
     try:
         return async_to_sync(function)(*args, **kwargs)
+    except ExecutionLimitExceeded as exc:
+        raise ConsoleCommandError(exc.code, exc.status) from None
     except ObjectDoesNotExist:
         raise NotFound("Workflow or run not found") from None
     except (DjangoValidationError, PydanticValidationError):

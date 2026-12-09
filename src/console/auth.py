@@ -15,6 +15,8 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_GET, require_POST
 
+from src.agents.knowledge import search_profile_configured
+
 _MAX_BODY = 20_480
 _LOGIN_WINDOW = 300
 _LOGIN_USER_LIMIT = 10
@@ -77,7 +79,9 @@ def _session_payload(request):
         "environment": "development" if settings.DEBUG else "production",
         "timezone": settings.TIME_ZONE,
         "capabilities": {
-            "knowledge_search_configured": bool(settings.KNOWLEDGE_BASE_SEARCH_URL),
+            "knowledge_search_configured": bool(
+                authenticated and search_profile_configured(user.pk)
+            ),
             "side_effects_enabled": bool(authenticated and settings.SIDE_EFFECTS_ENABLED),
         },
     }

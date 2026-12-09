@@ -6,6 +6,16 @@ Backend для сохраняемых AI workflow: Django 5.2 LTS, DRF для CR
 
 [English](README.md) · [Пользовательский интерфейс](docs/console.md) · [Эксплуатация и восстановление](docs/operations.md) · [LLM runtimes](docs/llm-runtimes.md) · [Secret Manager](docs/secret-manager.md) · [GGUF-пилот](docs/cloud-gguf.md) · [Подписки и биллинг](docs/subscriptions-billing.md)
 
+[Реализация плана безопасности](docs/audits/security-roadmap-2026-12-09.md) · [Установка Windows 11](docs/windows-11.md)
+
+Обновление требует Django 5.2.20+ и DRF 3.18.2+. Добавлены отдельная очередь
+ожидающих решений, явные командные роли, V2 с передачей человеку и отказом,
+подписанный локальный вход helpdesk, scoped поиск и очищенные диагностические
+логи. Перед запуском обновлённых процессов примените новые миграции.
+Прежний глобальный URL поиска нужно перенести в явный
+[профиль владельца](docs/knowledge-security.md). Реальный helpdesk и меры защиты
+конкретного сервера требуют отдельной приёмки, указанной в аудите.
+
 [Консоль AgentOps](docs/console.md) по адресу `/console/` добавляет dashboard, управление агентами и workflow, просмотр запусков и биллинга. Вход выполняется по Django-сессии. Перед запуском интерфейса соберите frontend или используйте Docker-сборку приложения; существующие Token API сохраняют свои правила доступа.
 
 ## Демонстрация
@@ -14,10 +24,9 @@ Backend для сохраняемых AI workflow: Django 5.2 LTS, DRF для CR
 
 [Посмотреть видео на YouTube](https://youtu.be/JJQbyxYIONE) · [Описание интерфейса](docs/console.md#interface-preview)
 
-## Авторы последних обновлений
+## Автор
 
 - Автор: [Artem7898](https://github.com/Artem7898).
-- Соавтор: [alexander-pyrforos](https://github.com/alexander-pyrforos).
 
 ## Демонстрация сортировки заявок
 

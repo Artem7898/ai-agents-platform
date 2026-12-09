@@ -1,27 +1,129 @@
 """Small, owner-scoped browser projections and commands for ticket triage."""
 
+import uuid
+
 from django.conf import settings
+from django.core import signing
+from django.db.models import DateTimeField, F, OuterRef, Q, Subquery
+from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
+from django.utils.dateparse import parse_datetime
+from django.utils.timezone import is_aware
 from pydantic import ValidationError
 from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 
-from src.runs.models import OutboxMessage, WorkflowRun
+from src.runs.models import OutboxMessage, RunEvent, WorkflowRun
 from src.runs.services import enqueue_resume
-from src.triage.models import TriageReceipt
+from src.triage.access import visible_run_ids
+from src.triage.models import TriageReceipt, TriageReviewDecision
 from src.triage.schemas import CATEGORIES, ConfirmedCategoryV1, TicketClassificationV1
 
 from .api import ConsoleAPIView, ConsoleCommandError, _command, _idempotency
 
 
 def _runs(user):
-    # This dedicated inbox is personal even for staff. The frozen contract, not
-    # the mutable workflow name or current definition, identifies triage runs.
+    # Delegation requires an explicit team assignment; staff grants no shortcut.
     return WorkflowRun.objects.filter(
-        workflow__owner=user,
+        pk__in=visible_run_ids(user),
         output_schema_snapshots__classify__id="ticket_classification",
-        output_schema_snapshots__classify__version=1,
+        output_schema_snapshots__classify__version__in=[1, 2],
     )
+
+
+def _schema_version(run):
+    return run.output_schema_snapshots["classify"]["version"]
+
+
+def _classification_model(run):
+    if _schema_version(run) == 2:
+        from src.triage.schemas import TicketClassificationV2
+
+        return TicketClassificationV2
+    return TicketClassificationV1
+
+
+def _decision_model(run):
+    if _schema_version(run) == 2:
+        from src.triage.schemas import TriageDecisionV2
+
+        return TriageDecisionV2
+    return ConfirmedCategoryV1
+
+
+_CURSOR_SALT = "triage-inbox-v1"
+
+
+def _page(request, query):
+    scope = request.query_params.get("scope", "queue")
+    if scope not in {"queue", "history"}:
+        raise ConsoleCommandError("invalid_scope")
+    raw_limit = request.query_params.get("limit", "50")
+    if (
+        not 1 <= len(raw_limit) <= 3
+        or not raw_limit.isascii()
+        or not raw_limit.isdecimal()
+        or not 1 <= int(raw_limit) <= 100
+    ):
+        raise ConsoleCommandError("invalid_limit")
+    limit = int(raw_limit)
+    event_time = (
+        RunEvent.objects.filter(
+            run_id=OuterRef("pk"), event_type="status_changed", payload__status="waiting_human"
+        )
+        .order_by("-sequence")
+        .values("created_at")[:1]
+    )
+    if scope == "queue":
+        query = query.filter(status="waiting_human").annotate(
+            inbox_time=Coalesce(Subquery(event_time, output_field=DateTimeField()), "created_at")
+        )
+        order = ("inbox_time", "pk")
+        comparison = "gt"
+    else:
+        query = query.filter(status__in=["completed", "failed", "cancelled"]).annotate(
+            inbox_time=F("created_at")
+        )
+        order = ("-inbox_time", "-pk")
+        comparison = "lt"
+    cursor = request.query_params.get("cursor")
+    if cursor is not None:
+        try:
+            if len(cursor) > 2048:
+                raise ValueError
+            value = signing.loads(cursor, salt=_CURSOR_SALT, max_age=86400)
+            if not isinstance(value, dict) or set(value) != {"user", "scope", "time", "id"}:
+                raise ValueError
+            if value["user"] != str(request.user.pk) or value["scope"] != scope:
+                raise ValueError
+            if not isinstance(value["time"], str) or not isinstance(value["id"], str):
+                raise ValueError
+            timestamp = parse_datetime(value["time"])
+            identifier = uuid.UUID(value["id"])
+            if timestamp is None or not is_aware(timestamp):
+                raise ValueError
+        except (signing.BadSignature, ValueError, TypeError, KeyError):
+            raise ConsoleCommandError("invalid_cursor") from None
+        query = query.filter(
+            Q(**{f"inbox_time__{comparison}": timestamp})
+            | Q(inbox_time=timestamp, **{f"pk__{comparison}": identifier})
+        )
+    rows = list(query.order_by(*order)[: limit + 1])
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    next_cursor = None
+    if has_more:
+        last = rows[-1]
+        next_cursor = signing.dumps(
+            {
+                "user": str(request.user.pk),
+                "scope": scope,
+                "time": last.inbox_time.isoformat(),
+                "id": str(last.pk),
+            },
+            salt=_CURSOR_SALT,
+        )
+    return rows, scope, next_cursor
 
 
 def _checkpoint(run):
@@ -46,7 +148,7 @@ def _classification(run):
     completed = _checkpoint(run).get("completed", [])
     if not isinstance(completed, list) or "classify" not in completed:
         return None
-    return _validated(TicketClassificationV1, _node_result(run, "classify"))
+    return _validated(_classification_model(run), _node_result(run, "classify"))
 
 
 def _pending_approvals(runs):
@@ -64,21 +166,57 @@ def _pending_approvals(runs):
     return pending
 
 
-def _row(run, pending, receipt):
+def _decision_actors(runs):
+    ids = [run.pk for run in runs]
+    last_revocation = (
+        RunEvent.objects.filter(run_id=OuterRef("run_id"), event_type="triage_review_revoked")
+        .order_by("-sequence")
+        .values("pk")[:1]
+    )
+    revoked_ids = set()
+    for event in RunEvent.objects.filter(run_id__in=ids, pk=Subquery(last_revocation)):
+        if isinstance(event.payload, dict) and isinstance(event.payload.get("decision_id"), str):
+            revoked_ids.add(event.payload["decision_id"])
+    latest = (
+        TriageReviewDecision.objects.filter(run_id=OuterRef("run_id"))
+        .order_by("-created_at", "-pk")
+        .values("pk")[:1]
+    )
+    decisions = TriageReviewDecision.objects.filter(
+        run_id__in=ids, pk=Subquery(latest)
+    ).select_related("actor")
+    return {
+        decision.run_id: {
+            "id": str(decision.actor_id),
+            "username": decision.actor.get_username(),
+            "submitted_at": decision.created_at.isoformat(),
+            "decision_id": str(decision.pk),
+            "revoked": str(decision.pk) in revoked_ids,
+        }
+        for decision in decisions
+    }
+
+
+def _row(run, pending, receipt, actor=None):
     checkpoint = _checkpoint(run)
     inputs = run.input_data if isinstance(run.input_data, dict) else {}
     classification = _classification(run)
-    confirmation = _validated(ConfirmedCategoryV1, _node_result(run, "approval"))
+    confirmation = _validated(_decision_model(run), _node_result(run, "approval"))
     if confirmation is None and run.pk in pending:
-        confirmation = _validated(ConfirmedCategoryV1, pending[run.pk])
+        confirmation = _validated(_decision_model(run), pending[run.pk])
     waiting = checkpoint.get("waiting", [])
     return {
         "id": str(run.pk),
         "status": run.status,
+        "schema_version": _schema_version(run),
+        "waiting_since": getattr(run, "inbox_time", run.created_at).isoformat()
+        if run.status == "waiting_human"
+        else None,
         "ticket_id": inputs.get("ticket_id") if isinstance(inputs.get("ticket_id"), str) else "",
         "text": inputs.get("text") if isinstance(inputs.get("text"), str) else "",
         "classification": classification,
         "confirmation": confirmation,
+        "review_actor": actor,
         "waiting_for_approval": (
             run.status == "waiting_human"
             and not run.cancel_requested
@@ -100,12 +238,40 @@ class TriageRunsView(ConsoleAPIView):
         body = {"enabled": enabled, "categories": list(CATEGORIES), "results": []}
         if not enabled:
             return Response(body)
-        runs = list(_runs(request.user).order_by("-created_at", "-pk")[:50])
-        pending = _pending_approvals(runs)
+        query = _runs(request.user)
+        runs, scope, next_cursor = _page(request, query)
+        selected = None
+        selected_id = request.query_params.get("selected")
+        if selected_id is not None:
+            try:
+                if len(selected_id) > 36:
+                    raise ValueError
+                selected = query.filter(pk=uuid.UUID(selected_id)).first()
+            except (ValueError, TypeError, AttributeError):
+                raise ConsoleCommandError("invalid_selected") from None
+        projected_runs = runs + ([selected] if selected is not None else [])
+        pending = _pending_approvals(projected_runs)
+        actors = _decision_actors(projected_runs)
         receipts = {}
-        for receipt in TriageReceipt.objects.filter(run_id__in=[run.pk for run in runs]):
+        first_receipt = (
+            TriageReceipt.objects.filter(run_id=OuterRef("run_id"))
+            .order_by("created_at", "pk")
+            .values("pk")[:1]
+        )
+        for receipt in TriageReceipt.objects.filter(
+            run_id__in=[run.pk for run in projected_runs], pk=Subquery(first_receipt)
+        ):
             receipts.setdefault(receipt.run_id, receipt)
-        body["results"] = [_row(run, pending, receipts.get(run.pk)) for run in runs]
+        body["results"] = [
+            _row(run, pending, receipts.get(run.pk), actors.get(run.pk)) for run in runs
+        ]
+        body["scope"] = scope
+        body["next_cursor"] = next_cursor
+        body["selected"] = (
+            _row(selected, pending, receipts.get(selected.pk), actors.get(selected.pk))
+            if selected is not None
+            else None
+        )
         return Response(body)
 
 
@@ -115,7 +281,7 @@ class TriageConfirmView(ConsoleAPIView):
             raise NotFound()
         run = get_object_or_404(_runs(request.user), pk=run_id)
         try:
-            confirmation = ConfirmedCategoryV1.model_validate(request.data)
+            confirmation = _decision_model(run).model_validate(request.data)
         except ValidationError:
             raise ConsoleCommandError("invalid_command", 422) from None
         if _classification(run) is None:

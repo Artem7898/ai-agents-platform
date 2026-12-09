@@ -1,0 +1,21 @@
+{
+  "source_image": "node:24-alpine3.25@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54",
+  "packages": {
+    "libgcc": "15.2.0-r9",
+    "libstdc++": "15.2.0-r9"
+  },
+  "files": {
+    "/usr/lib/libgcc_s.so.1": "5ea51dd885b6fc691eccc569d0bda739204204f6161e97075b26dc9c050d1ca1",
+    "/usr/lib/libstdc++.so.6": "7b0bcdd718be1b74e7fe64873eb46798a0020cac52f216e9be95a0aea4d47145",
+    "/usr/lib/libstdc++.so.6.0.34": "7b0bcdd718be1b74e7fe64873eb46798a0020cac52f216e9be95a0aea4d47145"
+  },
+  "apk_inventory_preserved": true,
+  "symlinks": {
+    "/usr/lib/libstdc++.so.6": "libstdc++.so.6.0.34"
+  },
+  "uid": 10001,
+  "git_absent": true,
+  "ignored_operator_report_marker_absent": true,
+  "stdcpp_symlink_verified": true,
+  "library_hashes_verified": true
+}

@@ -1,0 +1,10 @@
+{
+  "dataset_kind": "synthetic",
+  "prediction_source": "contract_fixture",
+  "model": "contract-fixture-no-inference",
+  "model_digest": null,
+  "prompt_sha256": "a9b225b0f4377fd61cfb4768c25de97043ced1b3b5c8359e6f0b869af55f848f",
+  "schema_version": 2,
+  "temperature": 0.0,
+  "max_output_tokens": 512
+}

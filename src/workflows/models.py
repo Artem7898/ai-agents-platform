@@ -57,6 +57,12 @@ class Workflow(NovaModel):  # Вернули NovaModel
         exclude_from_pydantic=("created_at", "updated_at", "owner"),
     )
 
+    def clean(self):
+        from src.core.ownership import enforce_owner_identity
+
+        super().clean()
+        enforce_owner_identity(self)
+
     def to_spec(self) -> WorkflowSpec:
         return WorkflowSpec(
             id=self.id,

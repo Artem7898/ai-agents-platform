@@ -260,8 +260,8 @@ def test_create_rejects_terminal_runs(api, run, payload, status):
 
 
 def test_create_rejects_other_owners_run(api, run, payload, other):
-    run.workflow.owner = other
-    run.workflow.save(update_fields=["owner"])
+    # Simulate an old/imported binding; normal saves reject owner transfer.
+    Workflow.objects.filter(pk=run.workflow_id).update(owner=other)
     response = api.post(
         API, {"run_id": str(run.pk), "node_id": "demo_email", "payload": payload}, format="json"
     )

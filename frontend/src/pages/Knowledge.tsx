@@ -25,9 +25,9 @@ export default function Knowledge() {
       <div className="as-info-banner">
         <Info size={20} />
         <p>
-          This workspace exposes a server-configured knowledge search tool.
-          Document ingestion, index statistics and persistent agent memory are
-          not connected to this console.
+          Knowledge search is connected separately for each account. Document
+          ingestion, index statistics and persistent agent memory are not
+          connected to this console.
         </p>
       </div>
       <div className="as-mini-stats">
@@ -71,13 +71,13 @@ export default function Knowledge() {
             </Badge>
           </div>
           <p className="as-copy">
-            The registered <code>search_knowledge_base</code> tool sends a
-            bounded query to your organization’s search service. Access is
-            granted per agent through its tool allowlist.
+            Agents can search the knowledge service connected for your account.
+            Choose which agents may use search; permissions are checked on every
+            request.
           </p>
           <div
             className="as-connection-diagram"
-            aria-label="An agent calls the allowlisted search tool, which queries the configured knowledge endpoint"
+            aria-label="An authorized agent searches the knowledge service connected for this account"
           >
             <span>
               <BookOpen size={20} />
@@ -113,8 +113,9 @@ export default function Knowledge() {
               <div>
                 <strong>Explicit tool permissions</strong>
                 <p>
-                  An agent can call only its selected tools. Sensitive data
-                  authorization also belongs in the search service.
+                  An agent can use only its selected tools. The search service
+                  must authorize documents for your account before returning any
+                  content.
                 </p>
               </div>
             </li>
@@ -131,9 +132,10 @@ export default function Knowledge() {
             <li>
               <FileSearch size={19} />
               <div>
-                <strong>Traceable execution</strong>
+                <strong>Source references</strong>
                 <p>
-                  Use run events to inspect when the tool was called and how the
+                  Search results include document identifiers and versions. Use
+                  run results and events to inspect the sources and how the
                   workflow continued.
                 </p>
               </div>
@@ -154,8 +156,8 @@ export default function Knowledge() {
             <span>1</span>
             <h3>Configure the service</h3>
             <p>
-              The operator sets the internal search endpoint and the required
-              backend access policy.
+              Ask your administrator to connect a read-only search service for
+              your account and confirm which documents it may return.
             </p>
           </div>
           <div>
@@ -170,8 +172,9 @@ export default function Knowledge() {
             <span>3</span>
             <h3>Verify a workflow</h3>
             <p>
-              Run a representative query and inspect the real search result,
-              tool event and final response.
+              Run a representative query and check the source references, tool
+              event and final response. Confirm that another account’s documents
+              are excluded.
             </p>
           </div>
         </div>

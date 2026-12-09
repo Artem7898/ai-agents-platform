@@ -15,12 +15,15 @@ log = structlog.get_logger()
 
 
 async def executor_handler(topic: str, payload: dict[str, Any], execution_token: uuid.UUID) -> None:
-    executor = WorkflowExecutor(
-        run_id=uuid.UUID(payload["run_id"]), execution_token=execution_token
-    )
+    run_id = uuid.UUID(payload["run_id"])
+    executor = WorkflowExecutor(run_id=run_id, execution_token=execution_token)
     if topic == "run_workflow":
         await executor.execute()
     elif topic == "resume_workflow":
+        from src.triage.access import authorize_queued_decision
+
+        if not await authorize_queued_decision(run_id, payload):
+            return
         await executor.resume(payload["human_input"])
     else:
         raise ValueError(f"Unknown outbox topic: {topic}")

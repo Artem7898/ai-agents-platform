@@ -101,8 +101,8 @@ def test_invocation_visibility_uses_frozen_owner_and_omits_private_data(identiti
     other_owner, bob = identities["bob"]
     _, staff = identities["staff"]
     invocation = make_invocation(owner, execution_token=uuid.uuid4())
-    invocation.run.workflow.owner = other_owner
-    invocation.run.workflow.save()
+    # Preserve the accounting regression for imported historical ownership drift.
+    Workflow.objects.filter(pk=invocation.run.workflow_id).update(owner=other_owner)
     make_invocation(other_owner)
 
     url = f"/api/v1/llm-calls/{invocation.pk}/"

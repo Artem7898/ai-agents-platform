@@ -422,3 +422,9 @@
     justify-content: center;
   }
 }
+
+.triage-view-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}

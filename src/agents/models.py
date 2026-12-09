@@ -74,7 +74,10 @@ class Agent(NovaModel):  # Вернули NovaModel
     )
 
     def clean(self):
+        from src.core.ownership import enforce_owner_identity
+
         super().clean()
+        enforce_owner_identity(self)
         if self.runtime_id is not None:
             from src.runtimes.access import validate_runtime_for_agent
             from src.runtimes.models import LLMRuntime
