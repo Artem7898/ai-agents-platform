@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "lock_sha256": "c2ebd053cfb5c5d2ad512a911a3b65ddc825bfc67463349cc4cda65e16937030",
+  "scope": "all_locked_registry_packages_including_extras_and_platforms",
+  "registry_pin_count": 101,
+  "source_audit_gaps": [
+    {
+      "name": "ai-agents-platform",
+      "version": "1.0.0",
+      "source_kind": "local",
+      "commit": null,
+      "reason": "source_review_required; not covered by registry advisory scan"
+    },
+    {
+      "name": "django-nova",
+      "version": "0.6.4",
+      "source_kind": "git",
+      "commit": "443efb7299c059d4fc7dc6c4b420de893412e355",
+      "reason": "source_review_required; not covered by registry advisory scan"
+    }
+  ]
+}

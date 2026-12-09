@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "image_id": "sha256:f30814dac079aa7ec9706ff5940a2831a790800a131ab9a842fc74bbb3a006cd",
+  "web_ready": true,
+  "roles": [
+    {
+      "role": "web",
+      "pid": 1,
+      "django": "5.2.20",
+      "djangorestframework": "3.18.2",
+      "python": "3.12.16",
+      "image_id": "sha256:f30814dac079aa7ec9706ff5940a2831a790800a131ab9a842fc74bbb3a006cd"
+    },
+    {
+      "role": "worker",
+      "pid": 1,
+      "django": "5.2.20",
+      "djangorestframework": "3.18.2",
+      "python": "3.12.16",
+      "image_id": "sha256:f30814dac079aa7ec9706ff5940a2831a790800a131ab9a842fc74bbb3a006cd"
+    }
+  ],
+  "native_imports": {
+    "grpc": "1.85.1",
+    "psycopg": "3.3.6",
+    "psycopg_implementation": "binary",
+    "crc32c_implementation": "python",
+    "gcp_secret_manager_import": true,
+    "aws_sdk_import": true,
+    "otlp_grpc_import": true
+  },
+  "workflow": {
+    "run_id": "103fd49b-8438-4b4e-8eab-a1f706f0ac92",
+    "status": "completed",
+    "condition_result": true,
+    "idempotent_api_replay": true,
+    "event_types": [
+      "status_changed",
+      "status_changed",
+      "node_enter",
+      "node_exit",
+      "status_changed"
+    ],
+    "run_count": 1,
+    "command_count": 1,
+    "completed_commands": 1,
+    "llm_or_external_delivery": false
+  }
+}
