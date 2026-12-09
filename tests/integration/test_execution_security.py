@@ -123,6 +123,12 @@ def test_model_validation_rejects_owner_transfer(owner):
     item.owner = other
     with pytest.raises(ValidationError):
         item.clean()
+    # Constructing a fresh Python object with an existing PK must not bypass it.
+    replacement = Workflow(
+        pk=item.pk, owner=other, name=item.name, nodes=item.nodes, edges=item.edges,
+    )
+    with pytest.raises(ValidationError):
+        replacement.clean()
 
 
 def test_legacy_owner_drift_cannot_expose_frozen_run_to_new_owner(owner):

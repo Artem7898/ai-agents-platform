@@ -12,10 +12,27 @@ from asgiref.sync import sync_to_async
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
 from django.db.models import F, Q
+from pydantic import Field, StrictBool, field_validator
 
 from src.runs.models import RunEvent, WorkflowRun
 
 from .models import TriageAssignment, TriageMembership, TriageReviewDecision, TriageTeam
+from .schemas import StrictContract, TicketCategory
+
+
+class _LegacyOwnerRejectionV1(StrictContract):
+    """Compatibility for a frozen V1 graph's false branch, never a confirmation."""
+
+    approved: StrictBool
+    category: TicketCategory
+    note: str = Field(default="", max_length=1000)
+
+    @field_validator("approved")
+    @classmethod
+    def require_rejection(cls, value: bool) -> bool:
+        if value is not False:
+            raise ValueError("The legacy rejection must contain the boolean false")
+        return value
 
 
 def is_triage_run(run):
@@ -91,8 +108,20 @@ def validate_review_input(run, user, envelope):
     from .schemas import ConfirmedCategoryV1, TriageDecisionV2
 
     version = run.output_schema_snapshots["classify"]["version"]
+    value = envelope["input"]
+    if (
+        version == 1
+        and run.workflow.owner_id == user.pk
+        and isinstance(value, dict)
+        and value.get("approved") is False
+    ):
+        # Existing owner-driven V1 proofs used a strict false decision to take
+        # their frozen condition's no-write branch. Keep it separate from the
+        # positive confirmation contract and unavailable to delegated reviewers.
+        _LegacyOwnerRejectionV1.model_validate(value)
+        return
     model = TriageDecisionV2 if version == 2 else ConfirmedCategoryV1
-    model.model_validate(envelope["input"])
+    model.model_validate(value)
 
 
 def _input_hash(envelope):

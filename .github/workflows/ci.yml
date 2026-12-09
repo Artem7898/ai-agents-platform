@@ -164,6 +164,7 @@ jobs:
           version: v0.77.0
           scan-type: image
           image-ref: ai-agents-platform:security
+          list-all-pkgs: "true"
           scanners: vuln
           severity: HIGH,CRITICAL
           ignore-unfixed: "false"

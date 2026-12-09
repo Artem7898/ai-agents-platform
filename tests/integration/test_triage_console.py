@@ -787,3 +787,147 @@ def test_direct_service_call_cannot_bypass_typed_triage_decision_validation(cons
             console.other,
         )
     assert not OutboxMessage.objects.exists()
+
+
+def test_legacy_owner_false_decision_resumes_frozen_v1_graph_without_destination_write(
+    console, monkeypatch
+):
+    """Compatibility proof uses a stored recommendation, not real inference."""
+    from unittest.mock import AsyncMock
+
+    from asgiref.sync import async_to_sync
+
+    from src.agents.tool_registry import ToolRegistry
+    from src.runs.management.commands.runworker import executor_handler
+    from src.runs.outbox import OutboxWorker
+    from src.runs.schemas import RunCheckpoint
+    from src.runs.services import enqueue_resume
+    from src.triage.schemas import ConfirmedCategoryV1
+
+    tool = next(
+        item for item in ToolRegistry.get_specs() if item.name == "save_ticket_classification"
+    )
+    workflow = Workflow.objects.create(
+        owner=console.owner,
+        name="Frozen legacy V1 false branch",
+        nodes=[
+            {
+                "id": "classify",
+                "kind": "llm_call",
+                "agent_id": str(uuid.uuid4()),
+                "output_schema": {"id": "ticket_classification", "version": 1},
+            },
+            {"id": "approval", "kind": "hitl_approval"},
+            {
+                "id": "approved",
+                "kind": "condition",
+                "config": {
+                    "condition": {
+                        "path": "nodes.approval.result.approved",
+                        "op": "eq",
+                        "value": True,
+                    }
+                },
+            },
+            {"id": "save_ticket", "kind": "tool_exec", "tool_id": str(tool.id)},
+        ],
+        edges=[
+            {"source": "classify", "target": "approval"},
+            {"source": "approval", "target": "approved"},
+            {"source": "approved", "target": "save_ticket", "condition": True},
+        ],
+        output_node_id="save_ticket",
+    )
+    checkpoint = RunCheckpoint(
+        completed=["classify"],
+        waiting=["approval"],
+        context={"nodes": {"classify": {"result": CLASSIFICATION}}},
+        node_states={"classify": {"done": True, "result": CLASSIFICATION}},
+    )
+    run = make_run(
+        console,
+        workflow=workflow,
+        workflow_snapshot=workflow.to_spec().model_dump(mode="json"),
+        checkpoint=checkpoint.model_dump(mode="json"),
+    )
+    rejection = {"approved": False, "category": "Acceso", "note": "Legacy explicit rejection"}
+    send = AsyncMock(side_effect=AssertionError("A false approval cannot reach the destination"))
+    monkeypatch.setattr("src.triage.tools._send_submission", send)
+    async_to_sync(enqueue_resume)(
+        run.pk,
+        {"node_id": "approval", "input": rejection},
+        console.owner,
+    )
+    assert (
+        async_to_sync(OutboxWorker.process_next_batch)(
+            executor_handler,
+            batch_size=1,
+            run_ids=[run.pk],
+        )
+        == 1
+    )
+    run.refresh_from_db()
+    assert run.status == "completed"
+    assert run.checkpoint["human_inputs"]["approval"] == rejection
+    assert run.checkpoint["human_inputs"]["approval"]["approved"] is False
+    assert "save_ticket" in run.checkpoint["skipped"]
+    assert run.output_schema_snapshots["classify"]["version"] == 1
+    assert not TriageReceipt.objects.filter(run_id=run.pk).exists()
+    send.assert_not_awaited()
+    # Compatibility does not broaden the positive confirmation contract.
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        ConfirmedCategoryV1.model_validate(rejection)
+
+
+@pytest.mark.parametrize("approved", ["false", 0, "true", 1])
+def test_legacy_owner_rejection_does_not_coerce_boolean_like_values(console, approved):
+    from asgiref.sync import async_to_sync
+    from pydantic import ValidationError
+
+    from src.runs.services import enqueue_resume
+
+    run = make_run(console)
+    with pytest.raises(ValidationError):
+        async_to_sync(enqueue_resume)(
+            run.pk,
+            {"node_id": "approval", "input": {"approved": approved, "category": "Acceso"}},
+            console.owner,
+        )
+    assert not OutboxMessage.objects.filter(run=run).exists()
+
+
+def test_new_team_grant_does_not_enable_the_private_legacy_v1_rejection_path(console):
+    from asgiref.sync import async_to_sync
+    from pydantic import ValidationError
+
+    from src.runs.services import enqueue_resume
+
+    run, _team, _assignment = _reviewer(console)
+    with pytest.raises(ValidationError):
+        async_to_sync(enqueue_resume)(
+            run.pk,
+            {"node_id": "approval", "input": {"approved": False, "category": "Acceso"}},
+            console.other,
+        )
+    assert not OutboxMessage.objects.filter(run=run).exists()
+
+
+@pytest.mark.parametrize(
+    "changes", [{"category": "Foreign"}, {"note": "x" * 1001}, {"target": "injected"}]
+)
+def test_legacy_rejection_keeps_bounded_known_fields(console, changes):
+    from asgiref.sync import async_to_sync
+    from pydantic import ValidationError
+
+    from src.runs.services import enqueue_resume
+
+    run = make_run(console)
+    with pytest.raises(ValidationError):
+        async_to_sync(enqueue_resume)(
+            run.pk,
+            {"node_id": "approval", "input": {"approved": False, "category": "Acceso", **changes}},
+            console.owner,
+        )
+    assert not OutboxMessage.objects.filter(run=run).exists()

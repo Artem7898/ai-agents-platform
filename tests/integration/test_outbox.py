@@ -329,6 +329,10 @@ async def test_worker_handler_uses_run_id_token_and_routes_resume(
         return executor
 
     monkeypatch.setattr(runworker, "WorkflowExecutor", create)
+    from src.triage import access
+
+    authorize = AsyncMock(return_value=True)
+    monkeypatch.setattr(access, "authorize_queued_decision", authorize)
     run_id, token = uuid.uuid4(), uuid.uuid4()
     await runworker.executor_handler("run_workflow", {"run_id": str(run_id)}, token)
     await runworker.executor_handler(
@@ -337,8 +341,29 @@ async def test_worker_handler_uses_run_id_token_and_routes_resume(
     assert seen == [{"run_id": run_id, "execution_token": token}] * 2
     executor.execute.assert_awaited_once_with()
     executor.resume.assert_awaited_once_with({"approved": True})
+    authorize.assert_awaited_once_with(
+        run_id, {"run_id": str(run_id), "human_input": {"approved": True}}
+    )
     with pytest.raises(ValueError, match="Unknown"):
         await runworker.executor_handler("unknown_topic", {"run_id": str(run_id)}, token)
+
+
+async def test_worker_handler_does_not_resume_when_live_authorization_is_revoked(
+    monkeypatch, close_worker_connections
+):
+    from src.runs.management.commands import runworker
+    from src.triage import access
+
+    executor = type("FakeExecutor", (), {"execute": AsyncMock(), "resume": AsyncMock()})()
+    monkeypatch.setattr(runworker, "WorkflowExecutor", lambda **kwargs: executor)
+    authorize = AsyncMock(return_value=False)
+    monkeypatch.setattr(access, "authorize_queued_decision", authorize)
+    run_id, token = uuid.uuid4(), uuid.uuid4()
+    payload = {"run_id": str(run_id), "human_input": {"node_id": "approval", "input": {}}}
+    await runworker.executor_handler("resume_workflow", payload, token)
+    authorize.assert_awaited_once_with(run_id, payload)
+    executor.execute.assert_not_awaited()
+    executor.resume.assert_not_awaited()
 
 
 def test_heartbeat_checks_expiry_after_waiting_for_run_lock(command, monkeypatch):
