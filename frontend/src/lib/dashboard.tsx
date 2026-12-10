@@ -9,6 +9,7 @@ import {
 } from "react";
 import { api } from "./api";
 import { useSession } from "./session";
+import { useWorkspace } from "./workspace";
 import type { DashboardData } from "./types";
 
 const DashboardContext = createContext<{
@@ -19,12 +20,14 @@ const DashboardContext = createContext<{
 } | null>(null);
 export function DashboardProvider({ children }: { children: ReactNode }) {
   const { session } = useSession();
+  const { can } = useWorkspace();
+  const allowed = can("runs_read");
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const pending = useRef<AbortController | null>(null);
   const refresh = useCallback(() => {
-    if (!session.authenticated || pending.current) return;
+    if (!session.authenticated || !allowed || pending.current) return;
     const controller = new AbortController();
     pending.current = controller;
     api<DashboardData>("dashboard/", { signal: controller.signal })
@@ -39,10 +42,11 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
         if (pending.current === controller) pending.current = null;
         setLoading(false);
       });
-  }, [session.authenticated]);
+  }, [session.authenticated, allowed]);
   useEffect(() => {
-    if (!session.authenticated) {
+    if (!session.authenticated || !allowed) {
       setData(null);
+      setLoading(false);
       return;
     }
     setLoading(true);
@@ -55,7 +59,7 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
       pending.current?.abort();
       pending.current = null;
     };
-  }, [refresh, session.authenticated]);
+  }, [refresh, session.authenticated, allowed]);
   return (
     <DashboardContext.Provider value={{ data, loading, error, refresh }}>
       {children}

@@ -34,6 +34,7 @@ class TransitionReason(models.TextChoices):
     RETRY_PREPARED = "retry_prepared", "Retry prepared after reconciliation"
     REVIEW_QUEUED = "review_queued", "Operator review queued"
     REVIEW_HOLD = "review_hold", "Operator requested hold"
+    ACCESS_POLICY_HELD = "access_policy_held", "Workspace access policy held dispatch"
 
 
 class AppendOnlyQuerySet(models.QuerySet):
@@ -173,6 +174,7 @@ class ExternalOperation(models.Model):
         related_name="pending_operations",
     )
     retry_ready = models.BooleanField(default=False)
+    access_hold_reason = models.CharField(max_length=64, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     objects = OperationQuerySet.as_manager()
@@ -192,6 +194,27 @@ class ExternalOperation(models.Model):
             previous = type(self).objects.filter(pk=self.pk).values(*fields).first()
             if previous and any(previous[key] != getattr(self, key) for key in fields):
                 raise ValueError("External intent identity and payload are immutable")
+        return super().save(*args, **kwargs)
+
+
+class ExternalOperationAuthority(AppendOnlyModel):
+    """Originating workflow actor, retained after its execution lease ends.
+
+    This does not grant a permanent send permission. Every new physical send
+    checks the command's immutable workspace grant and the actor's live role.
+    """
+
+    operation = models.OneToOneField(
+        ExternalOperation, on_delete=models.PROTECT, related_name="workspace_authority"
+    )
+    command = models.ForeignKey(
+        "runs.OutboxMessage", on_delete=models.PROTECT, related_name="external_authorities"
+    )
+    created_at = models.DateTimeField(default=timezone.now, editable=False)
+
+    def save(self, *args, **kwargs):
+        if self.command.run_id != self.operation.run_id:
+            raise ValueError("An external operation authority must retain its originating run")
         return super().save(*args, **kwargs)
 
 

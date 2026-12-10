@@ -21,6 +21,7 @@ from src.runtimes.secrets import (
     credential_is_current,
     resolve_runtime_credential_async,
 )
+from src.trials.contracts import TrialPolicyHold
 
 from .models import HelpdeskSource
 from .schemas import LocalTicketEventV1
@@ -77,6 +78,8 @@ async def events(request, source_id):
         return JsonResponse({"code": "not_found"}, status=404)
     except ExecutionLimitExceeded as exc:
         return JsonResponse({"code": exc.code}, status=exc.status)
+    except TrialPolicyHold as exc:
+        return JsonResponse({"code": exc.code}, status=409)
     except EventConflict:
         return JsonResponse({"code": "event_conflict"}, status=409)
     except (ValidationError, DjangoValidationError, ValueError, RecursionError):

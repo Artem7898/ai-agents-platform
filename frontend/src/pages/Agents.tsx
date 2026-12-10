@@ -10,6 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { useWorkspace } from "../lib/workspace";
 import { useSession } from "../lib/session";
 import {
   Badge,
@@ -71,6 +72,8 @@ const message = (error: unknown) =>
 
 export default function Agents() {
   const { session } = useSession();
+  const { workspace, can } = useWorkspace();
+  const canManage = can("definitions_manage");
   const [agents, setAgents] = useState<Agent[]>([]);
   const [runtimes, setRuntimes] = useState<Runtime[]>([]);
   const [tools, setTools] = useState<Tool[]>([]);
@@ -97,7 +100,11 @@ export default function Agents() {
       api<Page<Agent>>(`agents/?limit=${limit}&offset=${offset}`, {
         signal: controller.signal,
       }),
-      api<Page<Runtime>>("runtimes/?limit=200", { signal: controller.signal }),
+      can("connections_read")
+        ? api<Page<Runtime>>("runtimes/?limit=200", {
+            signal: controller.signal,
+          })
+        : Promise.resolve({ results: [], count: 0, next: null }),
     ])
       .then(([agentData, runtimeData]) => {
         setAgents(agentData.results);
@@ -137,7 +144,9 @@ export default function Agents() {
     [agents, search, status],
   );
   const ownerId =
-    typeof editor === "object" && editor ? editor.owner : session?.user?.id;
+    typeof editor === "object" && editor
+      ? editor.owner
+      : (workspace?.owner_id ?? session?.user?.id);
   const availableRuntimes = runtimes.filter(
     (runtime) => runtime.enabled && runtime.owner === ownerId,
   );
@@ -231,7 +240,11 @@ export default function Agents() {
             <Link className="button button-secondary" to="/connections">
               Model connections
             </Link>
-            <Button variant="primary" onClick={() => openEditor()}>
+            <Button
+              variant="primary"
+              onClick={() => openEditor()}
+              disabled={!canManage}
+            >
               <Plus size={17} /> New agent
             </Button>
           </>
@@ -351,6 +364,7 @@ export default function Agents() {
                     <button
                       className="as-icon-button"
                       aria-label={`Edit ${agent.name}`}
+                      disabled={!canManage}
                       onClick={() => openEditor(agent)}
                     >
                       <Pencil size={16} />
@@ -358,6 +372,7 @@ export default function Agents() {
                     <button
                       className="as-icon-button as-destructive"
                       aria-label={`Delete ${agent.name}`}
+                      disabled={!canManage}
                       onClick={() => {
                         setFormError("");
                         setDeleting(agent);
@@ -385,7 +400,11 @@ export default function Agents() {
             }
             action={
               agents.length ? undefined : (
-                <Button variant="primary" onClick={() => openEditor()}>
+                <Button
+                  variant="primary"
+                  onClick={() => openEditor()}
+                  disabled={!canManage}
+                >
                   <Plus size={16} /> Create agent
                 </Button>
               )

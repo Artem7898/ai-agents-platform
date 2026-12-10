@@ -25,6 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { useWorkspace } from "../lib/workspace";
 import { useSession } from "../lib/session";
 import { useNewRun } from "../lib/run-dialog";
 import {
@@ -420,6 +421,8 @@ function conditionLabel(value: Edge["condition"]) {
 
 export default function Workflows() {
   const { session } = useSession();
+  const { workspace, can } = useWorkspace();
+  const canManage = can("definitions_manage");
   const newRun = useNewRun();
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>([]);
   const [total, setTotal] = useState(0);
@@ -512,7 +515,9 @@ export default function Workflows() {
     openWorkflow(workflows[0]);
   }, [workflows, draft]);
 
-  const owner = loaded ? loaded.owner : session.user?.id;
+  const owner = loaded
+    ? loaded.owner
+    : (workspace?.owner_id ?? session.user?.id);
   const availableAgents = agents.filter((agent) => agent.owner === owner);
   const filtered = workflows.filter((workflow) =>
     workflow.name.toLowerCase().includes(search.toLowerCase()),
@@ -702,11 +707,13 @@ export default function Workflows() {
           ...workflows
             .filter(
               (item) =>
-                item.name === next.name && item.owner === session.user?.id,
+                item.name === next.name &&
+                item.owner === (workspace?.owner_id ?? session.user?.id),
             )
             .map((item) => item.version),
         ) + 1;
-      const needsOwnAgents = loaded?.owner !== session.user?.id;
+      const needsOwnAgents =
+        loaded?.owner !== (workspace?.owner_id ?? session.user?.id);
       if (needsOwnAgents)
         next.nodes = next.nodes.map((node) =>
           node.kind === "llm_call" ? { ...node, agent_id: null } : node,
@@ -849,7 +856,7 @@ export default function Workflows() {
         actions={
           <Button
             variant="primary"
-            disabled={busy}
+            disabled={busy || !canManage}
             onClick={() => changeSelection(createDraft)}
           >
             <Plus size={17} /> New workflow
@@ -899,6 +906,7 @@ export default function Workflows() {
               <Button
                 variant="secondary"
                 onClick={() => changeSelection(createDraft)}
+                disabled={!canManage}
               >
                 Create your first workflow
               </Button>
@@ -956,7 +964,11 @@ export default function Workflows() {
               title="Build your first workflow"
               description="Connect AI agents, registered tools, conditions and human approvals."
               action={
-                <Button variant="primary" onClick={createDraft}>
+                <Button
+                  variant="primary"
+                  onClick={createDraft}
+                  disabled={!canManage}
+                >
                   <Plus size={16} /> Create workflow
                 </Button>
               }
@@ -981,7 +993,7 @@ export default function Workflows() {
                 <div className="wf-editor-actions">
                   <Button
                     variant="ghost"
-                    disabled={busy || !loaded}
+                    disabled={busy || !loaded || !canManage}
                     onClick={() => void duplicate()}
                     title="Create a new version"
                   >
@@ -990,7 +1002,7 @@ export default function Workflows() {
                   </Button>
                   <Button
                     variant="secondary"
-                    disabled={busy || !dirty}
+                    disabled={busy || !dirty || !canManage}
                     onClick={() =>
                       changeSelection(() =>
                         loaded ? openWorkflow(loaded) : setDraft(null),
@@ -1002,7 +1014,7 @@ export default function Workflows() {
                   </Button>
                   <Button
                     variant="primary"
-                    disabled={busy || !dirty}
+                    disabled={busy || !dirty || !canManage}
                     onClick={() => void save()}
                   >
                     {busy ? (
@@ -1014,7 +1026,7 @@ export default function Workflows() {
                   </Button>
                   <Button
                     variant="secondary"
-                    disabled={busy || dirty || !loaded}
+                    disabled={busy || dirty || !loaded || !can("runs_execute")}
                     onClick={() => loaded && newRun.open(loaded.id)}
                     title={
                       dirty

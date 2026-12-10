@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowUpRight, Network, RefreshCw } from "lucide-react";
+import { useWorkspace } from "../lib/workspace";
 import { Button, Card, Spinner } from "./ui";
 import {
   getProviderConnections,
@@ -11,6 +12,8 @@ import {
 import "../pages/connections.css";
 
 export function ProviderConnectionsSummary() {
+  const { can } = useWorkspace();
+  const allowed = can("connections_read");
   const [connections, setConnections] = useState<ProviderConnection[]>([]);
   const [count, setCount] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -18,6 +21,7 @@ export function ProviderConnectionsSummary() {
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
   useEffect(() => {
+    if (!allowed) return;
     const controller = new AbortController();
     setLoading(true);
     setError("");
@@ -39,11 +43,12 @@ export function ProviderConnectionsSummary() {
     };
     void load();
     return () => controller.abort();
-  }, [revision]);
+  }, [revision, allowed]);
   const verified = connections.filter(
     (item) => item.enabled && item.status === "connected",
   ).length;
   const failed = connections.filter((item) => item.status === "error").length;
+  if (!allowed) return null;
   return (
     <Card className="provider-summary-card">
       <div className="card-heading">

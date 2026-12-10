@@ -6,7 +6,8 @@ import uuid
 from typing import Any
 
 from asgiref.sync import sync_to_async
-from django.core.exceptions import ObjectDoesNotExist
+from django.contrib.auth import get_user_model
+from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
 from django.db import IntegrityError, transaction
 from django.db.models import Max
 
@@ -42,6 +43,7 @@ def _require_user(user: Any) -> None:
 
 
 def _check_visible(run: WorkflowRun, user: Any) -> None:
+    from src.saas.access import authorize_run_actor, workspace_for_owner
     from src.triage.access import is_triage_run, require_review_access
 
     if run.billing_owner_id is not None and run.billing_owner_id != run.workflow.owner_id:
@@ -49,8 +51,12 @@ def _check_visible(run: WorkflowRun, user: Any) -> None:
     if is_triage_run(run):
         require_review_access(run, user)
         return
-    if not user.is_staff and run.workflow.owner_id != user.pk:
-        raise ObjectDoesNotExist("Workflow or run not found")
+    try:
+        authorize_run_actor(run, user, action="runs_read")
+    except PermissionDenied:
+        if workspace_for_owner(run.workflow.owner_id) is None:
+            raise ObjectDoesNotExist("Workflow or run not found") from None
+        raise
 
 
 def _append_status(run: WorkflowRun, status: str, **payload: Any) -> None:
@@ -124,9 +130,24 @@ def create_run_sync(
     dedupe_key = _key("execute", user, idempotency_key) if idempotency_key is not None else None
     with transaction.atomic():
         query = Workflow.objects.select_for_update()
-        if not user.is_staff:
-            query = query.filter(owner_id=user.pk)
         workflow = query.get(pk=workflow_id)
+        # Serialize with explicit enrollment before deciding legacy vs managed.
+        # A run cannot fall through the gap in the grandfather snapshot.
+        if getattr(workflow, "owner_id") is not None:
+            get_user_model().objects.select_for_update().get(pk=getattr(workflow, "owner_id"))
+        from src.saas.access import (
+            record_command_authorization,
+            record_run_scope,
+            require_workflow_actor,
+            workspace_for_owner,
+        )
+
+        try:
+            workspace = require_workflow_actor(workflow, user, action="runs_execute")
+        except PermissionDenied:
+            if workspace_for_owner(getattr(workflow, "owner_id")) is None:
+                raise ObjectDoesNotExist("Workflow or run not found") from None
+            raise
         if dedupe_key:
             existing = (
                 OutboxMessage.objects.select_related("run__workflow")
@@ -144,6 +165,9 @@ def create_run_sync(
             # A savepoint lets a concurrent unique-key conflict be resolved without
             # leaving a half-created run or poisoning the outer transaction.
             with transaction.atomic():
+                from src.trials.services import admit_run
+
+                admit_run(getattr(workflow, "owner_id"))
                 run = WorkflowRun.objects.create(
                     workflow=workflow,
                     billing_owner_id=getattr(workflow, "owner_id"),
@@ -155,12 +179,14 @@ def create_run_sync(
                     checkpoint={},
                     status=RunStatus.PENDING.value,
                 )
-                OutboxMessage.objects.create(
+                record_run_scope(run, user=user, workspace=workspace)
+                command = OutboxMessage.objects.create(
                     run=run,
                     topic="run_workflow",
                     payload={"run_id": str(run.pk)},
                     dedupe_key=dedupe_key,
                 )
+                record_command_authorization(command, user, action="runs_execute")
                 _append_status(run, RunStatus.PENDING.value)
                 return run
         except IntegrityError:
@@ -205,12 +231,15 @@ def enqueue_resume(
     supplied_key = _key("resume", user, idempotency_key) if idempotency_key is not None else None
     with transaction.atomic():
         query = WorkflowRun.objects.select_for_update().select_related("workflow")
-        if not user.is_staff:
-            from src.triage.access import visible_run_ids
-
-            query = query.filter(pk__in=visible_run_ids(user))
         run = query.get(pk=run_id)
         _check_visible(run, user)
+        from src.saas.access import (
+            authorize_run_actor,
+            record_command_authorization,
+            workspace_for_run,
+        )
+
+        authorize_run_actor(run, user, action="runs_resume")
         from src.triage.access import is_triage_run, require_review_access
 
         if is_triage_run(run):
@@ -225,6 +254,13 @@ def enqueue_resume(
                 return _existing_resume(existing, run_id, envelope, user)
         if run.status != RunStatus.WAITING_HUMAN.value or run.cancel_requested:
             raise ValueError("Run is not waiting for human input")
+        from src.trials.services import assert_owner_entitlement
+
+        # Explicit enrollment freezes the set of historical runs. Their human
+        # continuations retain legacy entitlement semantics; live authorization
+        # above still enforces suspension, closure and review permissions.
+        if workspace_for_run(run, for_update=True) is not None:
+            assert_owner_entitlement(run.billing_owner_id)
         checkpoint = RunCheckpoint.model_validate(run.checkpoint)
         if request.node_id is not None:
             if request.node_id not in checkpoint.waiting:
@@ -263,6 +299,7 @@ def enqueue_resume(
                         "checkpoint_hash": checkpoint_hash,
                     },
                 )
+                record_command_authorization(command, user, action="runs_resume")
                 from src.triage.access import record_decision
 
                 record_decision(run, user, command, envelope)
@@ -283,9 +320,11 @@ def request_cancel(run_id: uuid.UUID, user: Any) -> WorkflowRun:
     _require_user(user)
     with transaction.atomic():
         query = WorkflowRun.objects.select_for_update().select_related("workflow")
-        if not user.is_staff:
-            query = query.filter(workflow__owner_id=user.pk)
         run = query.get(pk=run_id)
+        _check_visible(run, user)
+        from src.saas.access import authorize_run_actor
+
+        authorize_run_actor(run, user, action="runs_execute")
         if run.status == RunStatus.CANCELLED.value:
             return run
         if run.status in {RunStatus.COMPLETED.value, RunStatus.FAILED.value}:
@@ -293,7 +332,11 @@ def request_cancel(run_id: uuid.UUID, user: Any) -> WorkflowRun:
         if run.cancel_requested:
             return run
         run.cancel_requested = True
-        if run.status in {RunStatus.PENDING.value, RunStatus.WAITING_HUMAN.value}:
+        if run.status in {
+            RunStatus.PENDING.value,
+            RunStatus.WAITING_HUMAN.value,
+            RunStatus.WAITING_ACCESS.value,
+        }:
             run.status = RunStatus.CANCELLED.value
         run.save(update_fields=["status", "cancel_requested", "updated_at"])
         _append_status(run, run.status, cancel_requested=True)

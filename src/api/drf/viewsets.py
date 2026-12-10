@@ -3,6 +3,7 @@
 import uuid
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from django.db.models import Q
 from django.db.models.deletion import ProtectedError
 from nova.core.exceptions import NovaValidationError
@@ -17,6 +18,7 @@ from src.agents.schemas import AgentSpec
 from src.runs.models import WorkflowRun
 from src.runtimes.access import validate_runtime_for_agent
 from src.runtimes.models import LLMRuntime
+from src.saas.access import effective_owner_id, resolve_workspace, scope_queryset
 from src.workflows.models import Workflow
 from src.workflows.output_schemas import OutputSchemaRegistry
 from src.workflows.schemas import WorkflowSpec
@@ -73,7 +75,11 @@ class AgentSerializer(serializers.ModelSerializer):
         except PydanticValidationError as exc:
             raise schema_error(exc) from exc
         if spec.runtime_id is not None:
-            owner_id = self.instance.owner_id if self.instance else self.context["request"].user.pk
+            owner_id = (
+                self.instance.owner_id
+                if self.instance
+                else effective_owner_id(self.context["request"], "definitions_manage")
+            )
             try:
                 runtime = LLMRuntime.objects.get(pk=spec.runtime_id)
                 validate_runtime_for_agent(runtime, owner_id, spec)
@@ -126,7 +132,11 @@ class WorkflowSerializer(serializers.ModelSerializer):
                 {"nodes": "A structured output schema is unavailable."}
             ) from exc
         request = self.context["request"]
-        owner_id = self.instance.owner_id if self.instance else request.user.pk
+        owner_id = (
+            self.instance.owner_id
+            if self.instance
+            else effective_owner_id(request, "definitions_manage")
+        )
         duplicates = Workflow.objects.filter(
             owner_id=owner_id, name=spec.name, version=spec.version
         )
@@ -175,12 +185,17 @@ class DefinitionViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         queryset = super().get_queryset()
-        if self.request.user.is_staff:
+        action = (
+            "definitions_read"
+            if self.request.method in {"GET", "HEAD", "OPTIONS"}
+            else "definitions_manage"
+        )
+        if resolve_workspace(self.request) is None and self.request.user.is_staff:
             return queryset
-        return queryset.filter(owner=self.request.user)
+        return scope_queryset(queryset, self.request, action=action)
 
     def perform_create(self, serializer):
-        serializer.save(owner=self.request.user)
+        serializer.save(owner_id=effective_owner_id(self.request, "definitions_manage"))
 
     def perform_destroy(self, instance):
         try:
@@ -198,6 +213,20 @@ class WorkflowViewSet(DefinitionViewSet):
     queryset = Workflow.objects.all().order_by("-created_at")
     serializer_class = WorkflowSerializer
 
+    def perform_create(self, serializer):
+        from src.trials.contracts import TrialPolicyHold
+        from src.trials.services import require_workflow_capacity
+
+        owner_id = effective_owner_id(self.request, "definitions_manage")
+        try:
+            with transaction.atomic():
+                require_workflow_capacity(owner_id)
+                serializer.save(owner_id=owner_id)
+        except TrialPolicyHold as error:
+            exception = APIException({"code": error.code})
+            exception.status_code = 409
+            raise exception from None
+
 
 class WorkflowRunViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = WorkflowRun.objects.select_related("workflow").order_by("-created_at")
@@ -206,9 +235,42 @@ class WorkflowRunViewSet(viewsets.ReadOnlyModelViewSet):
     permission_classes = (IsAuthenticated,)
 
     def get_queryset(self):
-        queryset = super().get_queryset()
-        if self.request.user.is_staff:
+        return scope_run_queryset(super().get_queryset(), self.request)
+
+
+def scope_run_queryset(queryset, request):
+    """Scope persisted run data without granting triage access through membership."""
+    workspace = resolve_workspace(request)
+    if workspace is None:
+        if request.user.is_staff:
             return queryset
-        return queryset.filter(workflow__owner=self.request.user).filter(
-            Q(billing_owner=self.request.user) | Q(billing_owner__isnull=True)
+        return queryset.filter(workflow__owner_id=request.user.pk).filter(
+            Q(billing_owner_id=request.user.pk) | Q(billing_owner_id__isnull=True)
         )
+    from src.saas.access import require_workspace_role
+    from src.triage.access import visible_run_ids
+
+    membership = require_workspace_role(workspace, request.user, "runs_read")
+    queryset = queryset.filter(workflow__owner_id=workspace.owner_id).filter(
+        Q(billing_owner_id=workspace.owner_id) | Q(billing_owner_id__isnull=True)
+    )
+    visible = visible_run_ids(request.user)
+    if workspace.enrollment_mode == "managed":
+        frozen_scope = Q(
+            saas_scope__workspace_id=workspace.pk,
+            saas_scope__owner_id=workspace.owner_id,
+            billing_owner_id=workspace.owner_id,
+        )
+        historical_scope = Q(saas_grandfather__workspace_id=workspace.pk)
+        if request.user.pk != workspace.owner_id and not request.user.is_staff:
+            # Enrollment does not retroactively delegate historical generic runs.
+            historical_scope &= Q(pk__in=visible)
+        queryset = queryset.filter(frozen_scope | historical_scope)
+    if membership.role == "operator":
+        return queryset.filter(pk__in=visible)
+    # A workspace admin does not inherit owner/reviewer grants for ticket bodies.
+    return queryset.filter(
+        Q(output_schema_snapshots__classify__id__isnull=True)
+        | ~Q(output_schema_snapshots__classify__id="ticket_classification")
+        | Q(pk__in=visible)
+    )

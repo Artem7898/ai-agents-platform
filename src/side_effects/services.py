@@ -20,11 +20,12 @@ from django.db import transaction
 from django.utils import timezone
 from pydantic import ValidationError
 
-from src.runs.models import WorkflowRun
+from src.runs.models import OutboxMessage, WorkflowRun
 
 from .models import (
     ExternalAttempt,
     ExternalOperation,
+    ExternalOperationAuthority,
     HumanDecision,
     OperationTransition,
     ProviderEvidence,
@@ -174,6 +175,61 @@ def _claim(operation: ExternalOperation, attempt_id=None) -> OperationClaim:
     )
 
 
+def _locked_operation(operation_id):
+    """Use run → workspace → operation order, matching workflow tool admission."""
+    from src.saas.access import workspace_for_owner
+
+    reference = ExternalOperation.objects.only("run_id", "owner_id").get(pk=operation_id)
+    run = (
+        WorkflowRun.objects.select_for_update().select_related("workflow").get(pk=reference.run_id)
+    )
+    workspace = workspace_for_owner(reference.owner_id, for_update=True)
+    operation = ExternalOperation.objects.select_for_update().get(pk=operation_id)
+    return operation, run, workspace
+
+
+def _dispatch_access_denial(operation, run, workspace):
+    """New effects need live access; observations and settlement never call this."""
+    from django.core.exceptions import PermissionDenied as WorkspacePermissionDenied
+
+    from src.saas.access import authorize_command_live, workspace_for_run
+    from src.trials.contracts import TrialPolicyHold
+    from src.trials.services import assert_owner_entitlement
+
+    if workspace is None:
+        return None
+    if not workspace.active or workspace.closed_at is not None:
+        return "workspace_inactive"
+    try:
+        scope = workspace_for_run(run)
+        if scope is None or workspace.enrollment_mode != "managed":
+            return None  # Explicit historical grandfathering retains its ledger.
+        authority = (
+            ExternalOperationAuthority.objects.select_related("command")
+            .filter(operation=operation)
+            .first()
+        )
+        if authority is None or authority.command.run_id != run.pk:
+            return "workspace_operation_authority_missing"
+        authorize_command_live(authority.command)
+        assert_owner_entitlement(workspace.owner_id)
+    except WorkspacePermissionDenied:
+        return "workspace_execution_revoked"
+    except TrialPolicyHold as error:
+        return error.code
+    return None
+
+
+def _hold_access(operation, code):
+    operation.state = OperationState.HELD
+    operation.access_hold_reason = code
+    operation.retry_ready = False
+    operation.next_reconcile_at = None
+    _clear_lease(operation)
+    _outcome(operation, "denied")
+    _save(operation, reason_code=TransitionReason.ACCESS_POLICY_HELD)
+
+
 def create_operation(
     *,
     owner_id: int,
@@ -238,6 +294,24 @@ def create_operation(
             run.cancel_requested or run.status in {"cancelled", "failed", "completed"}
         ) and not ExternalOperation.objects.filter(intent_key=intent_key).exists():
             raise PermissionDenied("New external intents require a nonterminal workflow run")
+        from src.saas.access import workspace_for_run
+
+        workspace = workspace_for_run(run, for_update=True)
+        origin_command = None
+        if (
+            workspace is not None
+            and workspace.enrollment_mode == "managed"
+            and not ExternalOperation.objects.filter(intent_key=intent_key).exists()
+        ):
+            from src.trials.services import assert_run_entitlement
+
+            assert_run_entitlement(run)
+            commands = list(
+                OutboxMessage.objects.filter(run=run, execution_token=run.execution_token)[:2]
+            )
+            if run.execution_token is None or len(commands) != 1:
+                raise PermissionDenied("A managed intent requires its executing workflow command")
+            origin_command = commands[0]
         operation, created = ExternalOperation.objects.get_or_create(
             intent_key=intent_key,
             defaults={
@@ -269,6 +343,10 @@ def create_operation(
         ):
             raise IntentConflict("The intent key already identifies different immutable data")
         if created:
+            if origin_command is not None:
+                ExternalOperationAuthority.objects.create(
+                    operation=operation, command=origin_command
+                )
             _transition(operation, from_state=None, reason_code=TransitionReason.INTENT_RECORDED)
         return operation
 
@@ -353,7 +431,7 @@ def _lease(operation: ExternalOperation) -> None:
 def claim_dispatch(operation_id, *, expected_version: int | None = None) -> DispatchClaim | None:
     _enabled()
     with transaction.atomic():
-        operation = ExternalOperation.objects.select_for_update().get(pk=operation_id)
+        operation, run, workspace = _locked_operation(operation_id)
         now = timezone.now()
         _expire(operation, now)
         if expected_version is not None and operation.state_version != expected_version:
@@ -372,6 +450,17 @@ def claim_dispatch(operation_id, *, expected_version: int | None = None) -> Disp
                 return None
         else:
             return None
+        access_denial = _dispatch_access_denial(operation, run, workspace)
+        if access_denial:
+            _hold_access(operation, access_denial)
+            return None
+        now = timezone.now()
+        if operation.state == OperationState.RETRY_AUTHORIZED and not _retry_safe(operation, now):
+            operation.retry_ready = False
+            operation.state = OperationState.REVIEW_REQUIRED
+            _outcome(operation, "denied")
+            _save(operation, reason_code=TransitionReason.RETRY_DENIED)
+            return None
         if not _owner_current(operation):
             operation.state = OperationState.HELD
             operation.retry_ready = False
@@ -379,7 +468,12 @@ def claim_dispatch(operation_id, *, expected_version: int | None = None) -> Disp
             _outcome(operation, "denied")
             _save(operation, reason_code=TransitionReason.OWNER_AUTHORIZATION_CHANGED)
             return None
-        if operation.attempt_count >= int(getattr(settings, "SIDE_EFFECTS_MAX_ATTEMPTS", 3)):
+        policy_not_sent = ExternalAttempt.objects.filter(
+            operation=operation, transport_outcome="not_sent", error_kind="access_policy_denied"
+        ).count()
+        if operation.attempt_count - policy_not_sent >= int(
+            getattr(settings, "SIDE_EFFECTS_MAX_ATTEMPTS", 3)
+        ):
             operation.state = OperationState.HELD
             _outcome(operation, "denied")
             _save(operation, reason_code=TransitionReason.DISPATCH_BUDGET_EXHAUSTED)
@@ -391,6 +485,7 @@ def claim_dispatch(operation_id, *, expected_version: int | None = None) -> Disp
             )
         operation.attempt_count += 1
         operation.state = OperationState.DISPATCHING
+        operation.access_hold_reason = ""
         operation.retry_ready = False
         attempt = ExternalAttempt.objects.create(
             operation=operation,
@@ -410,7 +505,7 @@ def claim_dispatch(operation_id, *, expected_version: int | None = None) -> Disp
 def is_dispatch_current(operation_id, token) -> bool:
     _enabled()
     with transaction.atomic():
-        operation = ExternalOperation.objects.select_for_update().get(pk=operation_id)
+        operation, run, workspace = _locked_operation(operation_id)
         now = timezone.now()
         if (
             operation.state != OperationState.DISPATCHING
@@ -422,6 +517,19 @@ def is_dispatch_current(operation_id, token) -> bool:
         attempt = ExternalAttempt.objects.select_related("authorization").get(
             operation=operation, worker_token=token
         )
+        access_denial = _dispatch_access_denial(operation, run, workspace)
+        if access_denial:
+            attempt.transport_outcome = "not_sent"
+            attempt.error_kind = "access_policy_denied"
+            attempt.response_at = timezone.now()
+            attempt.save(update_fields=["transport_outcome", "error_kind", "response_at"])
+            _hold_access(operation, access_denial)
+            return False
+        # Entitlement/billing serialization can cross the side-effect lease or
+        # provider idempotency boundary. A pre-lock clock is not send authority.
+        now = timezone.now()
+        if not operation.lease_expires_at or operation.lease_expires_at <= now:
+            return False
         error_kind = ""
         if attempt.authorization is None and not _owner_current(operation):
             error_kind = "intent_owner_changed"
@@ -571,6 +679,7 @@ def _apply(
     operation.state = state_for_finding(proven)
     operation.retry_ready = False
     if proven == Finding.ACCEPTED:
+        operation.access_hold_reason = ""
         operation.provider_reference = finding.provider_reference
         operation.unknown_since = None
         operation.next_reconcile_at = None
@@ -805,25 +914,28 @@ def queue_decision(
         raise SideEffectError("Review requires a valid decision, reason and state version")
     conflict = False
     with transaction.atomic():
-        operation = ExternalOperation.objects.select_for_update().get(pk=operation_id)
-        run = (
-            WorkflowRun.objects.select_for_update()
-            .select_related("workflow")
-            .get(pk=operation.run_id)
-        )
+        operation, run, workspace = _locked_operation(operation_id)
         if (
             operation.owner_id != reviewer_id
             or run.workflow.owner_id != reviewer_id
             or run.billing_owner_id not in (None, reviewer_id)
         ):
             raise PermissionDenied("Review requires the owned workflow operation")
+        access_denial = (
+            _dispatch_access_denial(operation, run, workspace) if decision == "retry" else None
+        )
         if operation.state_version != expected_state_version:
             result = "stale"
             conflict = True
-        elif operation.state == OperationState.ACCEPTED or operation.state in {
-            OperationState.DISPATCHING,
-            OperationState.RECONCILING,
-        }:
+        elif (
+            access_denial
+            or operation.state == OperationState.ACCEPTED
+            or operation.state
+            in {
+                OperationState.DISPATCHING,
+                OperationState.RECONCILING,
+            }
+        ):
             result = "denied"
         else:
             result = "held" if decision == "hold" else "queued"
@@ -845,6 +957,8 @@ def queue_decision(
                 operation.state = OperationState.HELD
                 operation.next_reconcile_at = None
             else:
+                if decision == "retry":
+                    operation.access_hold_reason = ""
                 operation.pending_decision = row
                 operation.state = (
                     OperationState.RETRY_AUTHORIZED

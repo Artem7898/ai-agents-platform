@@ -10,27 +10,35 @@ from django.db.models import Max
 from django.utils import timezone
 
 from src.runs.exceptions import CancellationRequested, ExecutionLeaseLost, RunStateConflict
-from src.runs.models import RunEvent, WorkflowRun
+from src.runs.models import OutboxMessage, RunEvent, WorkflowRun
 from src.runs.schemas import EventType, RunStatus
 
 _TRANSITIONS = {
     RunStatus.PENDING.value: {
         RunStatus.PENDING.value,
         RunStatus.RUNNING.value,
+        RunStatus.WAITING_ACCESS.value,
         RunStatus.FAILED.value,
         RunStatus.CANCELLED.value,
     },
     RunStatus.RUNNING.value: {
         RunStatus.RUNNING.value,
         RunStatus.WAITING_HUMAN.value,
+        RunStatus.WAITING_ACCESS.value,
         RunStatus.COMPLETED.value,
         RunStatus.FAILED.value,
         RunStatus.CANCELLED.value,
     },
     RunStatus.WAITING_HUMAN.value: {
         RunStatus.WAITING_HUMAN.value,
+        RunStatus.WAITING_ACCESS.value,
         RunStatus.RUNNING.value,
         RunStatus.FAILED.value,
+        RunStatus.CANCELLED.value,
+    },
+    RunStatus.WAITING_ACCESS.value: {
+        RunStatus.WAITING_ACCESS.value,
+        RunStatus.RUNNING.value,
         RunStatus.CANCELLED.value,
     },
     RunStatus.COMPLETED.value: {RunStatus.COMPLETED.value},
@@ -98,6 +106,7 @@ def save_progress(
     checkpoint: dict[str, Any],
     output_data: dict[str, Any] | None = None,
     execution_token: uuid.UUID | None = None,
+    hold_reason: str | None = None,
 ) -> None:
     with transaction.atomic():
         run = WorkflowRun.objects.select_for_update().get(id=run_id)
@@ -116,6 +125,20 @@ def save_progress(
         run.save(update_fields=fields)
         if status != previous:
             payload: dict[str, Any] = {"status": status}
+            if status == RunStatus.WAITING_ACCESS.value and hold_reason is not None:
+                payload["reason"] = hold_reason
+            if status == RunStatus.WAITING_ACCESS.value and execution_token is not None:
+                command_id = (
+                    OutboxMessage.objects.filter(
+                        run=run, execution_token=execution_token, status="processing"
+                    )
+                    .values_list("pk", flat=True)
+                    .first()
+                )
+                if command_id is not None:
+                    # Commit the exact held command with the checkpoint. A
+                    # later queued approval must never replace this intent.
+                    payload["held_command_id"] = str(command_id)
             if status == RunStatus.FAILED.value and checkpoint.get("error"):
                 payload["error"] = checkpoint["error"]
             _append_locked(run, EventType.STATUS_CHANGED.value, payload, None)

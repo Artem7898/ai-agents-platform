@@ -7,6 +7,8 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
+import { useWorkspace } from "./workspace";
+import { useTrial } from "./trial";
 import { useNavigate } from "react-router-dom";
 import { ArrowUpRight, Play } from "lucide-react";
 import { api, ApiError } from "./api";
@@ -25,6 +27,8 @@ const RunDialogContext = createContext<{
 } | null>(null);
 export function NewRunProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
+  const { workspace, can } = useWorkspace();
+  const { status: trial } = useTrial();
   const [visible, setVisible] = useState(false);
   const [selected, setSelected] = useState("");
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
@@ -39,6 +43,12 @@ export function NewRunProvider({ children }: { children: ReactNode }) {
     input_data: Record<string, unknown>;
   } | null>(null);
   const open = (id?: string) => {
+    if (
+      workspace?.active === false ||
+      !can("runs_execute") ||
+      (workspace?.enrollment_mode === "managed" && !trial?.can_execute)
+    )
+      return;
     key.current = crypto.randomUUID();
     payload.current = null;
     setSelected(id ?? "");

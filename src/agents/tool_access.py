@@ -8,11 +8,13 @@ from uuid import UUID
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
+from django.db import transaction
 
 from .tool_context import ToolExecutionContext
 
 
 @sync_to_async(thread_sensitive=True)
+@transaction.atomic
 def authorize_tool_execution(context: ToolExecutionContext, tool_id: UUID) -> None:
     from src.runs.models import WorkflowRun
     from src.runs.schemas import RunStatus
@@ -36,7 +38,8 @@ def authorize_tool_execution(context: ToolExecutionContext, tool_id: UUID) -> No
     if context.owner_id in disabled_owners or tool_id in revoked_tools:
         raise ValueError("Tool execution authorization has been revoked")
     run = (
-        WorkflowRun.objects.select_related("workflow", "billing_owner")
+        WorkflowRun.objects.select_for_update(of=("self",))
+        .select_related("workflow", "billing_owner")
         .filter(pk=context.run_id, workflow_id=context.workflow_id)
         .first()
     )
@@ -84,3 +87,7 @@ def authorize_tool_execution(context: ToolExecutionContext, tool_id: UUID) -> No
     from .tool_registry import ToolRegistry
 
     authorize_local_tool(context, ToolRegistry.get_spec_by_id(tool_id).name)
+
+    from src.trials.services import assert_run_entitlement
+
+    assert_run_entitlement(run)

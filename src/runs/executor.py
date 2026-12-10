@@ -31,6 +31,7 @@ from src.agents.tool_context import ToolExecutionContext
 from src.agents.tool_registry import ToolArgumentsValidationError, ToolRegistry
 from src.runs.exceptions import CancellationRequested, ExecutionLeaseLost
 from src.runs.schemas import EventType, ResumeRequest, RunCheckpoint, RunStatus
+from src.trials.contracts import TrialPolicyHold
 from src.workflows.schemas import (
     ConditionPredicate,
     NodeKind,
@@ -160,6 +161,8 @@ class WorkflowExecutor:
             await self._run_with_deadline()
         except (RunCancelled, CancellationRequested):
             await self._finish(RunStatus.CANCELLED)
+        except TrialPolicyHold as error:
+            await self._hold_access(error)
         except (WorkflowExecutionError, ValueError, KeyError, TypeError) as error:
             await self._fail_run(str(error))
 
@@ -194,6 +197,7 @@ class WorkflowExecutor:
             raise ValueError("The requested node is not waiting for human input")
         try:
             await self._check_cancelled()
+            await self._authorize_execution()
             if not already_approved:
                 self.checkpoint.waiting.remove(node_id)
                 self.checkpoint.human_inputs[node_id] = copy.deepcopy(command.input)
@@ -206,6 +210,8 @@ class WorkflowExecutor:
             await self._run_with_deadline()
         except (RunCancelled, CancellationRequested):
             await self._finish(RunStatus.CANCELLED)
+        except TrialPolicyHold as error:
+            await self._hold_access(error)
         except (WorkflowExecutionError, ValueError, KeyError, TypeError) as error:
             await self._fail_run(str(error))
 
@@ -260,6 +266,7 @@ class WorkflowExecutor:
             raise WorkflowExecutionError("Run time budget exceeded")
         try:
             async with asyncio.timeout(remaining):
+                await self._authorize_execution()
                 await self._persist(RunStatus.RUNNING)
                 if (
                     self.checkpoint.usage.get(
@@ -351,6 +358,7 @@ class WorkflowExecutor:
             CancellationRequested,
             ExecutionLeaseLost,
             DatabaseError,
+            TrialPolicyHold,
         ):
             raise
         except Exception as error:
@@ -808,6 +816,32 @@ class WorkflowExecutor:
         current = await self.persistence.load_run(self.run_id)
         if current.cancel_requested or current.status == RunStatus.CANCELLED.value:
             raise RunCancelled()
+
+    async def _authorize_execution(self) -> None:
+        if self._metered:
+            from src.trials.services import authorize_execution
+
+            await authorize_execution(self.run_id)
+
+    async def _hold_access(self, error: TrialPolicyHold) -> None:
+        if self._metered:
+            from src.runs.persistence import save_progress
+
+            await self._refresh_usage()
+            await save_progress(
+                self.run_id,
+                status=RunStatus.WAITING_ACCESS.value,
+                checkpoint=self._checkpoint_data(),
+                execution_token=self.execution_token,
+                hold_reason=error.code,
+            )
+            self.run.status = RunStatus.WAITING_ACCESS.value
+            return
+        await self._persist(RunStatus.WAITING_ACCESS)
+        await self._event(
+            EventType.STATUS_CHANGED,
+            {"status": RunStatus.WAITING_ACCESS.value, "reason": error.code},
+        )
 
     def _checkpoint_data(self) -> dict[str, Any]:
         self.checkpoint.elapsed_seconds = self._elapsed_base + time.monotonic() - self._timer

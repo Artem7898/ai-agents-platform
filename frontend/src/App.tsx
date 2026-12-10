@@ -11,6 +11,7 @@ import {
 import {
   Link,
   NavLink,
+  Navigate,
   Route,
   Routes,
   useLocation,
@@ -38,6 +39,7 @@ import {
   Settings as SettingsIcon,
   ShieldCheck,
   Workflow,
+  Users,
   X,
 } from "lucide-react";
 import {
@@ -51,6 +53,12 @@ import {
 import { DashboardProvider, useDashboard } from "./lib/dashboard";
 import { NewRunProvider, useNewRun } from "./lib/run-dialog";
 import { useSession } from "./lib/session";
+import {
+  WorkspaceProvider,
+  WorkspaceSelector,
+  useWorkspace,
+} from "./lib/workspace";
+import { TrialProvider, useTrial } from "./lib/trial";
 import { RecoveryReviewLink } from "./components/RecoveryReviewLink";
 const Dashboard = lazy(() => import("./pages/Dashboard"));
 const Agents = lazy(() => import("./pages/Agents"));
@@ -62,6 +70,8 @@ const Knowledge = lazy(() => import("./pages/Knowledge"));
 const Observability = lazy(() => import("./pages/Observability"));
 const Billing = lazy(() => import("./pages/Billing"));
 const Settings = lazy(() => import("./pages/Settings"));
+const WorkspacePage = lazy(() => import("./pages/Workspace"));
+const LocalAccount = lazy(() => import("./pages/LocalAccount"));
 
 const navigation = [
   {
@@ -128,6 +138,13 @@ const navigation = [
     description: "Manage subscriptions, consent limits and invoices",
   },
   {
+    to: "/workspace",
+    label: "Espacio de trabajo",
+    icon: Users,
+    title: "Espacio de trabajo",
+    description: "Equipo, permisos y acceso del piloto local",
+  },
+  {
     to: "/settings",
     label: "Settings",
     icon: SettingsIcon,
@@ -135,6 +152,29 @@ const navigation = [
     description: "Manage your profile, security and runtime configuration",
   },
 ];
+
+function visibleNavigation(
+  localSaas: boolean,
+  can: (action: string) => boolean,
+) {
+  return navigation.filter((item) => {
+    if (item.to === "/workspace") return localSaas;
+    const action = (
+      {
+        "/": "runs_read",
+        "/observability": "runs_read",
+        "/knowledge": "definitions_read",
+        "/agents": "definitions_read",
+        "/workflows": "definitions_read",
+        "/connections": "connections_read",
+        "/runs": "runs_read",
+        "/triage": "review",
+        "/billing": "billing_read",
+      } as Record<string, string>
+    )[item.to];
+    return !action || can(action);
+  });
+}
 
 function Brand() {
   return (
@@ -163,7 +203,7 @@ function Brand() {
 }
 
 function Login() {
-  const { login, error: connectionError, refresh } = useSession();
+  const { session, login, error: connectionError, refresh } = useSession();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -266,11 +306,22 @@ function Login() {
             {busy ? <Spinner /> : "Sign in"}
             {!busy && <ArrowRight size={18} />}
           </Button>
-          <p className="login-help">
-            Need an account or help signing in?
-            <br />
-            Contact your workspace administrator.
-          </p>
+          {session.local_saas?.enabled ? (
+            <nav
+              className="login-help saas-account-links"
+              aria-label="Cuenta local"
+            >
+              <Link to="/account/register">Crear cuenta local</Link>
+              <Link to="/account/reset">Cambiar contraseña</Link>
+              <Link to="/account/verify">Verificar cuenta</Link>
+            </nav>
+          ) : (
+            <p className="login-help">
+              Need an account or help signing in?
+              <br />
+              Contact your workspace administrator.
+            </p>
+          )}
           <div className="login-security">
             <ShieldCheck size={15} />
             Secure session · Credentials stay in your workspace
@@ -285,7 +336,8 @@ function SearchDialog({ close }: { close: () => void }) {
   const [query, setQuery] = useState("");
   const { data } = useDashboard();
   const navigate = useNavigate();
-  const pages = navigation.filter((item) =>
+  const { enabled, can } = useWorkspace();
+  const pages = visibleNavigation(enabled, can).filter((item) =>
     item.label.toLowerCase().includes(query.toLowerCase()),
   );
   const runs =
@@ -340,6 +392,9 @@ function SearchDialog({ close }: { close: () => void }) {
 
 function Layout() {
   const { session, logout } = useSession();
+  const { enabled: localSaas, workspace, can } = useWorkspace();
+  const { status: trial, loading: trialLoading } = useTrial();
+  const menu = visibleNavigation(localSaas, can);
   const { data, error: dashboardError } = useDashboard();
   const { open } = useNewRun();
   const location = useLocation();
@@ -429,7 +484,7 @@ function Layout() {
           </button>
         </div>
         <nav className="main-navigation">
-          {navigation.map((item) => (
+          {menu.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
@@ -460,7 +515,16 @@ function Layout() {
             <span>
               <strong>{name}</strong>
               <small>
-                {user.is_staff ? "Workspace admin" : "Workspace member"}
+                {workspace
+                  ? {
+                      owner: "Propietario",
+                      admin: "Administrador",
+                      operator: "Operador",
+                      billing: "Facturación",
+                    }[workspace.role]
+                  : user.is_staff
+                    ? "Workspace admin"
+                    : "Workspace member"}
               </small>
             </span>
             <ChevronDown size={15} />
@@ -481,6 +545,7 @@ function Layout() {
             <p>{current.description}</p>
           </div>
           <div className="topbar-actions">
+            <WorkspaceSelector />
             <span
               className="environment-pill"
               title="This server's environment"
@@ -583,6 +648,12 @@ function Layout() {
               variant="primary"
               onClick={() => open()}
               className="new-run-button"
+              disabled={
+                workspace?.active === false ||
+                !can("runs_execute") ||
+                (workspace?.enrollment_mode === "managed" &&
+                  (trialLoading || !trial?.can_execute))
+              }
             >
               <Plus size={19} />
               <span>New run</span>
@@ -600,7 +671,16 @@ function Layout() {
             }
           >
             <Routes>
-              <Route path="/" element={<Dashboard />} />
+              <Route
+                path="/"
+                element={
+                  workspace?.role === "billing" ? (
+                    <Navigate to="/billing" replace />
+                  ) : (
+                    <Dashboard />
+                  )
+                }
+              />
               <Route path="/agents" element={<Agents />} />
               <Route path="/connections" element={<Connections />} />
               <Route path="/workflows" element={<Workflows />} />
@@ -611,6 +691,31 @@ function Layout() {
               <Route path="/observability" element={<Observability />} />
               <Route path="/billing" element={<Billing />} />
               <Route path="/settings" element={<Settings />} />
+              {localSaas && (
+                <>
+                  <Route path="/workspace" element={<WorkspacePage />} />
+                  <Route
+                    path="/account/verify"
+                    element={<LocalAccount mode="verify" />}
+                  />
+                  <Route
+                    path="/account/verification-request"
+                    element={<LocalAccount mode="verification-request" />}
+                  />
+                  <Route
+                    path="/account/invitation"
+                    element={<LocalAccount mode="invitation" />}
+                  />
+                  <Route
+                    path="/account/reset"
+                    element={<LocalAccount mode="reset" />}
+                  />
+                  <Route
+                    path="/account/reset-confirm"
+                    element={<LocalAccount mode="reset-confirm" />}
+                  />
+                </>
+              )}
               <Route
                 path="*"
                 element={
@@ -670,12 +775,51 @@ export default function App() {
         <span>Opening your workspace…</span>
       </div>
     );
-  if (!session.authenticated || !session.user) return <Login />;
+  if (!session.authenticated || !session.user)
+    return session.local_saas?.enabled ? (
+      <Suspense
+        fallback={
+          <div className="boot-screen">
+            <Spinner />
+          </div>
+        }
+      >
+        <Routes>
+          <Route
+            path="/account/register"
+            element={<LocalAccount mode="register" />}
+          />
+          <Route
+            path="/account/verify"
+            element={<LocalAccount mode="verify" />}
+          />
+          <Route
+            path="/account/reset"
+            element={<LocalAccount mode="reset" />}
+          />
+          <Route
+            path="/account/reset-confirm"
+            element={<LocalAccount mode="reset-confirm" />}
+          />
+          <Route
+            path="/account/invitation"
+            element={<LocalAccount mode="invitation" />}
+          />
+          <Route path="*" element={<Login />} />
+        </Routes>
+      </Suspense>
+    ) : (
+      <Login />
+    );
   return (
-    <DashboardProvider>
-      <NewRunProvider>
-        <Layout />
-      </NewRunProvider>
-    </DashboardProvider>
+    <WorkspaceProvider>
+      <TrialProvider>
+        <DashboardProvider>
+          <NewRunProvider>
+            <Layout />
+          </NewRunProvider>
+        </DashboardProvider>
+      </TrialProvider>
+    </WorkspaceProvider>
   );
 }

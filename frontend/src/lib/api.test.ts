@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, ApiError, setCsrfToken } from "./api";
+import { api, ApiError, setCsrfToken, setWorkspaceId } from "./api";
 
 afterEach(() => {
   vi.unstubAllGlobals();
   setCsrfToken("");
+  setWorkspaceId("");
 });
 describe("same-origin browser API", () => {
   it("sends protected writes with a memory-only CSRF token and no API credential", async () => {
@@ -87,5 +88,44 @@ describe("same-origin browser API", () => {
     await expect(
       api("agents/example/", { method: "DELETE" }),
     ).resolves.toBeNull();
+  });
+  it("scopes resource requests in memory and keeps account/session routing independent", async () => {
+    const fetch = vi
+      .fn()
+      .mockImplementation(() => Promise.resolve(new Response("{}")));
+    vi.stubGlobal("fetch", fetch);
+    const workspace = "11111111-2222-4333-8444-555555555555";
+    setWorkspaceId(workspace);
+    await api("agents/");
+    await api("session/");
+    await api("workspaces/");
+    await api("accounts/register/", { method: "POST", body: {} });
+    await api("accounts/invitations/", { method: "POST", body: {} });
+    expect(fetch.mock.calls[0][1].headers["X-Workspace-ID"]).toBe(workspace);
+    for (const index of [1, 2, 3])
+      expect(
+        fetch.mock.calls[index][1].headers["X-Workspace-ID"],
+      ).toBeUndefined();
+    expect(fetch.mock.calls[4][1].headers["X-Workspace-ID"]).toBe(workspace);
+    expect(Object.keys(localStorage)).toEqual([]);
+    expect(Object.keys(sessionStorage)).toEqual([]);
+  });
+  it("clears the workspace header when authentication expires", async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response('{"detail":"expired"}', { status: 401 }),
+      )
+      .mockResolvedValueOnce(new Response("{}"));
+    vi.stubGlobal("fetch", fetch);
+    setWorkspaceId("11111111-2222-4333-8444-555555555555");
+    await expect(api("agents/")).rejects.toMatchObject({ status: 401 });
+    await api("agents/");
+    expect(fetch.mock.calls[1][1].headers["X-Workspace-ID"]).toBeUndefined();
+  });
+  it("rejects malformed workspace identifiers before a request", () => {
+    expect(() => setWorkspaceId("user-controlled\r\nX-Fake: yes")).toThrow(
+      "Invalid workspace identifier",
+    );
   });
 });

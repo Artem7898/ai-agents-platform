@@ -1,3 +1,4 @@
+import { AccessHold } from "../components/AccessHold";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
@@ -94,11 +95,17 @@ interface Invocation {
 }
 const PAGE_SIZE = 20;
 const CALL_PAGE_SIZE = 20;
-const liveStatuses = new Set(["pending", "running", "waiting_human"]);
+const liveStatuses = new Set([
+  "pending",
+  "running",
+  "waiting_human",
+  "waiting_access",
+]);
 const statuses = [
   "pending",
   "running",
   "waiting_human",
+  "waiting_access",
   "completed",
   "failed",
   "cancelled",
@@ -707,6 +714,12 @@ function RunDetail({ id }: { id: string }) {
               <span className="runs-secondary">Includes denied attempts</span>
             </Card>
           </div>
+          {run.status === "waiting_access" && (
+            <AccessHold
+              runId={run.id}
+              onResumed={() => setRevision((value) => value + 1)}
+            />
+          )}
           {run.status === "waiting_human" && (
             <div className="runs-approval-callout">
               <PauseCircle size={23} />

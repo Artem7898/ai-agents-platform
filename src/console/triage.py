@@ -13,8 +13,10 @@ from pydantic import ValidationError
 from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 
+from src.api.drf.viewsets import scope_run_queryset
 from src.runs.models import OutboxMessage, RunEvent, WorkflowRun
 from src.runs.services import enqueue_resume
+from src.saas.access import resolve_workspace
 from src.triage.access import visible_run_ids
 from src.triage.models import TriageReceipt, TriageReviewDecision
 from src.triage.schemas import CATEGORIES, ConfirmedCategoryV1, TicketClassificationV1
@@ -22,13 +24,20 @@ from src.triage.schemas import CATEGORIES, ConfirmedCategoryV1, TicketClassifica
 from .api import ConsoleAPIView, ConsoleCommandError, _command, _idempotency
 
 
-def _runs(user):
-    # Delegation requires an explicit team assignment; staff grants no shortcut.
-    return WorkflowRun.objects.filter(
-        pk__in=visible_run_ids(user),
+def _runs(request):
+    # Workspace membership and per-run reviewer delegation are independent.
+    # Neither grants the other, and staff never bypasses the reviewer grant.
+    workspace = resolve_workspace(request)
+    queryset = WorkflowRun.objects.filter(
+        pk__in=visible_run_ids(request.user),
         output_schema_snapshots__classify__id="ticket_classification",
         output_schema_snapshots__classify__version__in=[1, 2],
     )
+    if workspace is not None:
+        return scope_run_queryset(queryset, request)
+    # Preserve existing unenrolled reviewer inboxes. Shared enrolled runs require
+    # explicit workspace selection so omitting a header cannot bypass revocation.
+    return queryset.filter(workflow__owner__saas_workspace__isnull=True)
 
 
 def _schema_version(run):
@@ -55,6 +64,8 @@ _CURSOR_SALT = "triage-inbox-v1"
 
 
 def _page(request, query):
+    workspace = resolve_workspace(request)
+    workspace_id = str(workspace.pk) if workspace is not None else None
     scope = request.query_params.get("scope", "queue")
     if scope not in {"queue", "history"}:
         raise ConsoleCommandError("invalid_scope")
@@ -92,9 +103,17 @@ def _page(request, query):
             if len(cursor) > 2048:
                 raise ValueError
             value = signing.loads(cursor, salt=_CURSOR_SALT, max_age=86400)
-            if not isinstance(value, dict) or set(value) != {"user", "scope", "time", "id"}:
+            legacy_fields = {"user", "scope", "time", "id"}
+            if not isinstance(value, dict) or set(value) not in (
+                legacy_fields,
+                legacy_fields | {"workspace"},
+            ):
                 raise ValueError
-            if value["user"] != str(request.user.pk) or value["scope"] != scope:
+            if (
+                value["user"] != str(request.user.pk)
+                or value["scope"] != scope
+                or value.get("workspace") != workspace_id
+            ):
                 raise ValueError
             if not isinstance(value["time"], str) or not isinstance(value["id"], str):
                 raise ValueError
@@ -118,6 +137,7 @@ def _page(request, query):
             {
                 "user": str(request.user.pk),
                 "scope": scope,
+                "workspace": workspace_id,
                 "time": last.inbox_time.isoformat(),
                 "id": str(last.pk),
             },
@@ -234,11 +254,11 @@ def _row(run, pending, receipt, actor=None):
 
 class TriageRunsView(ConsoleAPIView):
     def get(self, request):
+        query = _runs(request)
         enabled = bool(settings.DEMO_TRIAGE_ENABLED)
         body = {"enabled": enabled, "categories": list(CATEGORIES), "results": []}
         if not enabled:
             return Response(body)
-        query = _runs(request.user)
         runs, scope, next_cursor = _page(request, query)
         selected = None
         selected_id = request.query_params.get("selected")
@@ -277,9 +297,10 @@ class TriageRunsView(ConsoleAPIView):
 
 class TriageConfirmView(ConsoleAPIView):
     def post(self, request, run_id):
+        query = _runs(request)
         if not settings.DEMO_TRIAGE_ENABLED:
             raise NotFound()
-        run = get_object_or_404(_runs(request.user), pk=run_id)
+        run = get_object_or_404(query, pk=run_id)
         try:
             confirmation = _decision_model(run).model_validate(request.data)
         except ValidationError:

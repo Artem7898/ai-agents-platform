@@ -46,14 +46,13 @@ def admit_create(owner_id) -> None:
     if not owner.is_active:
         raise ObjectDoesNotExist("Workflow or run not found")
     scoped = WorkflowRun.objects.filter(
-        Q(billing_owner_id=owner_id)
-        | Q(billing_owner_id__isnull=True, workflow__owner_id=owner_id)
+        Q(billing_owner_id=owner_id) | Q(billing_owner_id__isnull=True, workflow__owner_id=owner_id)
     )
     if scoped.filter(created_at__gt=timezone.now() - timedelta(seconds=60)).count() >= (
         settings.EXECUTION_RATE_LIMIT
     ):
         raise ExecutionLimitExceeded("execution_rate_exceeded")
-    if scoped.filter(status__in=["pending", "running", "waiting_human"]).count() >= (
-        settings.EXECUTION_MAX_PENDING_RUNS
-    ):
+    if scoped.filter(
+        status__in=["pending", "running", "waiting_human", "waiting_access"]
+    ).count() >= (settings.EXECUTION_MAX_PENDING_RUNS):
         raise ExecutionLimitExceeded("execution_backlog_exceeded")

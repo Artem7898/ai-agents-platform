@@ -1,4 +1,16 @@
 let csrfToken = "";
+let workspaceId = "";
+
+export function setWorkspaceId(value: string) {
+  if (
+    value &&
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      value,
+    )
+  )
+    throw new ApiError(0, "Invalid workspace identifier.");
+  workspaceId = value;
+}
 
 export function setCsrfToken(value: string) {
   csrfToken = value;
@@ -62,6 +74,12 @@ export async function api<T = unknown>(
         ...(!["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase())
           ? { "X-CSRFToken": csrfToken }
           : {}),
+        ...(workspaceId &&
+        !/^(session\/|login\/|logout\/|accounts\/(?:register\/|verify\/|verification\/|reset\/|invitations\/accept\/)|workspaces\/)/.test(
+          path,
+        )
+          ? { "X-Workspace-ID": workspaceId }
+          : {}),
         ...options.headers,
       },
       ...(options.body !== undefined
@@ -87,6 +105,7 @@ export async function api<T = unknown>(
         "detail" in data &&
         data.detail === "Authentication credentials were not provided.")
     ) {
+      setWorkspaceId("");
       window.dispatchEvent(new Event("console:session-expired"));
     }
     throw new ApiError(

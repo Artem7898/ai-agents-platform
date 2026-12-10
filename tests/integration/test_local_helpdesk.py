@@ -256,3 +256,61 @@ def test_provisioning_command_defaults_and_live_write_revocation(source):
         name="local", stdout=StringIO(),
     )
     assert post(source).status_code == 404
+
+
+@pytest.mark.parametrize("state", ["not_started", "expired"])
+def test_managed_trial_refusal_is_a_bounded_conflict_without_partial_event(source, settings, state):
+    from contextlib import nullcontext
+
+    from django.utils import timezone
+
+    from src.accounts.models import Identity
+    from src.saas.services import create_workspace
+    from src.trials.services import start_trial
+
+    settings.DEBUG = True
+    settings.LOCAL_SAAS_ENABLED = True
+    workspace = create_workspace(source.user, "Synthetic helpdesk workspace")
+    clock = nullcontext()
+    if state == "expired":
+        Identity.objects.create(
+            user=source.user, normalized_email="helpdesk-trial@example.test",
+            verified_at=timezone.now(),
+        )
+        trial = start_trial(workspace, source.user)
+        clock = patch("src.trials.services.timezone.now", return_value=trial.ends_at)
+    with clock:
+        response = post(source)
+    assert response.status_code == 409
+    assert response.json() == {"code": "trial_not_started" if state == "not_started" else "trial_expired"}
+    assert not HelpdeskEvent.objects.exists()
+    assert not WorkflowRun.objects.exists()
+    assert not OutboxMessage.objects.exists()
+
+
+def test_expired_trial_keeps_existing_event_replay_and_does_not_consume_new_event(source, settings):
+    from django.utils import timezone
+
+    from src.accounts.models import Identity
+    from src.saas.services import create_workspace
+    from src.trials.services import start_trial
+
+    settings.DEBUG = True
+    settings.LOCAL_SAAS_ENABLED = True
+    workspace = create_workspace(source.user, "Synthetic helpdesk workspace")
+    Identity.objects.create(
+        user=source.user, normalized_email="helpdesk-trial@example.test",
+        verified_at=timezone.now(),
+    )
+    trial = start_trial(workspace, source.user)
+    first = post(source)
+    assert first.status_code == 201
+    changed = {**EVENT, "event_id": "trial-delivery-2", "ticket_version": 2}
+    with patch("src.trials.services.timezone.now", return_value=trial.ends_at):
+        replay = post(source)
+        denied = post(source, changed)
+    assert replay.status_code == 200 and replay.json()["run_id"] == first.json()["run_id"]
+    assert denied.status_code == 409 and denied.json() == {"code": "trial_expired"}
+    assert HelpdeskEvent.objects.count() == WorkflowRun.objects.count() == OutboxMessage.objects.count() == 1
+    assert post(source, changed).status_code == 201
+    assert HelpdeskEvent.objects.count() == WorkflowRun.objects.count() == OutboxMessage.objects.count() == 2

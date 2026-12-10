@@ -1,7 +1,7 @@
 """Dedicated session routes; the public token API registry is unchanged."""
 
 from django.conf import settings
-from django.urls import path
+from django.urls import include, path
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
 from rest_framework.routers import DefaultRouter
@@ -47,8 +47,11 @@ def _personal_queryset(base, prefix):
     def get_queryset(self):
         queryset = base.get_queryset(self)
         if self.request.query_params.get("scope") == "mine":
+            from src.saas.access import resolve_workspace
+
+            workspace = resolve_workspace(self.request)
             owner_path, mode_path = _PERSONAL_PATHS[prefix]
-            filters = {owner_path: self.request.user}
+            filters = {owner_path: workspace.owner if workspace else self.request.user}
             if mode_path:
                 filters[mode_path] = settings.BILLING_MODE
             queryset = queryset.filter(**filters)
@@ -80,6 +83,9 @@ for prefix, viewset, basename in token_router.registry:
     router.register(prefix, console_viewset, basename="console-" + basename)
 
 urlpatterns = [
+    path("accounts/", include("src.accounts.urls")),
+    path("workspaces/", include("src.saas.urls")),
+    path("trial/", include("src.trials.urls")),
     path(
         "provider-connections/oauth/openrouter/callback/",
         openrouter_callback,

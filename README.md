@@ -10,6 +10,8 @@ The project provides a foundation for authenticated workflow execution, graph va
 
 [Provider connections, BYOK, model catalog and fallback](docs/provider-connections.md)
 
+[Local SaaS onboarding and 14-day trial](docs/local-saas.md) · [Commercial-plan audit](docs/audits/local-commercial-plan-2026-12-10.md)
+
 The security update requires Django 5.2.20+ and DRF 3.18.2+, adds a waiting-only
 triage queue with explicit team grants, versioned handoff/rejection outcomes,
 signed local helpdesk ingestion, bounded owner-scoped search and content-free

@@ -30,6 +30,7 @@ import {
   Spinner,
 } from "../components/ui";
 import { api } from "../lib/api";
+import { useWorkspace } from "../lib/workspace";
 import {
   authorizationUrl,
   connectionsPath,
@@ -838,6 +839,10 @@ function FallbackSettings({
 }
 
 export default function Connections() {
+  const { workspace, can } = useWorkspace();
+  const canManage = can("connections_manage");
+  const canRevoke = !workspace || workspace.role === "owner";
+  const canProbe = canManage && workspace?.enrollment_mode !== "managed";
   const [registry, setRegistry] = useState<ProviderRegistry>(emptyRegistry);
   const [connections, setConnections] = useState<ProviderConnection[]>([]);
   const [count, setCount] = useState(0);
@@ -916,7 +921,8 @@ export default function Connections() {
     setSelectedId(connection.id);
   };
   const action = async (name: string, body: Record<string, unknown> = {}) => {
-    if (!selected || busy) return;
+    if (!selected || busy || (name === "revoke" ? !canRevoke : !canManage))
+      return;
     const controller = new AbortController();
     mutation.current = controller;
     setBusy(name);
@@ -1056,7 +1062,7 @@ export default function Connections() {
             <Button
               variant="primary"
               onClick={() => setConnect(true)}
-              disabled={!configured || !registry.providers.length}
+              disabled={!canManage || !configured || !registry.providers.length}
             >
               <Plus size={17} />
               Connect provider
@@ -1064,6 +1070,19 @@ export default function Connections() {
           </>
         }
       />
+      {workspace && !canManage && (
+        <p className="saas-scope-notice">
+          Solo el propietario puede modificar claves, autorizaciones y rutas de
+          modelos.
+        </p>
+      )}
+      {workspace?.enrollment_mode === "managed" && (
+        <p className="saas-scope-notice">
+          Las pruebas independientes de proveedores y la sincronización de
+          modelos requieren medición autorizada. Usa el workflow local con
+          cuotas.
+        </p>
+      )}
       <div className="connection-trust">
         <ShieldCheck size={19} />
         <span>
@@ -1157,7 +1176,11 @@ export default function Connections() {
                 title="Connect your first model provider"
                 description="Connect an approved local service, bring a provider key or authorize a supported provider account. You can keep different providers for different agents."
                 action={
-                  <Button variant="primary" onClick={() => setConnect(true)}>
+                  <Button
+                    variant="primary"
+                    onClick={() => setConnect(true)}
+                    disabled={!canManage}
+                  >
                     <Plus size={16} />
                     Add a connection
                   </Button>
@@ -1334,6 +1357,7 @@ export default function Connections() {
                         }
                         disabled={
                           Boolean(busy) ||
+                          !canProbe ||
                           !model.trim() ||
                           selected.status === "revoked" ||
                           selected.requires_reauthorization
@@ -1349,6 +1373,7 @@ export default function Connections() {
                       <Button
                         onClick={() => void action("sync-models")}
                         disabled={
+                          !canProbe ||
                           Boolean(busy) ||
                           selected.status === "revoked" ||
                           selected.requires_reauthorization
@@ -1365,7 +1390,7 @@ export default function Connections() {
                         !selected.requires_reauthorization && (
                           <Button
                             onClick={() => void toggleEnabled()}
-                            disabled={Boolean(busy)}
+                            disabled={Boolean(busy) || !canManage}
                           >
                             {busy === "enabled" && <Spinner />}
                             {selected.enabled
@@ -1378,7 +1403,7 @@ export default function Connections() {
                         selected.auth_mode === "byok" && (
                           <Button
                             onClick={() => setRotate(true)}
-                            disabled={Boolean(busy)}
+                            disabled={Boolean(busy) || !canManage}
                           >
                             <KeyRound size={15} />
                             Replace key
@@ -1388,6 +1413,7 @@ export default function Connections() {
                         <Button
                           onClick={() => void reauthorize()}
                           disabled={
+                            !canManage ||
                             Boolean(busy) ||
                             !registry.account_auth_enabled[selected.provider_id]
                           }
@@ -1404,7 +1430,9 @@ export default function Connections() {
                         variant="danger"
                         onClick={() => setRevoke(true)}
                         disabled={
-                          Boolean(busy) || selected.status === "revoked"
+                          !canRevoke ||
+                          Boolean(busy) ||
+                          selected.status === "revoked"
                         }
                       >
                         <Unplug size={15} />
@@ -1416,11 +1444,16 @@ export default function Connections() {
                     models={selected.models}
                     updatedAt={selected.catalog_updated_at}
                   />
-                  <FallbackSettings
-                    connection={selected}
-                    connections={connections}
-                    onSaved={update}
-                  />
+                  <fieldset
+                    disabled={!canManage}
+                    className="connection-access-fieldset"
+                  >
+                    <FallbackSettings
+                      connection={selected}
+                      connections={connections}
+                      onSaved={update}
+                    />
+                  </fieldset>
                 </Card>
               )}
             </div>
