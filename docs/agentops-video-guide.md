@@ -1,45 +1,61 @@
-# AgentOps: создание агента и обработка заявок
+# AI Agents Platform video tutorial EN/RU
 
-[![Создание агента и работа с заявками в AgentOps](presentations/agentops-guide-ru/preview.png)](presentations/agentops-guide-ru/agentops-guide-ru.mp4)
+[![AI Agents Platform workflow tutorial](presentations/agentops-guide-en-ru/preview.jpg)](https://github.com/Artem7898/ai-agents-platform/releases/tag/demo-en-ru-2026-12-10)
 
-[Открыть или скачать MP4](presentations/agentops-guide-ru/agentops-guide-ru.mp4) · [Субтитры SRT](presentations/agentops-guide-ru/agentops-guide-ru.srt) · [Главы TXT](presentations/agentops-guide-ru/chapters.txt)
+[MP4 video](https://github.com/Artem7898/ai-agents-platform/releases/download/demo-en-ru-2026-12-10/agentops-demo-en-ru.mp4) · [Player ZIP](https://github.com/Artem7898/ai-agents-platform/releases/download/demo-en-ru-2026-12-10/ai-agents-platform-demo-en-ru-2026-12-10.zip) · [English SRT](https://github.com/Artem7898/ai-agents-platform/releases/download/demo-en-ru-2026-12-10/captions.en.srt) · [Russian SRT](https://github.com/Artem7898/ai-agents-platform/releases/download/demo-en-ru-2026-12-10/captions.ru.srt) · [SHA256 checksums](https://github.com/Artem7898/ai-agents-platform/releases/download/demo-en-ru-2026-12-10/SHA256SUMS.txt) · [Release](https://github.com/Artem7898/ai-agents-platform/releases/tag/demo-en-ru-2026-12-10)
 
-Длительность — 3 минуты 59,56 секунды. Видео: 1920×1080, H.264, 25 кадров/с, около 4,3 МБ. Русские титры встроены в кадр; звуковой дорожки нет. Если GitHub показывает страницу файла, используйте **View raw** или кнопку скачивания.
+The 9:34 tutorial demonstrates local registration, the 14-day trial, provider/API settings, agent setup, workflow limits, human review and usage accounting. It is a silent Full HD recording with separate English and Russian subtitles. English is selected by default in the included player.
 
-Запись сделана на отдельном учебном стенде. **Ответы LLM имитируются**: эта пометка видна на протяжении всего ролика. Приложение, PostgreSQL, создание агента, выполнение workflow, HTTP-запись в тестовое хранилище и аварийный перезапуск worker настоящие. Нажатия в интерфейсе автоматизированы, данные вымышленные. Тег `qwen2.5:3b` в форме служит примером настройки; веса модели при этой записи не использовались, её качество и поддержка языков не проверялись.
+## Watch with selectable subtitles
 
-## Главы
+1. Download the **Player ZIP** and extract the entire archive. Keep its files together.
+2. Start `sh start-player.sh` on Linux/macOS, or `start-player.bat` on Windows. Python 3 is required. Alternatively run `python3 serve.py` in the extracted `ai-agents-platform-demo-en-ru` folder.
+3. Open `http://127.0.0.1:8765/index.html` on the same computer. Press **Play** and choose **Subtitles → English / Русский / Off**. Chapters, transcript, playback speed and full screen are available.
+4. Stop the local server with **Ctrl+C** when finished. The included server binds only to `127.0.0.1` and needs no internet connection.
 
-| Время | Что показано |
-| --- | --- |
-| 00:00 | Вступление и описание учебного стенда |
-| 00:22 | Agents → New agent: имя, runtime, модель, инструкции и разрешения |
-| 01:06 | Подключение агента к подготовленному workflow и контракту `ticket_classification v1` |
-| 01:38 | Запуск с вымышленной испанской заявкой ES-001 |
-| 01:58 | `/console/triage/`: рекомендация и подтверждение через Confirmar |
-| 02:21 | Остановка worker после записи, ожидание lease и восстановление того же запуска |
-| 02:51 | Вторая заявка: Corregir → Acceso → сохранение исправления |
-| 03:33 | Runs / Traces: состояние и журнал событий |
+The MP4 also contains `eng` (default) and `rus` subtitle tracks for players that support them. Browser support for embedded MP4 subtitles varies; use the tested HTML player for language switching. Direct `file://` access depends on browser policy; the localhost route was tested in Chromium. GitHub Release assets may be downloaded rather than shown in an inline player. For YouTube, upload the two SRT files as separate language tracks.
 
-## Как повторить процесс
+## Chapters
 
-1. Подготовьте локальный стенд по [инструкции triage](triage-demo.md): PostgreSQL, web, worker и Ollama. Для настоящей модели выполните проверку структурированного ответа; сохраните точный digest и версию Ollama.
-2. В **Agents → New agent** задайте имя, статус **Active**, доступный runtime, точный тег модели и инструкции классификации. В демонстрации temperature равна 0, инструменты агента не выбраны. Нажмите **Save agent**.
-3. В **Workflow Builder** откройте подготовленный сценарий `classify → approval → approved → save_ticket`. Назначьте созданного агента узлу `classify`, выберите `ticket_classification v1` и сохраните workflow. Подтверждение проверяет отдельный узел `approved`, запись выполняет `save_ticket`.
-4. Запустите workflow с вымышленной заявкой. После перехода в `waiting_human` откройте [экран оператора](http://127.0.0.1:8010/console/triage/), проверьте рекомендацию и выберите **Confirmar** либо **Corregir** с окончательной категорией. Для исправления можно добавить пояснение; отправьте его кнопкой **Guardar corrección**.
-5. Дождитесь обработки решения worker и проверьте сохранённую квитанцию и события запуска. Контролируемый сбой выполняйте по [инструкции проверки](triage-demo.md#repeatable-proof), используя отдельный тестовый стенд.
+| Time | English | Русский |
+| --- | --- | --- |
+| 00:00 | Scope and viewing controls | Границы демонстрации и субтитры |
+| 00:31 | Local registration, trial and workspace | Локальная регистрация, trial и рабочее пространство |
+| 01:55 | Provider connections and account options | Подключение провайдеров и авторизация |
+| 03:37 | Administrator: probes, fallback and quotas | Администратор: проверки, fallback и квоты |
+| 04:44 | Create a task-specific agent | Создание агента для конкретной задачи |
+| 05:38 | Build and limit a static workflow | Создание статического workflow и его лимиты |
+| 07:08 | Run a ticket and review the result | Запуск заявки и проверка результата |
+| 08:32 | Usage, actual capabilities and three gaps | Учёт, реальные возможности и три слабых места |
 
-Адрес `127.0.0.1:8010` относится к web-приложению на вашем компьютере. Ollama на `127.0.0.1:11435/v1` обслуживает API модели; страницу оператора открывайте на порту web.
+## What the recording proves
 
-## Запись и результаты проверки
+The application UI, Django/PostgreSQL data, real worker, workflow and local destination execute one fictional ticket. The operator corrects the deliberately wrong simulated recommendation from **Acceso** to **Facturación**; the same run completes with exactly one local receipt. The source revision is [`e11fbb6eab2c177c691ef19c961a35943818292c`](https://github.com/Artem7898/ai-agents-platform/commit/e11fbb6eab2c177c691ef19c961a35943818292c).
 
-Версия приложения при записи: [`90c6000a50f90cc2d749f91bbd6edcab2453ed90`](https://github.com/Artem7898/ai-agents-platform/commit/90c6000a50f90cc2d749f91bbd6edcab2453ed90). В опубликованном комплекте сохранены:
+The customer managed workspace and a separate legacy administrator are explicitly labeled. Model replies, cloud connection diagnostics/catalog and reported usage are synthetic. The provider-site steps are instructional handoff cards with official destinations; no real account is authorized. Real keys, model weights, cloud inference, mail and payments are not used. This recording does not test worker-crash recovery; reproduce that independent acceptance scenario using [the triage guide](triage-demo.md).
 
-- [Журнал записи и событий](presentations/agentops-guide-ru/recording-evidence.json): входные данные, workflow, решения, идентификаторы и результаты обоих запусков.
-- [Итоговая проверка backend](presentations/agentops-guide-ru/backend-final-verification.json): исходный запуск завершён, одна квитанция, две попытки команды продолжения, запросы `created` и `replayed` возвращают одну квитанцию; исправление второй заявки сохранено как `Acceso`.
-- [Проверка воспроизведения в Chromium](presentations/agentops-guide-ru/playback-verification.json) и [проверка кодирования](presentations/agentops-guide-ru/encoding-verification.json): воспроизведение, полный проход декодирования и `faststart`.
-- [Параметры MP4](presentations/agentops-guide-ru/agentops-guide-ru.metadata.json) и [SHA-256 файлов](presentations/agentops-guide-ru/manifest.json).
+The ZIP includes `verification/scenario-evidence.json`, media/player checks, timed captions, chapter data and SHA256 checksums. The video was fully decoded; subtitle switching, seeking, playback, full screen and the mobile player layout were tested in Chromium. Other players may handle MP4 subtitle streams differently.
 
-Абсолютные пути `/workspace/...` в отчётах обозначают расположение исходных материалов в среде записи. Опубликованные файлы находятся в [папке презентации](presentations/agentops-guide-ru/).
+## Three current product limits
 
-Проверка восстановления относится к этому тестовому хранилищу с атомарным ключом `<run_id>:save_ticket:tool`. Для сторонних систем нужны их собственные гарантии идемпотентности. Запись не подтверждает качество классификации настоящей моделью.
+- Registration and verification are a local pilot; no email delivery or external mailbox ownership is proven.
+- Managed standalone provider probes/catalog refresh remain blocked pending metered support. A saved key is not a verified connection. The later probe uses a separate legacy administrator and a simulated provider response.
+- Workflows are predefined graphs. General autonomous planning, persistent agent memory and dynamic subagents are not demonstrated or provided by this flow.
+
+Owner quotas are configured by privileged staff in Django Admin. Per-run `max_tokens` and `max_output_tokens` are separate limits in **Advanced JSON**. Trial grants have their own frozen policy; BYOK provider charges are separate from platform limits and consumer chat subscriptions.
+
+## Examples
+
+The archive's `examples/` directory contains the system prompt, fictional ES-001 ticket, simulated recommendation, human correction and two workflow JSON forms. Use an active agent in a configured runtime, the registered `ticket_classification` v2 output schema and `save_ticket_classification_v2` tool and a separately enabled local triage sink.
+
+Set **Workflow name** and **Version** through the normal builder fields. Replace `__REPLACE_WITH_NEW_AGENT_UUID__` in `workflow-builder.json`, paste its four fields (`nodes`, `edges`, `limits`, `output_node_id`) into **Advanced JSON**, then **Apply JSON → Save**. The full `workflow-template.json` includes `name`/`version` for reference and is not accepted as-is by the Advanced JSON editor. A template alone does not provision a runtime, provider credentials or the destination.
+
+## Просмотр на русском
+
+1. Скачайте [ZIP с плеером](https://github.com/Artem7898/ai-agents-platform/releases/download/demo-en-ru-2026-12-10/ai-agents-platform-demo-en-ru-2026-12-10.zip) и распакуйте его полностью.
+2. В Linux/macOS запустите `sh start-player.sh`; в Windows — `start-player.bat`. Требуется Python 3.
+3. Откройте `http://127.0.0.1:8765/index.html`, нажмите **Play / Смотреть** и выберите **Subtitles / Субтитры → Русский**. По умолчанию включён английский язык. Язык интерфейса плеера выбирается отдельно.
+
+В записи показаны регистрация в локальном пилоте, trial, варианты API/BYOK и авторизации, квоты администратора, настройка агента, JSON-схема, лимиты workflow, исправление заявки человеком, квитанция и учёт вызовов. Нажатия автоматизированы, данные вымышленные, ответы LLM/провайдеров имитируются и отмечены в кадре. Сначала используется managed-пространство клиента, затем отдельный legacy-аккаунт администратора. Новое видео не подтверждает качество настоящей модели, отправку письма/платежа или восстановление после аварии worker.
+
+Для воспроизведения сценария нужны отдельно настроенные runtime, активный агент, схема `ticket_classification` v2 и инструмент `save_ticket_classification_v2` и локальный приёмник. В Advanced JSON вставляйте `workflow-builder.json` с UUID своего агента; имя и версию задавайте отдельными полями. Подробности и примеры находятся в README архива.

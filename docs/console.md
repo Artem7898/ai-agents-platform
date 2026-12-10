@@ -4,9 +4,11 @@ The console at `/console/` provides a browser interface for the existing workflo
 
 ## Interface preview
 
-[![Watch the AgentOps console demo on YouTube](https://img.youtube.com/vi/JJQbyxYIONE/hqdefault.jpg)](https://youtu.be/JJQbyxYIONE)
+[![AgentOps video guide with English and Russian subtitles](presentations/agentops-guide-en-ru/preview.jpg)](agentops-video-guide.md)
 
-[Watch the demo on YouTube](https://youtu.be/JJQbyxYIONE). Click the thumbnail to watch on YouTube.
+[EN/RU guide and chapters (9:34)](agentops-video-guide.md) · [Download MP4](https://github.com/Artem7898/ai-agents-platform/releases/download/demo-en-ru-2026-12-10/agentops-demo-en-ru.mp4) · [Download player ZIP](https://github.com/Artem7898/ai-agents-platform/releases/download/demo-en-ru-2026-12-10/ai-agents-platform-demo-en-ru-2026-12-10.zip)
+
+To watch, download and extract the player ZIP, then follow its included README. The silent recording defaults to English subtitles; select Russian in the player. The walkthrough first uses a customer account with a local managed connection, then switches to a separate legacy administrator account. The UI, PostgreSQL, worker and save after human review are real; LLM and provider replies are synthetic. The recording makes no cloud calls, sends no real email or payments and does not demonstrate a worker crash.
 
 ## Build and start
 

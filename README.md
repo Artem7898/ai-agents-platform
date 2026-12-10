@@ -23,11 +23,15 @@ acceptance checks documented in the roadmap audit.
 
 The [AgentOps console](docs/console.md) at `/console/` adds a session-authenticated dashboard, agent/workflow management, run inspection and billing views. Build the frontend assets before serving the console, or use the application Docker build. The existing token APIs retain their authentication rules.
 
-## Product demo
+## Video tutorial EN/RU
 
-[![Watch the AgentOps product demo on YouTube](https://img.youtube.com/vi/JJQbyxYIONE/hqdefault.jpg)](https://youtu.be/JJQbyxYIONE)
+[![AI Agents Platform tutorial with English and Russian subtitles](docs/presentations/agentops-guide-en-ru/preview.jpg)](docs/agentops-video-guide.md)
 
-[Watch the demo on YouTube](https://youtu.be/JJQbyxYIONE) · [Interface guide](docs/console.md#interface-preview)
+[Download MP4 (9:34)](https://github.com/Artem7898/ai-agents-platform/releases/download/demo-en-ru-2026-12-10/agentops-demo-en-ru.mp4) · [Download browser player ZIP](https://github.com/Artem7898/ai-agents-platform/releases/download/demo-en-ru-2026-12-10/ai-agents-platform-demo-en-ru-2026-12-10.zip) · [English subtitles](https://github.com/Artem7898/ai-agents-platform/releases/download/demo-en-ru-2026-12-10/captions.en.srt) · [Russian subtitles](https://github.com/Artem7898/ai-agents-platform/releases/download/demo-en-ru-2026-12-10/captions.ru.srt) · [Viewing guide and chapters](docs/agentops-video-guide.md)
+
+To watch with selectable subtitles, download and extract the player ZIP, then follow its included README. English is selected by default; choose Russian in the player. The video has no audio. [Tutorial release and files](https://github.com/Artem7898/ai-agents-platform/releases/tag/demo-en-ru-2026-12-10). GitHub may download the MP4 rather than play it inline.
+
+The walkthrough covers local registration and a 14-day trial, provider/API options, agent configuration, token limits, a structured workflow, human correction and a saved receipt. It visibly switches from a customer managed workspace to a separate legacy administrator for privileged actions. The application, PostgreSQL, worker and local sink are real; LLM/provider responses and usage are simulated. No real cloud request, account authorization, email or payment occurs.
 
 ## Author
 
@@ -37,11 +41,6 @@ The [AgentOps console](docs/console.md) at `/console/` adds a session-authentica
 
 The [ticket triage acceptance scenario](docs/triage-demo.md) connects a local multilingual Ollama model to a Spanish operator review and an idempotent test destination. It includes fictional tickets, a versioned JSON output contract and a controlled worker crash after the destination commits. The operator screen is at `/console/triage/` when the demo is enabled. A real-model run requires downloading and probing the exact model; automated tests use an explicitly identified test provider.
 
-[![AgentOps guide: create an agent and review tickets](docs/presentations/agentops-guide-ru/preview.png)](docs/presentations/agentops-guide-ru/agentops-guide-ru.mp4)
-
-[Video guide (MP4, 3:59)](docs/presentations/agentops-guide-ru/agentops-guide-ru.mp4) · [Russian subtitles](docs/presentations/agentops-guide-ru/agentops-guide-ru.srt) · [Chapters and verification](docs/agentops-video-guide.md)
-
-The walkthrough shows agent creation, workflow configuration, Confirmar / Corregir and worker recovery without a duplicate record. It has Russian captions and no audio. LLM responses are simulated and labeled throughout; the application, PostgreSQL, workflow and worker restart are real. UI actions are scripted and all tickets are fictional. This recording does not assess a real model's quality.
 
 ## External-operation recovery
 
