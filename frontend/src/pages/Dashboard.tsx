@@ -36,6 +36,7 @@ import {
   Spinner,
 } from "../components/ui";
 import WorkflowMini from "../components/WorkflowMini";
+import { ProviderConnectionsSummary } from "../components/ProviderConnectionsSummary";
 import { useDashboard } from "../lib/dashboard";
 import { duration, money, number } from "../lib/format";
 import { useNewRun } from "../lib/run-dialog";
@@ -132,6 +133,7 @@ export default function Dashboard() {
           </Card>
         ))}
       </div>
+      <ProviderConnectionsSummary />
       <div className="dashboard-charts">
         <Card className="activity-card">
           <div className="card-heading">

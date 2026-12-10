@@ -95,3 +95,71 @@ async def test_both_api_stacks_and_webhook_share_the_body_limit(settings, path):
     settings.EXECUTION_MAX_BODY_BYTES = 1
     sent, reached = await request([{"type": "http.request", "body": b"{}"}], path=path)
     assert sent[0]["status"] == 413 and not reached
+
+
+_PROVIDER_PATHS = [
+    "/api/v1/provider-connections/",
+    "/api/v1/provider-connections/a/",
+    "/api/v1/provider-connections/a/test/",
+    "/api/v1/provider-connections/a/rotate-key/",
+    "/console/api/provider-connections/",
+    "/console/api/provider-connections/a/",
+    "/console/api/provider-connections/a/test/",
+    "/console/api/provider-connections/a/sync-models/",
+    "/console/api/provider-connections/a/revoke/",
+    "/console/api/provider-connections/oauth/openrouter/start/",
+    "/console/api/provider-connections/oauth/huggingface/start/",
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", _PROVIDER_PATHS)
+@pytest.mark.parametrize("method", ["POST", "PATCH"])
+async def test_secret_bearing_provider_bodies_are_bounded_before_dispatch(settings, path, method):
+    settings.EXECUTION_MAX_BODY_BYTES = 4
+    sent, reached = await request(
+        [
+            {"type": "http.request", "body": b"abc", "more_body": True},
+            {"type": "http.request", "body": b"de", "more_body": False},
+        ],
+        path=path,
+        method=method,
+    )
+    assert not reached and sent[0]["status"] == 413
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", _PROVIDER_PATHS)
+async def test_provider_declared_oversize_is_rejected_without_reading_key(settings, path):
+    settings.EXECUTION_MAX_BODY_BYTES = 4
+    sent, reached = await request([], headers=[(b"content-length", b"5")], path=path)
+    assert not reached and sent[0]["status"] == 413
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", [
+    "/api/v1/provider-connections/",
+    "/console/api/provider-connections/a/rotate-key/",
+    "/console/api/provider-connections/oauth/huggingface/start/",
+])
+async def test_slow_provider_key_upload_expires_before_django_buffers_it(settings, path):
+    settings.EXECUTION_BODY_TIMEOUT_SECONDS = 0.01
+
+    async def stalled():
+        await asyncio.sleep(1)
+        return {"type": "http.request", "body": b"{}"}
+
+    sent, reached = await request([stalled], path=path)
+    assert not reached and sent[0]["status"] == 408
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["openrouter", "huggingface"])
+async def test_oauth_get_callback_is_not_rewritten_as_a_command_body(settings, provider):
+    settings.EXECUTION_MAX_BODY_BYTES = 1
+    sent, reached = await request(
+        [{"type": "http.request", "body": b"{}"}],
+        path=f"/console/api/provider-connections/oauth/{provider}/callback/",
+        method="GET",
+    )
+    assert not sent and reached == [{"type": "http.request", "body": b"{}"}]

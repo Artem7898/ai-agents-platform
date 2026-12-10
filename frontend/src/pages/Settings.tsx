@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import {
   CheckCircle2,
   KeyRound,
@@ -510,6 +511,9 @@ export default function Settings() {
                 <p>
                   Approved endpoints and explicitly verified model capabilities.
                 </p>
+                <Link className="subtle-link" to="/connections">
+                  Connect your provider key or account
+                </Link>
               </div>
               {user?.is_staff && (
                 <Button variant="primary" onClick={() => openEditor()}>

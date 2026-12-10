@@ -56,6 +56,14 @@ class EnvSettings(BaseSettings):
     LLM_VAULT_TOKEN_FILE: str | None = None
     LLM_AWS_REGION: str | None = None
     LLM_GCP_PROJECT: str | None = None
+    LLM_CONNECTIONS_ENABLED: bool = True
+    LLM_CONNECTION_SECRET_BACKEND: Literal["disabled", "file", "vault", "aws", "gcp"] = "disabled"
+    LLM_CONNECTION_SECRET_DIRECTORY: str = str(BASE_DIR / ".secrets" / "llm-connections")
+    LLM_CONNECTION_ENCRYPTION_KEYS: list[SecretStr] = []
+    LLM_CONNECTION_SECRET_PREFIX: str = "ai-agents/connections"
+    LLM_OPENROUTER_CALLBACK_URL: str = ""
+    LLM_HUGGINGFACE_CLIENT_ID: str = ""
+    LLM_HUGGINGFACE_CALLBACK_URL: str = ""
     OUTBOX_LEASE_SECONDS: float = Field(default=600, ge=3, le=86400)
     OUTBOX_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=100)
     LLM_TRANSPORT_MAX_RETRIES: int = Field(default=2, ge=0, le=2)
@@ -118,6 +126,14 @@ LLM_VAULT_TOKEN = env.LLM_VAULT_TOKEN
 LLM_VAULT_TOKEN_FILE = env.LLM_VAULT_TOKEN_FILE
 LLM_AWS_REGION = env.LLM_AWS_REGION
 LLM_GCP_PROJECT = env.LLM_GCP_PROJECT
+LLM_CONNECTIONS_ENABLED = env.LLM_CONNECTIONS_ENABLED
+LLM_CONNECTION_SECRET_BACKEND = env.LLM_CONNECTION_SECRET_BACKEND
+LLM_CONNECTION_SECRET_DIRECTORY = env.LLM_CONNECTION_SECRET_DIRECTORY
+LLM_CONNECTION_ENCRYPTION_KEYS = env.LLM_CONNECTION_ENCRYPTION_KEYS
+LLM_CONNECTION_SECRET_PREFIX = env.LLM_CONNECTION_SECRET_PREFIX
+LLM_OPENROUTER_CALLBACK_URL = env.LLM_OPENROUTER_CALLBACK_URL
+LLM_HUGGINGFACE_CLIENT_ID = env.LLM_HUGGINGFACE_CLIENT_ID
+LLM_HUGGINGFACE_CALLBACK_URL = env.LLM_HUGGINGFACE_CALLBACK_URL
 OUTBOX_LEASE_SECONDS = env.OUTBOX_LEASE_SECONDS
 OUTBOX_MAX_ATTEMPTS = env.OUTBOX_MAX_ATTEMPTS
 LLM_TRANSPORT_MAX_RETRIES = env.LLM_TRANSPORT_MAX_RETRIES
@@ -252,9 +268,20 @@ LOGGING = {
     "loggers": {
         name: {"handlers": ["console"], "level": "WARNING", "propagate": False}
         for name in (
-            "django", "django.request", "django.server", "uvicorn", "uvicorn.error",
-            "uvicorn.access", "httpx", "httpcore", "openai", "boto3", "botocore",
-            "google.auth", "google.api_core", "google.cloud.secretmanager_v1",
+            "django",
+            "django.request",
+            "django.server",
+            "uvicorn",
+            "uvicorn.error",
+            "uvicorn.access",
+            "httpx",
+            "httpcore",
+            "openai",
+            "boto3",
+            "botocore",
+            "google.auth",
+            "google.api_core",
+            "google.cloud.secretmanager_v1",
             "google.cloud.secretmanager",
         )
     },

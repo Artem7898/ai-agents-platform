@@ -12,6 +12,7 @@ name = "ai-agents-platform"
 version = "1.0.0"
 source = { editable = "." }
 dependencies = [
+    { name = "cryptography" },
     { name = "dj-database-url" },
     { name = "django" },
     { name = "django-cors-headers" },
@@ -61,6 +62,7 @@ gcp = [
 requires-dist = [
     { name = "boto3", marker = "extra == 'aws'", specifier = ">=1.35,<2" },
     { name = "build", marker = "extra == 'dev'", specifier = ">=1.2,<2" },
+    { name = "cryptography", specifier = ">=50.0.2,<51" },
     { name = "dj-database-url", specifier = ">=2.3,<4" },
     { name = "django", specifier = ">=5.2.20,<5.3" },
     { name = "django-cors-headers", specifier = ">=4.7,<5" },

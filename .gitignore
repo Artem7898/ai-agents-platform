@@ -37,3 +37,4 @@ deploy/gguf/reports/
 
 # Local ticket-demo evidence contains run data; publish reviewed reports separately.
 /demo-evidence/
+.secrets/

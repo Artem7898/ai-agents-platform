@@ -15,6 +15,7 @@ import time
 from collections import OrderedDict
 from contextlib import suppress
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 from weakref import WeakKeyDictionary
 
@@ -80,6 +81,8 @@ class ResolvedCredential:
     _version: str = field(repr=False)
     _generation: int = field(default=0, repr=False)
     _scope: str | None = field(default=None, repr=False)
+    headers: dict[str, SecretStr] = field(default_factory=dict, repr=False)
+    expires_at: datetime | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, repr=False)
@@ -196,6 +199,10 @@ def _configuration(secret_ref: str) -> _Configuration | None:
 
 def resolve_runtime_credential(profile: str, secret_ref: str | None) -> ResolvedCredential:
     """Resolve local settings only; external access is always asynchronous."""
+    from .connection_secrets import is_connection_alias
+
+    if is_connection_alias(secret_ref):
+        raise RuntimeConfigurationError("Connection secrets require asynchronous resolution")
     if secret_ref is None:
         if profile != "ollama":
             raise RuntimeConfigurationError("Cloud runtimes require a configured secret alias")
@@ -411,6 +418,26 @@ _resolvers: WeakKeyDictionary[asyncio.AbstractEventLoop, RuntimeSecretResolver] 
 async def resolve_runtime_credential_async(
     profile: str, secret_ref: str | None
 ) -> ResolvedCredential:
+    from .connection_secrets import (
+        connection_configuration_scope,
+        connection_id_from_alias,
+        is_connection_alias,
+        read_connection_secret,
+    )
+
+    if is_connection_alias(secret_ref):
+        identifier = connection_id_from_alias(secret_ref)
+        scope = connection_configuration_scope()
+        value = await read_connection_secret(identifier)
+        if scope != connection_configuration_scope():
+            raise RuntimeConfigurationError("Connection secret configuration changed")
+        return ResolvedCredential(
+            value=value.api_key,
+            headers=value.headers,
+            expires_at=value.expires_at,
+            _version=value.version,
+            _scope="connection:" + scope,
+        )
     if secret_ref is None or _binding(secret_ref) is None:
         return resolve_runtime_credential(profile, secret_ref)
     loop = asyncio.get_running_loop()
@@ -428,7 +455,14 @@ def credential_is_current(
     credential: ResolvedCredential, profile: str, secret_ref: str | None
 ) -> bool:
     """An I/O-free fencing check for the SDK pool's short critical section."""
+    from .connection_secrets import connection_credential_is_current, is_connection_alias
+
     try:
+        if is_connection_alias(secret_ref):
+            scope = credential._scope or ""
+            return scope.startswith("connection:") and connection_credential_is_current(
+                secret_ref, credential._version, scope.removeprefix("connection:")
+            )
         if secret_ref is None or _binding(secret_ref) is None:
             current = resolve_runtime_credential(profile, secret_ref)
             return credential._scope is None and current._version == credential._version
