@@ -4,7 +4,7 @@ This local demonstration uses eight fictional Spanish tickets, a managed Ollama 
 
 The workflow is `classify → approval → approved → save_ticket`. The condition compares `nodes.approval.result.approved` with literal `true`. A false decision skips the save node. The model has no tools. The save node forwards a trusted, stable key `<run_id>:save_ticket:tool` to the local HTTP destination, which commits a uniquely keyed receipt independently of the workflow checkpoint.
 
-The [video guide with Russian captions](agentops-video-guide.md) shows agent creation, this workflow, Confirmar / Corregir and worker recovery. Its LLM responses are explicitly simulated; it demonstrates the interface and recovery behavior without assessing real-model quality.
+The current [EN/RU video guide (9:34)](agentops-video-guide.md) shows agent creation, workflow setup, human review and saving through the real UI, PostgreSQL and worker. It first uses a customer account with a local managed connection, then switches to a separate legacy administrator account. LLM and provider replies are synthetic; the recording makes no cloud calls and sends no real email or payments. It is silent, with English subtitles selected by default and Russian available in the downloadable player. The worker crash proof below is a separate acceptance scenario; the current video does not perform that crash or assess real-model quality.
 
 ## Local setup
 

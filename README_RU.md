@@ -22,11 +22,15 @@ Backend для сохраняемых AI workflow: Django 5.2 LTS, DRF для CR
 
 [Консоль AgentOps](docs/console.md) по адресу `/console/` добавляет dashboard, управление агентами и workflow, просмотр запусков и биллинга. Вход выполняется по Django-сессии. Перед запуском интерфейса соберите frontend или используйте Docker-сборку приложения; существующие Token API сохраняют свои правила доступа.
 
-## Демонстрация
+## Видеодемонстрация EN/RU
 
-[![Посмотреть демонстрацию AgentOps на YouTube](https://img.youtube.com/vi/JJQbyxYIONE/hqdefault.jpg)](https://youtu.be/JJQbyxYIONE)
+[![Видеоруководство AgentOps на английском и русском](docs/presentations/agentops-guide-en-ru/preview.jpg)](docs/agentops-video-guide.md)
 
-[Посмотреть видео на YouTube](https://youtu.be/JJQbyxYIONE) · [Описание интерфейса](docs/console.md#interface-preview)
+[Скачать MP4 (9:34)](https://github.com/Artem7898/ai-agents-platform/releases/download/demo-en-ru-2026-12-10/agentops-demo-en-ru.mp4) · [Скачать ZIP с плеером](https://github.com/Artem7898/ai-agents-platform/releases/download/demo-en-ru-2026-12-10/ai-agents-platform-demo-en-ru-2026-12-10.zip) · [Субтитры EN](https://github.com/Artem7898/ai-agents-platform/releases/download/demo-en-ru-2026-12-10/captions.en.srt) · [Субтитры RU](https://github.com/Artem7898/ai-agents-platform/releases/download/demo-en-ru-2026-12-10/captions.ru.srt) · [Инструкция и главы](docs/agentops-video-guide.md)
+
+Для просмотра скачайте ZIP с плеером, распакуйте его и следуйте инструкции из комплекта. В плеере по умолчанию выбран английский язык субтитров; русский доступен в переключателе. Ролик без звука. [Релиз демонстрации и файлы](https://github.com/Artem7898/ai-agents-platform/releases/tag/demo-en-ru-2026-12-10).
+
+Запись показывает реальный интерфейс, PostgreSQL, worker и сохранение результата после решения человека. Сначала используется учётная запись клиента с локальным managed-подключением, затем отдельная учётная запись legacy-администратора. Ответы LLM и провайдера синтетические, данные вымышленные. Облачные сервисы не вызываются, настоящие письма и платежи не отправляются; аварийное завершение worker в этом ролике не воспроизводится.
 
 ## Автор
 
@@ -35,12 +39,6 @@ Backend для сохраняемых AI workflow: Django 5.2 LTS, DRF для CR
 ## Демонстрация сортировки заявок
 
 [Сценарий проверки](docs/triage-demo.md) связывает локальную многоязычную модель Ollama, подтверждение испаноязычным оператором и тестовое хранилище с защитой от дублей. Подготовлены вымышленные заявки, версионированная JSON-схема и управляемое падение worker после записи результата. Экран оператора доступен по адресу `/console/triage/`, когда демонстрация включена. Для настоящего прогона нужно загрузить и проверить конкретную модель; автоматические тесты используют явно обозначенный тестовый провайдер.
-
-[![AgentOps: создание агента и обработка заявок](docs/presentations/agentops-guide-ru/preview.png)](docs/presentations/agentops-guide-ru/agentops-guide-ru.mp4)
-
-[Видеоруководство (MP4, 3:59)](docs/presentations/agentops-guide-ru/agentops-guide-ru.mp4) · [Русские субтитры](docs/presentations/agentops-guide-ru/agentops-guide-ru.srt) · [Главы и результаты проверки](docs/agentops-video-guide.md)
-
-В ролике показаны создание агента, настройка workflow, Confirmar / Corregir и восстановление worker без повторной записи. Русские титры, без озвучки. Ответы LLM имитируются и помечены на протяжении записи; приложение, PostgreSQL, workflow и перезапуск worker настоящие. Действия в интерфейсе автоматизированы, заявки вымышленные. Качество настоящей модели в этом ролике не оценивается.
 
 ## Восстановление внешних операций
 
