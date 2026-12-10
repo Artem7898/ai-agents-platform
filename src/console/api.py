@@ -20,11 +20,14 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from src.agents.tool_registry import ToolRegistry
-from src.api.drf.viewsets import WorkflowRunSerializer, WorkflowRunViewSet
+from src.api.drf.viewsets import WorkflowRunSerializer, WorkflowRunViewSet, scope_run_queryset
 from src.api.limits import ExecutionLimitExceeded
 from src.runs.models import RunEvent
 from src.runs.schemas import ResumeRequest, RunRequest
 from src.runs.services import create_run, enqueue_resume, request_cancel
+from src.saas.access import effective_owner_id, resolve_workspace
+from src.trials.contracts import TrialPolicyHold
+from src.workflows.models import Workflow
 
 
 class ConsolePagination(LimitOffsetPagination):
@@ -49,6 +52,8 @@ def _command(function, *args, **kwargs):
         return async_to_sync(function)(*args, **kwargs)
     except ExecutionLimitExceeded as exc:
         raise ConsoleCommandError(exc.code, exc.status) from None
+    except TrialPolicyHold as exc:
+        raise ConsoleCommandError(exc.code, 409) from None
     except ObjectDoesNotExist:
         raise NotFound("Workflow or run not found") from None
     except (DjangoValidationError, PydanticValidationError):
@@ -115,6 +120,11 @@ class ExecuteView(ConsoleAPIView):
             body = RunRequest.model_validate(request.data)
         except PydanticValidationError:
             raise ConsoleCommandError("invalid_command", 422) from None
+        workspace = resolve_workspace(request)
+        if workspace is not None or not request.user.is_staff:
+            owner_id = effective_owner_id(request, "runs_execute")
+            if not Workflow.objects.filter(pk=body.workflow_id, owner_id=owner_id).exists():
+                raise NotFound("Workflow or run not found")
         run = _command(
             create_run,
             body.workflow_id,
@@ -134,13 +144,16 @@ class ConsoleRunViewSet(WorkflowRunViewSet):
     def get_queryset(self):
         queryset = super().get_queryset()
         if self.request.query_params.get("scope") == "mine":
-            queryset = queryset.filter(workflow__owner=self.request.user)
+            queryset = queryset.filter(
+                workflow__owner_id=effective_owner_id(self.request, "runs_read")
+            )
         status = self.request.query_params.get("status")
         if status is not None:
             if status not in {
                 "pending",
                 "running",
                 "waiting_human",
+                "waiting_access",
                 "completed",
                 "failed",
                 "cancelled",
@@ -223,7 +236,22 @@ class DashboardView(ConsoleAPIView):
     def get(self, request):
         from .analytics import dashboard
 
-        return Response(dashboard(request.user))
+        workspace = resolve_workspace(request)
+        if workspace is None:
+            return Response(dashboard(request.user))
+        from src.saas.access import require_workspace_role
+
+        # Finance roles have their own view and do not gain prompt/ticket access.
+        membership = require_workspace_role(workspace, request.user, "runs_read")
+        runs = scope_run_queryset(WorkflowRunViewSet.queryset.all(), request)
+        return Response(
+            dashboard(
+                request.user,
+                owner_id=workspace.owner_id,
+                runs=runs,
+                show_billing=membership.role == "owner",
+            )
+        )
 
 
 class ToolsView(ConsoleAPIView):

@@ -13,6 +13,7 @@ _COMMAND = re.compile(
     r"|/console/api/(?:execute/|runs/[^/]+/(?:resume|cancel)/"
     r"|triage/runs/[^/]+/confirm/)"
     r"|/(?:api/v1|console/api)/provider-connections(?:/[^/]+)*"
+    r"|/console/api/(?:accounts|workspaces|trial)(?:/[^/]+)*"
     r"|/api/integrations/local-helpdesk/[^/]+/events/)/?\Z"
 )
 

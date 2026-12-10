@@ -122,7 +122,7 @@ def _run_costs(run_ids, owner_id):
     return result
 
 
-def _recent_runs(runs, now, owner_id):
+def _recent_runs(runs, now, owner_id, *, show_costs=True):
     recent = list(
         runs.select_related("workflow")
         .only(
@@ -136,7 +136,7 @@ def _recent_runs(runs, now, owner_id):
         )
         .order_by("-created_at", "-id")[:8]
     )
-    costs = _run_costs([run.pk for run in recent], owner_id)
+    costs = _run_costs([run.pk for run in recent], owner_id) if show_costs else {}
     result = []
     for run in recent:
         snapshot = run.workflow_snapshot if isinstance(run.workflow_snapshot, dict) else {}
@@ -250,17 +250,20 @@ def _billing(owner_id, now):
     return result
 
 
-def dashboard(user) -> dict:
+def dashboard(user, *, owner_id=None, runs=None, show_billing=True) -> dict:
     """Collect personal, bounded dashboard data without making external requests."""
     if not user.is_authenticated or not user.is_active:
         raise PermissionDenied
+    owner_id = user.pk if owner_id is None else owner_id
     now = timezone.now().astimezone(UTC)
     today = now.replace(hour=0, minute=0, second=0, microsecond=0)
     first_hour = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=23)
-    runs = WorkflowRun.objects.filter(billing_owner_id=user.pk)
+    if runs is None:
+        runs = WorkflowRun.objects.filter(billing_owner_id=owner_id)
     calls = LLMInvocation.objects.filter(
-        owner_id=user.pk,
-        run__billing_owner_id=user.pk,
+        owner_id=owner_id,
+        run_id__in=runs.values("pk"),
+        run__billing_owner_id=owner_id,
         started_at__gte=today,
         started_at__lte=now,
         dispatched_at__isnull=False,
@@ -326,13 +329,13 @@ def dashboard(user) -> dict:
             }
         )
     due = Invoice.objects.filter(
-        period__subscription__account__owner_id=user.pk,
+        period__subscription__account__owner_id=owner_id,
         period__subscription__account__mode=settings.BILLING_MODE,
         kind="overage",
         status="open",
         amount_minor__gt=0,
     ).count()
-    if due:
+    if due and show_billing:
         alerts.append(
             {
                 "id": "overage-due",
@@ -345,11 +348,11 @@ def dashboard(user) -> dict:
     return {
         "generated_at": now.isoformat(),
         "timezone": "UTC",
-        "scope": "personal",
+        "scope": "personal" if owner_id == user.pk else "workspace",
         "metrics": {
             "active_runs": runs.filter(status="running").count(),
             "queued_tasks": OutboxMessage.objects.filter(
-                run__billing_owner_id=user.pk, status="pending"
+                run_id__in=runs.values("pk"), status="pending"
             ).count(),
             "tokens_today": None if usage["unknown"] else usage["tokens"],
             "known_tokens_today": usage["tokens"],
@@ -364,15 +367,23 @@ def dashboard(user) -> dict:
         "activity": activity,
         "token_usage": tokens,
         "token_usage_complete": complete,
-        "active_agents": _active_agents(user.pk, runs),
-        "recent_runs": _recent_runs(runs, now, user.pk),
-        "workflow_preview": _workflow_preview(user.pk),
+        "active_agents": _active_agents(owner_id, runs),
+        "recent_runs": _recent_runs(runs, now, owner_id, show_costs=show_billing),
+        "workflow_preview": _workflow_preview(owner_id),
         "alerts": alerts,
         "knowledge": {
-            "configured": search_profile_configured(user.pk),
+            "configured": search_profile_configured(owner_id),
             "index_status": "not_connected",
             "documents_count": None,
             "memory_status": "not_available",
         },
-        "billing": _billing(user.pk, now),
+        "billing": _billing(owner_id, now)
+        if show_billing
+        else {
+            "enabled": False,
+            "mode": settings.BILLING_MODE,
+            "subscription_status": None,
+            "overage_limit_minor": None,
+            "currency": None,
+        },
     }

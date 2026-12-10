@@ -14,6 +14,8 @@ from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.permissions import SAFE_METHODS, BasePermission, IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 
+from src.saas.access import effective_owner_id, resolve_workspace, scope_queryset
+
 from .models import LLMInvocation, LLMRate, OwnerQuota, QuotaWindow
 from .services import reconcile
 
@@ -25,7 +27,12 @@ class UsagePagination(LimitOffsetPagination):
 
 class StaffWritePermission(BasePermission):
     def has_permission(self, request, view):
-        return request.method in SAFE_METHODS or bool(request.user.is_staff)
+        if request.method in SAFE_METHODS:
+            return True
+        if not request.user.is_staff:
+            return False
+        effective_owner_id(request, "billing_manage")
+        return True
 
 
 class AccountingConfigurationConflict(APIException):
@@ -79,6 +86,11 @@ class LLMInvocationSerializer(serializers.ModelSerializer):
             "status",
             "quota_window",
             "billing_period",
+            "trial_grant",
+            "trial_funding",
+            "trial_reserved_platform_cost",
+            "trial_cost_reservation_active",
+            "trial_settled_platform_cost",
             "reserved_tokens",
             "max_output_tokens",
             "reservation_active",
@@ -146,8 +158,8 @@ class LLMInvocationViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, Acc
 
     def get_queryset(self):
         queryset = super().get_queryset()
-        if not self.request.user.is_staff:
-            queryset = queryset.filter(owner=self.request.user)
+        if resolve_workspace(self.request) is not None or not self.request.user.is_staff:
+            queryset = scope_queryset(queryset, self.request, action="billing_read")
         run_id = self.request.query_params.get("run_id")
         if run_id is not None:
             run_id = serializers.UUIDField().run_validation(run_id)
@@ -215,7 +227,15 @@ class OwnerQuotaViewSet(
         queryset = super().get_queryset()
         if self.action in {"update", "partial_update"}:
             queryset = queryset.select_for_update()
-        return queryset if self.request.user.is_staff else queryset.filter(owner=self.request.user)
+        if resolve_workspace(self.request) is None and self.request.user.is_staff:
+            return queryset
+        return scope_queryset(queryset, self.request, action="billing_read")
+
+    def perform_create(self, serializer):
+        if resolve_workspace(self.request) is not None:
+            serializer.save(owner_id=effective_owner_id(self.request, "billing_manage"))
+        else:
+            serializer.save()
 
     @transaction.atomic
     def update(self, request, *args, **kwargs):
@@ -246,10 +266,10 @@ class QuotaWindowViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, Accou
 
     def get_queryset(self):
         queryset = super().get_queryset()
-        return (
-            queryset
-            if self.request.user.is_staff
-            else queryset.filter(quota__owner=self.request.user)
+        if resolve_workspace(self.request) is None and self.request.user.is_staff:
+            return queryset
+        return scope_queryset(
+            queryset, self.request, ownerpath="quota__owner_id", action="billing_read"
         )
 
 
@@ -279,6 +299,15 @@ class LLMRateViewSet(
 
     def get_queryset(self):
         queryset = super().get_queryset()
-        if self.request.user.is_staff:
+        if resolve_workspace(self.request) is None and self.request.user.is_staff:
             return queryset
-        return queryset.filter(Q(runtime__owner=self.request.user) | Q(runtime__isnull=True))
+        owner_id = effective_owner_id(self.request, "billing_read")
+        return queryset.filter(Q(runtime__owner_id=owner_id) | Q(runtime__isnull=True))
+
+    def perform_create(self, serializer):
+        if resolve_workspace(self.request) is not None:
+            runtime = serializer.validated_data.get("runtime")
+            owner_id = effective_owner_id(self.request, "billing_manage")
+            if runtime is None or runtime.owner_id != owner_id:
+                raise serializers.ValidationError({"runtime": "Select a workspace runtime."})
+        serializer.save()

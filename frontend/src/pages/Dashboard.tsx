@@ -36,6 +36,7 @@ import {
   Spinner,
 } from "../components/ui";
 import WorkflowMini from "../components/WorkflowMini";
+import { TrialPanel } from "../components/TrialPanel";
 import { ProviderConnectionsSummary } from "../components/ProviderConnectionsSummary";
 import { useDashboard } from "../lib/dashboard";
 import { duration, money, number } from "../lib/format";
@@ -116,6 +117,7 @@ export default function Dashboard() {
   ];
   return (
     <div className="dashboard-content">
+      <TrialPanel />
       <ErrorNotice
         message={error ? `${error} Showing the last received data.` : ""}
       />

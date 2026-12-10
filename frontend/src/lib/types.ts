@@ -6,6 +6,13 @@ export interface User {
   is_staff: boolean;
 }
 export interface Session {
+  local_saas?: {
+    enabled: boolean;
+    managed: boolean;
+    verified: boolean;
+    verification_source: "local";
+    email_delivery: "local_outbox";
+  };
   authenticated: boolean;
   csrf_token: string;
   user: User | null;

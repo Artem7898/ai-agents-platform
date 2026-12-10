@@ -8,6 +8,8 @@ Backend для сохраняемых AI workflow: Django 5.2 LTS, DRF для CR
 
 [Провайдеры, BYOK, каталог моделей и fallback](docs/provider-connections-ru.md)
 
+[Локальные аккаунты и trial на 14 дней](docs/local-saas-ru.md) · [Аудит коммерческого плана](docs/audits/local-commercial-plan-2026-12-10.md)
+
 [Реализация плана безопасности](docs/audits/security-roadmap-2026-12-09.md) · [Установка Windows 11](docs/windows-11.md)
 
 Обновление требует Django 5.2.20+ и DRF 3.18.2+. Добавлены отдельная очередь

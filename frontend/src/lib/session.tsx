@@ -6,7 +6,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { api, setCsrfToken } from "./api";
+import { api, setCsrfToken, setWorkspaceId } from "./api";
 import type { Session } from "./types";
 
 const anonymous: Session = {
@@ -58,6 +58,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   };
   const logout = async () => {
     await api("logout/", { method: "POST", body: {} });
+    setWorkspaceId("");
     await refresh();
   };
   return (

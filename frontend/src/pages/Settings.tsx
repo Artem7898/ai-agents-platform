@@ -12,6 +12,7 @@ import {
   UserRound,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { useWorkspace } from "../lib/workspace";
 import { useSession } from "../lib/session";
 import {
   Badge,
@@ -82,6 +83,9 @@ const message = (error: unknown) =>
 
 export default function Settings() {
   const { session, refresh } = useSession();
+  const { workspace, can } = useWorkspace();
+  const canManageRuntimes =
+    Boolean(session.user?.is_staff) && can("connections_manage");
   const user = session?.user;
   const [tab, setTab] = useState("profile");
   const [firstName, setFirstName] = useState(user?.first_name ?? "");
@@ -107,7 +111,7 @@ export default function Settings() {
     setLastName(user?.last_name ?? "");
   }, [user?.first_name, user?.last_name]);
   useEffect(() => {
-    if (tab !== "runtimes") return;
+    if (tab !== "runtimes" || !can("connections_read")) return;
     const controller = new AbortController();
     setLoading(true);
     setError("");
@@ -193,7 +197,7 @@ export default function Settings() {
           }
         : {
             ...blankRuntime,
-            owner: user?.id.toString() ?? "",
+            owner: (workspace?.owner_id ?? user?.id)?.toString() ?? "",
             capabilities: { ...capabilities },
           },
     );
@@ -515,7 +519,7 @@ export default function Settings() {
                   Connect your provider key or account
                 </Link>
               </div>
-              {user?.is_staff && (
+              {canManageRuntimes && (
                 <Button variant="primary" onClick={() => openEditor()}>
                   <Plus size={16} /> Add runtime
                 </Button>
@@ -535,7 +539,7 @@ export default function Settings() {
                       <th>Models</th>
                       <th>Status</th>
                       <th>Revision</th>
-                      {user?.is_staff && (
+                      {canManageRuntimes && (
                         <th>
                           <span className="as-sr-only">Actions</span>
                         </th>
@@ -567,7 +571,7 @@ export default function Settings() {
                           />
                         </td>
                         <td>v{runtime.revision}</td>
-                        {user?.is_staff && (
+                        {canManageRuntimes && (
                           <td>
                             <div className="as-table-actions">
                               <button
@@ -600,7 +604,7 @@ export default function Settings() {
                 icon={Server}
                 title="No managed runtimes yet"
                 description={
-                  user?.is_staff
+                  canManageRuntimes
                     ? "Add an approved endpoint and a server-side secret alias to connect a model."
                     : "Your administrator can assign a model connection to your account."
                 }

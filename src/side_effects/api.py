@@ -107,6 +107,18 @@ def operations_for(user):
     )
 
 
+def require_personal_workspace(request):
+    """The specialized review contract remains owner-only, including staff."""
+    from src.saas.access import require_workspace_role, resolve_workspace
+
+    workspace = resolve_workspace(request)
+    if workspace is not None:
+        if workspace.owner_id != request.user.pk:
+            raise PermissionDenied("External-operation review supports only your own workspace")
+        require_workspace_role(workspace, request.user, "runs_read")
+    return workspace
+
+
 def _iso(value):
     return value.isoformat() if value else None
 
@@ -166,6 +178,7 @@ def review_options(operation):
     state = operation.state
     busy = state in {"dispatching", "reconciling", "accepted"}
     pending = operation.pending_decision_id is not None
+    access_held = bool(operation.access_hold_reason)
     can_reconcile = not busy and state != "intent_recorded" and not pending
     can_hold = not busy and state != "held"
     has_window = bool(
@@ -178,14 +191,14 @@ def review_options(operation):
     can_retry = bool(
         not busy
         and not pending
-        and operation.attempt_count > 0
+        and (operation.attempt_count > 0 or access_held)
         and (operation.last_finding == "not_accepted_proven" or has_window)
     )
     if busy:
         blocked = "Текущее состояние не разрешает новый запрос решения."
     elif pending:
         blocked = "Решение уже ожидает обработки. Обновите состояние или установите удержание."
-    elif operation.attempt_count == 0:
+    elif operation.attempt_count == 0 and not access_held:
         blocked = "Подтверждённой попытки ещё нет. Повтор не требуется."
     elif operation.policy == "strict":
         blocked = "Сначала запросите сверку: непринятие пока не подтверждено."
@@ -210,7 +223,9 @@ def review_options(operation):
         },
         {
             "value": "retry",
-            "label": "Запросить повтор с новой проверкой",
+            "label": "Запросить выполнение после восстановления доступа"
+            if access_held and operation.attempt_count == 0
+            else "Запросить повтор с новой проверкой",
             "enabled": can_retry,
             "explanation": "Worker заново проверит доказательства, права и окно повтора перед действием."
             if can_retry
@@ -252,6 +267,7 @@ def operation_row(operation):
         "pending_decision_id": str(operation.pending_decision_id)
         if operation.pending_decision_id
         else None,
+        "access_hold_reason": operation.access_hold_reason or None,
         **operation_review_status(operation),
     }
 
@@ -296,6 +312,7 @@ TRANSITION_PRESENTATION = {
     "dispatch_budget_exhausted": "Исчерпан предел попыток",
     "dispatch_claimed": "Worker получил попытку",
     "dispatch_guard_denied": "Отправка остановлена последней проверкой",
+    "access_policy_held": "Отправка удерживается политикой доступа рабочего пространства",
     "dispatch_observed": "Получен результат попытки",
     "provider_evidence_observed": "Получено наблюдение провайдера",
     "reconciliation_budget_exhausted": "Исчерпан бюджет сверки",
@@ -448,6 +465,13 @@ def _create(user, command):
         WorkflowRun.objects.filter(workflow__owner_id=user.pk, billing_owner_id=user.pk),
         pk=command.run_id,
     )
+    from src.saas.access import workspace_for_owner
+
+    workspace = workspace_for_owner(user.pk)
+    if workspace is not None and workspace.enrollment_mode == "managed":
+        # A manual API request has no originating workflow command authority.
+        # Recording a guessed command here would forge an execution actor.
+        raise CommandError("managed_intent_requires_workflow_execution", 403)
     if run.cancel_requested or run.status in {"cancelled", "failed", "completed"}:
         raise CommandError("run_not_active", 409)
     try:
@@ -512,7 +536,8 @@ class EffectsAPIView(APIView):
     def initial(self, request, *args, **kwargs):
         if not getattr(settings, "SIDE_EFFECTS_ENABLED", False):
             raise NotFound()
-        return super().initial(request, *args, **kwargs)
+        super().initial(request, *args, **kwargs)
+        require_personal_workspace(request)
 
 
 class OperationListView(EffectsAPIView):

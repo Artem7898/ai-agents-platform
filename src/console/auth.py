@@ -63,6 +63,16 @@ def _authenticated(request):
 def _session_payload(request):
     authenticated = bool(_authenticated(request))
     user = request.user
+    local_saas_enabled = bool(settings.DEBUG and getattr(settings, "LOCAL_SAAS_ENABLED", False))
+    local_managed = local_verified = False
+    if authenticated and local_saas_enabled:
+        from src.accounts.services import identity_is_verified
+        from src.saas.models import Workspace
+
+        local_verified = identity_is_verified(user)
+        local_managed = Workspace.objects.filter(
+            owner=user, enrollment_mode=Workspace.Mode.MANAGED
+        ).exists()
     return {
         "authenticated": authenticated,
         "csrf_token": get_token(request),
@@ -78,6 +88,13 @@ def _session_payload(request):
         "billing": {"enabled": settings.BILLING_ENABLED, "mode": settings.BILLING_MODE},
         "environment": "development" if settings.DEBUG else "production",
         "timezone": settings.TIME_ZONE,
+        "local_saas": {
+            "enabled": local_saas_enabled,
+            "managed": local_managed,
+            "verified": local_verified,
+            "verification_source": "local",
+            "email_delivery": "local_outbox",
+        },
         "capabilities": {
             "knowledge_search_configured": bool(
                 authenticated and search_profile_configured(user.pk)

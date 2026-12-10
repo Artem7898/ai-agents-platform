@@ -3,6 +3,7 @@
 from uuid import UUID
 
 from django.conf import settings
+from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from django.http import Http404, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, render
 from django.utils import timezone
@@ -10,7 +11,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_http_methods
 from pydantic import ValidationError
-from rest_framework.exceptions import NotFound, PermissionDenied
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied
 
 from .api import (
     REVIEW_PERMISSION,
@@ -21,6 +22,7 @@ from .api import (
     operation_row,
     operations_for,
     queue_review,
+    require_personal_workspace,
 )
 from .models import HumanDecision
 
@@ -72,6 +74,12 @@ def review_console(request):
     if not request.user.is_authenticated or not request.user.is_active:
         response = render(request, "side_effects/review.html", {"signed_out": True}, status=401)
         return _headers(response)
+    try:
+        require_personal_workspace(request)
+    except (APIException, ValueError):
+        raise DjangoPermissionDenied(
+            "External-operation review supports only your own workspace"
+        ) from None
     selected = None
     error = None
     status = 200

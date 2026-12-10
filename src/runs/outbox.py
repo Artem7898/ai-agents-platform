@@ -51,7 +51,7 @@ def _claim(
         query = OutboxMessage.objects.filter(
             Q(status="pending", available_at__lte=now)
             | Q(status="processing", lease_expires_at__lte=now)
-        )
+        ).exclude(run__status="waiting_access")
         if scope is not None:
             query = query.filter(run_id__in=scope)
         messages = _locked(query.order_by("available_at", "created_at"))
@@ -63,8 +63,50 @@ def _claim(
                 message.status = "completed"
                 message.save(update_fields=["status", "updated_at"])
                 continue
+            if run.status == "waiting_access":
+                # Other queued human decisions remain durable while access is
+                # held; an explicit resume may release them after fresh checks.
+                continue
             claimed_at = timezone.now()
             if run.execution_token and run.lease_expires_at and run.lease_expires_at > claimed_at:
+                continue
+            from django.core.exceptions import PermissionDenied
+
+            from src.saas.access import authorize_command_live, workspace_for_run
+            from src.trials.contracts import TrialPolicyHold
+            from src.trials.services import (
+                assert_owner_entitlement,
+                command_capacity_available,
+                hold_run,
+            )
+
+            try:
+                authorize_command_live(message)
+                if workspace_for_run(run) is not None:
+                    assert_owner_entitlement(run.billing_owner_id)
+                if not command_capacity_available(run, message):
+                    # Capacity is a queue condition, not an execution attempt.
+                    continue
+            except (TrialPolicyHold, PermissionDenied) as error:
+                hold_run(
+                    run, getattr(error, "code", "workspace_execution_revoked"), command=message
+                )
+                message.status = "completed"
+                message.last_error = getattr(error, "code", "workspace_execution_revoked")
+                message.execution_token = None
+                message.lease_expires_at = None
+                message.save(
+                    update_fields=[
+                        "status",
+                        "last_error",
+                        "execution_token",
+                        "lease_expires_at",
+                        "updated_at",
+                    ]
+                )
+                run.execution_token = None
+                run.lease_expires_at = None
+                run.save(update_fields=["execution_token", "lease_expires_at", "updated_at"])
                 continue
             if message.attempts >= int(getattr(settings, "OUTBOX_MAX_ATTEMPTS", 3)):
                 message.status = "failed"
@@ -72,6 +114,7 @@ def _claim(
                 message.save(update_fields=["status", "last_error", "updated_at"])
                 _fail_abandoned_run(run, message.last_error)
                 continue
+            claimed_at = timezone.now()
             token = uuid.uuid4()
             expiry = claimed_at + timedelta(seconds=_lease_seconds())
             message.status = "processing"
@@ -162,11 +205,14 @@ def _finish(message_id: uuid.UUID, token: uuid.UUID, error: str | None) -> bool:
         else:
             message.status = "completed"
             message.last_error = ""
+            if run.status == "waiting_access":
+                message.attempts = max(0, message.attempts - 1)
         message.execution_token = None
         message.lease_expires_at = None
         message.save(
             update_fields=[
                 "status",
+                "attempts",
                 "last_error",
                 "available_at",
                 "execution_token",

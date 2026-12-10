@@ -163,3 +163,26 @@ async def test_oauth_get_callback_is_not_rewritten_as_a_command_body(settings, p
         method="GET",
     )
     assert not sent and reached == [{"type": "http.request", "body": b"{}"}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", [
+    "/console/api/accounts/register/",
+    "/console/api/accounts/verify/",
+    "/console/api/accounts/reset/request/",
+    "/console/api/accounts/reset/confirm/",
+    "/console/api/accounts/invitations/accept/",
+    "/console/api/workspaces/",
+    "/console/api/workspaces/a/members/1/",
+    "/console/api/trial/start/",
+    "/console/api/trial/runs/a/resume/",
+])
+async def test_local_account_and_tenant_commands_are_bounded_before_dispatch(settings, path):
+    settings.EXECUTION_MAX_BODY_BYTES = 4
+    sent, reached = await request(
+        [
+            {"type": "http.request", "body": b"abc", "more_body": True},
+            {"type": "http.request", "body": b"de", "more_body": False},
+        ], path=path,
+    )
+    assert not reached and sent[0]["status"] == 413

@@ -103,6 +103,7 @@ class LLMInvocation(models.Model):
         run_id: uuid.UUID
         quota_window_id: int | None
         billing_period_id: uuid.UUID | None
+        trial_grant_id: uuid.UUID | None
         runtime_id: uuid.UUID | None
 
     class Status(models.TextChoices):
@@ -158,6 +159,40 @@ class LLMInvocation(models.Model):
         on_delete=models.PROTECT,
         related_name="invocations",
     )
+    # A trial is a separate access grant, never an invented paid billing period.
+    # Keeping its identity on the attempt also fixes settlement after expiry or
+    # a later subscription change to the original source of the reservation.
+    trial_grant = models.ForeignKey(
+        "trials.TrialGrant",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="invocations",
+    )
+    trial_funding = models.CharField(
+        max_length=16,
+        blank=True,
+        default="",
+        choices=(
+            ("", "Legacy or paid"),
+            ("local", "Local"),
+            ("byok", "Customer key"),
+            ("platform", "Platform"),
+        ),
+    )
+    trial_reserved_platform_cost = models.DecimalField(
+        max_digits=50, decimal_places=18, default=0, validators=[MinValueValidator(0)]
+    )
+    # Total-only token usage can settle the token reservation while the cost
+    # remains unknown. The independent hold must survive that partial response.
+    trial_cost_reservation_active = models.BooleanField(default=False)
+    trial_settled_platform_cost = models.DecimalField(
+        max_digits=50,
+        decimal_places=18,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(0)],
+    )
     reserved_tokens = models.PositiveBigIntegerField()
     max_output_tokens = models.PositiveIntegerField()
     # Active holds survive cancellation, crash and missing usage after dispatch.
@@ -189,9 +224,44 @@ class LLMInvocation(models.Model):
             models.UniqueConstraint(
                 fields=("run", "node_id", "logical_call", "attempt"),
                 name="unique_llm_invocation_attempt",
-            )
+            ),
+            models.CheckConstraint(
+                condition=models.Q(trial_grant__isnull=True)
+                | models.Q(billing_period__isnull=True),
+                name="invocation_one_access_source",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(trial_grant__isnull=True, trial_funding="")
+                    | models.Q(
+                        trial_grant__isnull=False, trial_funding__in=("local", "byok", "platform")
+                    )
+                ),
+                name="invocation_trial_funding_source",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(trial_cost_reservation_active=False)
+                    | models.Q(trial_grant__isnull=False, trial_funding="platform")
+                ),
+                name="invocation_trial_cost_hold_source",
+            ),
         ]
         indexes = [
             models.Index(fields=("owner", "-started_at")),
             models.Index(fields=("run", "node_id", "logical_call")),
         ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            previous = (
+                type(self)
+                .objects.only("trial_grant_id", "trial_funding", "trial_reserved_platform_cost")
+                .get(pk=self.pk)
+            )
+            if any(
+                getattr(self, field) != getattr(previous, field)
+                for field in ("trial_grant_id", "trial_funding", "trial_reserved_platform_cost")
+            ):
+                raise ValidationError("An invocation's trial funding source is immutable")
+        return super().save(*args, **kwargs)

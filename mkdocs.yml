@@ -6,3 +6,6 @@ theme:
 nav:
   - Overview: index.md
   - Operations: operations.md
+  - Local SaaS rehearsal: local-saas.md
+  - Локальные аккаунты и trial: local-saas-ru.md
+  - Commercial plan audit: audits/local-commercial-plan-2026-12-10.md

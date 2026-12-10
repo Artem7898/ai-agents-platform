@@ -11,6 +11,7 @@ from urllib.parse import urlencode, urlsplit
 from asgiref.sync import async_to_sync
 from django.conf import settings
 from django.core.cache import cache
+from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.http import HttpResponseRedirect
@@ -26,6 +27,8 @@ from rest_framework.exceptions import APIException, ParseError, PermissionDenied
 from rest_framework.parsers import JSONParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+
+from src.saas.access import effective_owner_id, scope_queryset
 
 from .models import LLMRuntime, ProviderConnection, ProviderOAuthAttempt
 from .schemas import RuntimeCapabilities, RuntimeProfile, default_capabilities
@@ -221,6 +224,20 @@ def _network_limit(owner_id):
         ) from None
     if count > 20:
         raise ConnectionAPIError("connection_rate_limited", "Try again in one minute.", 429)
+
+
+def _probe_entitlement(owner_id):
+    from src.trials.contracts import TrialPolicyHold
+    from src.trials.services import assert_provider_probe_allowed
+
+    try:
+        assert_provider_probe_allowed(owner_id)
+    except TrialPolicyHold as error:
+        raise ConnectionAPIError(
+            error.code,
+            "Standalone provider checks require metered authorization for this workspace.",
+            409,
+        ) from None
 
 
 def _store_configured():
@@ -509,12 +526,33 @@ class ProviderConnectionViewSet(viewsets.GenericViewSet):
     parser_classes = (ConnectionJSONParser,)
     http_method_names = ("get", "post", "patch", "head", "options")
 
+    def _workspace_action(self):
+        # Revocation removes authority and stays available to the real owner
+        # after a trial/workspace is suspended or local enrollment is disabled.
+        if self.action == "revoke":
+            return "connections_read"
+        return (
+            "connections_read"
+            if self.request.method in {"GET", "HEAD", "OPTIONS"}
+            else "connections_manage"
+        )
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        owner_id = effective_owner_id(request, self._workspace_action())
+        if self.action == "revoke" and owner_id != request.user.pk:
+            raise PermissionDenied("Only the credential owner can revoke this connection.")
+
     def get_queryset(self):
-        return super().get_queryset().filter(owner=self.request.user)
+        return scope_queryset(super().get_queryset(), self.request, action=self._workspace_action())
 
     def _connection(self):
         connection = self.get_object()
-        if connection.runtime.owner_id != self.request.user.pk:
+        if self.action == "revoke" and connection.owner_id != self.request.user.pk:
+            raise PermissionDenied("Only the credential owner can revoke this connection.")
+        if connection.runtime.owner_id != effective_owner_id(
+            self.request, self._workspace_action()
+        ):
             raise PermissionDenied("This connection is unavailable.")
         return connection
 
@@ -531,6 +569,7 @@ class ProviderConnectionViewSet(viewsets.GenericViewSet):
     def providers(self, request):
         from .providers import list_provider_definitions
 
+        effective_owner_id(request, "connections_read")
         configured = _store_configured()
         enabled = bool(getattr(settings, "LLM_CONNECTIONS_ENABLED", True))
         return Response(
@@ -549,6 +588,7 @@ class ProviderConnectionViewSet(viewsets.GenericViewSet):
         )
 
     def create(self, request):
+        effective_owner_id(request, "connections_manage")
         _enabled()
         _network_limit(request.user.pk)
         values = _values(CreateConnectionInput, request)
@@ -613,6 +653,7 @@ class ProviderConnectionViewSet(viewsets.GenericViewSet):
         _network_limit(request.user.pk)
         values = _values(TestConnectionInput, request)
         connection = self._connection()
+        _probe_entitlement(connection.owner_id)
         if connection.status == "revoked" or connection.operation_id:
             raise ConnectionAPIError(
                 "connection_unavailable", "Replace the key or wait for the current update.", 409
@@ -680,6 +721,7 @@ class ProviderConnectionViewSet(viewsets.GenericViewSet):
         if request.data:
             raise ConnectionAPIError("invalid_request", "This action takes an empty JSON object.")
         connection = self._connection()
+        _probe_entitlement(connection.owner_id)
         if connection.status == "revoked" or connection.operation_id:
             raise ConnectionAPIError(
                 "connection_unavailable", "Replace the key or wait for the current update.", 409
@@ -722,7 +764,6 @@ class ProviderConnectionViewSet(viewsets.GenericViewSet):
 
     @action(detail=True, methods=["post"])
     def revoke(self, request, pk=None):
-        _enabled()
         if request.data:
             raise ConnectionAPIError("invalid_request", "This action takes an empty JSON object.")
         connection = self._connection()
@@ -787,6 +828,7 @@ class ProviderConnectionViewSet(viewsets.GenericViewSet):
             generate_pkce,
         )
 
+        effective_owner_id(request, "connections_manage")
         _enabled()
         if not isinstance(provider_id, str) or provider_id not in {"openrouter", "huggingface"}:
             raise ConnectionAPIError(
@@ -954,9 +996,10 @@ def _account_callback(request, provider_id):
     if not request.user.is_authenticated or not request.user.is_active:
         return _oauth_redirect(error="authentication_required")
     try:
+        effective_owner_id(request, "connections_manage")
         _enabled()
         _oauth_callback_url(request, provider_id)
-    except ConnectionAPIError:
+    except (ConnectionAPIError, DjangoPermissionDenied):
         return _oauth_redirect(error="account_auth_unavailable")
     state_value, code = request.GET.get("state", ""), request.GET.get("code", "")
     if not 32 <= len(state_value) <= 128 or not 1 <= len(code) <= 2048:

@@ -2,19 +2,22 @@
 
 import uuid
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Annotated, Any
 
-from django.core.exceptions import ObjectDoesNotExist, ValidationError
+from asgiref.sync import sync_to_async
+from django.core.exceptions import ObjectDoesNotExist, PermissionDenied, ValidationError
 from django.db import IntegrityError
-from django.db.models import Q
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from pydantic import ValidationError as PydanticValidationError
+from rest_framework.exceptions import ValidationError as APIValidationError
 
 from src.api.auth import require_user
 from src.api.limits import ExecutionLimitExceeded
 from src.runs.models import RunEvent, WorkflowRun
 from src.runs.schemas import ResumeRequest, RunRequest
+from src.trials.contracts import TrialPolicyHold
 
 fastapi_router = APIRouter(tags=["Workflow Execution"])
 Identity = Annotated[Any, Depends(require_user)]
@@ -54,6 +57,12 @@ class EventPage(BaseModel):
 
 
 def command_error(exc):
+    if isinstance(exc, TrialPolicyHold):
+        return HTTPException(status_code=409, detail=exc.code)
+    if isinstance(exc, PermissionDenied):
+        return HTTPException(status_code=403, detail="Workspace access denied")
+    if isinstance(exc, APIValidationError):
+        return HTTPException(status_code=400, detail="Invalid workspace context")
     if isinstance(exc, ExecutionLimitExceeded):
         return HTTPException(
             status_code=exc.status,
@@ -69,27 +78,68 @@ def command_error(exc):
     return HTTPException(status_code=400, detail=str(exc))
 
 
-async def visible_run(run_id: uuid.UUID, user: Any) -> WorkflowRun:
-    queryset = WorkflowRun.objects.select_related("workflow")
-    if not user.is_staff:
-        queryset = queryset.filter(workflow__owner_id=user.pk).filter(
-            Q(billing_owner_id=user.pk) | Q(billing_owner_id__isnull=True)
+def request_context(request, user):
+    """Use the authenticated actor and explicit headers, never an owner identity."""
+    return SimpleNamespace(user=user, headers=request.headers if request is not None else {})
+
+
+def validate_execution_context(request, user, workflow_id):
+    from src.saas.access import effective_owner_id, resolve_workspace
+    from src.workflows.models import Workflow
+
+    context = request_context(request, user)
+    workspace = resolve_workspace(context)
+    if workspace is not None:
+        owner_id = effective_owner_id(context, "runs_execute")
+        if not Workflow.objects.filter(pk=workflow_id, owner_id=owner_id).exists():
+            raise Workflow.DoesNotExist
+    elif (
+        not user.is_staff and not Workflow.objects.filter(pk=workflow_id, owner_id=user.pk).exists()
+    ):
+        raise Workflow.DoesNotExist
+
+
+async def validate_run_command_context(request, user, run_id):
+    from src.saas.access import resolve_workspace
+
+    context = request_context(request, user)
+    workspace = await sync_to_async(resolve_workspace, thread_sensitive=True)(context)
+    if workspace is not None:
+        await visible_run(run_id, user, request)
+
+
+async def visible_run(run_id: uuid.UUID, user: Any, request=None) -> WorkflowRun:
+    from src.api.drf.viewsets import scope_run_queryset
+
+    def scoped_run():
+        queryset = scope_run_queryset(
+            WorkflowRun.objects.select_related("workflow"), request_context(request, user)
         )
+        return queryset.get(pk=run_id)
+
     try:
-        return await queryset.aget(pk=run_id)
+        return await sync_to_async(scoped_run, thread_sensitive=True)()
     except WorkflowRun.DoesNotExist as exc:
         raise HTTPException(status_code=404, detail="Run not found") from exc
+    except PermissionDenied as exc:
+        raise HTTPException(status_code=403, detail="Workspace access denied") from exc
+    except APIValidationError as exc:
+        raise HTTPException(status_code=400, detail="Invalid workspace context") from exc
 
 
 @fastapi_router.post("/runs/execute", status_code=202, response_model=AcceptedRun)
 async def execute_workflow(
     body: RunRequest,
     user: Identity,
+    request: Request,
     idempotency_key: IdempotencyKey = None,
 ):
     from src.runs.services import create_run
 
     try:
+        await sync_to_async(validate_execution_context, thread_sensitive=True)(
+            request, user, body.workflow_id
+        )
         run = await create_run(
             body.workflow_id, body.input_data, user, idempotency_key=idempotency_key
         )
@@ -99,6 +149,9 @@ async def execute_workflow(
         ValidationError,
         PydanticValidationError,
         IntegrityError,
+        PermissionDenied,
+        APIValidationError,
+        TrialPolicyHold,
     ) as exc:
         raise command_error(exc) from exc
     return AcceptedRun(run_id=run.pk, status=run.status)
@@ -109,11 +162,13 @@ async def resume_workflow(
     run_id: uuid.UUID,
     body: ResumeRequest,
     user: Identity,
+    request: Request,
     idempotency_key: IdempotencyKey = None,
 ):
     from src.runs.services import enqueue_resume
 
     try:
+        await validate_run_command_context(request, user, run_id)
         run = await enqueue_resume(
             run_id, body.model_dump(exclude_none=True), user, idempotency_key=idempotency_key
         )
@@ -123,25 +178,35 @@ async def resume_workflow(
         ValidationError,
         PydanticValidationError,
         IntegrityError,
+        PermissionDenied,
+        APIValidationError,
+        TrialPolicyHold,
     ) as exc:
         raise command_error(exc) from exc
     return AcceptedRun(run_id=run.pk, status="queued")
 
 
 @fastapi_router.post("/runs/{run_id}/cancel", status_code=202, response_model=AcceptedRun)
-async def cancel_run(run_id: uuid.UUID, user: Identity):
+async def cancel_run(run_id: uuid.UUID, user: Identity, request: Request):
     from src.runs.services import request_cancel
 
     try:
+        await validate_run_command_context(request, user, run_id)
         run = await request_cancel(run_id, user)
-    except (ObjectDoesNotExist, ValueError) as exc:
+    except (
+        ObjectDoesNotExist,
+        ValueError,
+        PermissionDenied,
+        APIValidationError,
+        TrialPolicyHold,
+    ) as exc:
         raise command_error(exc) from exc
     return AcceptedRun(run_id=run.pk, status=run.status)
 
 
 @fastapi_router.get("/runs/{run_id}", response_model=RunDetail)
-async def get_run(run_id: uuid.UUID, user: Identity):
-    run = await visible_run(run_id, user)
+async def get_run(run_id: uuid.UUID, user: Identity, request: Request):
+    run = await visible_run(run_id, user, request)
     return RunDetail(
         run_id=run.pk,
         workflow_id=run.workflow.pk,
@@ -157,10 +222,11 @@ async def get_run(run_id: uuid.UUID, user: Identity):
 async def get_run_events(
     run_id: uuid.UUID,
     user: Identity,
+    request: Request,
     after: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
 ):
-    run = await visible_run(run_id, user)
+    run = await visible_run(run_id, user, request)
     rows = [
         row
         async for row in RunEvent.objects.filter(run_id=run.pk, sequence__gt=after).order_by(

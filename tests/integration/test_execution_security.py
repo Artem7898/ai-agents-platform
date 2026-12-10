@@ -41,10 +41,12 @@ def test_idempotent_replay_does_not_consume_another_rate_slot(owner, settings):
     assert WorkflowRun.objects.count() == OutboxMessage.objects.count() == 1
 
 
-def test_pending_budget_is_owner_scoped_and_terminal_run_releases_it(owner, settings):
+@pytest.mark.parametrize("held_status", ["pending", "waiting_human", "waiting_access"])
+def test_pending_budget_is_owner_scoped_and_terminal_run_releases_it(owner, settings, held_status):
     settings.EXECUTION_MAX_PENDING_RUNS = 1
     flow = workflow(owner)
     run = create_run_sync(flow.pk, {}, owner)
+    WorkflowRun.objects.filter(pk=run.pk).update(status=held_status)
     with pytest.raises(ExecutionLimitExceeded, match="execution_backlog_exceeded"):
         create_run_sync(flow.pk, {}, owner)
     other = get_user_model().objects.create_user(username="execution-other")

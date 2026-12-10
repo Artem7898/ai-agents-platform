@@ -128,10 +128,18 @@ def _window(quota, now):
 
 def _locked(invocation_id):
     # Discover the immutable relationships before locking in the common order.
-    reference = LLMInvocation.objects.only("run_id", "quota_window_id", "billing_period_id").get(
-        pk=invocation_id
-    )
+    reference = LLMInvocation.objects.only(
+        "run_id", "quota_window_id", "billing_period_id", "trial_grant_id"
+    ).get(pk=invocation_id)
     run = WorkflowRun.objects.select_for_update().get(pk=reference.run_id)
+    from src.saas.access import workspace_for_owner
+
+    # Paid attempts also serialize on the workspace before billing locks.
+    # Otherwise a paid dispatch can hold the account while a concurrent reserve
+    # holds the workspace, each waiting for the other's lock. This is a lock,
+    # not an access decision: late settlement must work after account closure.
+    workspace_for_owner(run.billing_owner_id, for_update=True)
+    trial = _lock_original_trial(reference.trial_grant_id)
     period = lock_invocation_period(reference.billing_period_id)
     window = None
     if reference.quota_window_id:
@@ -141,7 +149,82 @@ def _locked(invocation_id):
         OwnerQuota.objects.select_for_update().get(pk=quota_id)
         window = QuotaWindow.objects.select_for_update().get(pk=reference.quota_window_id)
     invocation = LLMInvocation.objects.select_for_update().get(pk=invocation_id)
-    return run, period, window, invocation
+    return run, period, window, trial, invocation
+
+
+def _lock_original_trial(grant_id):
+    """Settlement locks the original grant even after expiry or feature disable."""
+    if grant_id is None:
+        return None
+    from src.saas.models import Workspace
+    from src.trials.models import TrialGrant
+
+    workspace_id = TrialGrant.objects.values_list("workspace_id", flat=True).get(pk=grant_id)
+    Workspace.objects.select_for_update().get(pk=workspace_id)
+    return TrialGrant.objects.select_for_update().get(pk=grant_id)
+
+
+def _trial_funding(run, runtime_id):
+    """Classify the actual destination, including a physical fallback attempt."""
+    from src.runtimes.models import ProviderConnection
+
+    snapshot = run.runtime_snapshots.get(str(runtime_id), {}) if runtime_id else {}
+    if isinstance(snapshot, dict) and snapshot.get("profile") == "ollama":
+        return "local"
+    if (
+        runtime_id
+        and ProviderConnection.objects.filter(
+            runtime_id=runtime_id, owner_id=run.billing_owner_id
+        ).exists()
+    ):
+        return "byok"
+    return "platform"
+
+
+def _trial_reservation(trial, funding, rate, estimated_tokens):
+    """Return the bounded denial and conservative, immutable USD cost hold."""
+    if trial is None:
+        return None, Decimal(0)
+    if trial.used_calls + trial.reserved_calls + 1 > trial.call_limit:
+        return "trial_call_limit", Decimal(0)
+    if trial.used_tokens + trial.reserved_tokens + estimated_tokens > trial.token_limit:
+        return "trial_token_limit", Decimal(0)
+    if funding != "platform":
+        return None, Decimal(0)
+    if rate is None or rate.currency != "USD":
+        return "trial_rate_required", Decimal(0)
+    with localcontext() as context:
+        context.prec = 64
+        # The transport's estimate includes input and maximum output tokens.
+        # Charging all estimated tokens at the higher price avoids assuming an
+        # input/output mix that an uncertain provider response cannot establish.
+        cost = (
+            Decimal(estimated_tokens)
+            * max(rate.input_per_million, rate.output_per_million)
+            / Decimal(1_000_000)
+        )
+        if trial.used_platform_cost + trial.reserved_platform_cost + cost > Decimal(
+            trial.platform_cost_limit_minor
+        ) / Decimal(100):
+            return "trial_cost_limit", cost
+    return None, cost
+
+
+def _settle_trial_cost(invocation, trial, *, not_sent=False):
+    if trial is None or not invocation.trial_cost_reservation_active:
+        return
+    cost = Decimal(0) if not_sent else invocation.cost
+    if cost is None:
+        # A known zero tariff has zero cost even without token components.
+        if invocation.input_per_million == 0 and invocation.output_per_million == 0:
+            cost = Decimal(0)
+        else:
+            return
+    trial.reserved_platform_cost -= invocation.trial_reserved_platform_cost
+    trial.used_platform_cost += cost
+    trial.save(update_fields=["reserved_platform_cost", "used_platform_cost"])
+    invocation.trial_cost_reservation_active = False
+    invocation.trial_settled_platform_cost = cost
 
 
 def _assert_invocation_token(invocation, token):
@@ -150,10 +233,10 @@ def _assert_invocation_token(invocation, token):
         raise ExecutionLeaseLost("The invocation belongs to another execution token")
 
 
-def _release(invocation, period, window, total=None, *, not_sent=False):
+def _release(invocation, period, window, total=None, *, trial=None, not_sent=False):
     if not invocation.reservation_active:
         return
-    for bucket in (period, window):
+    for bucket in (period, window, trial):
         if bucket is None:
             continue
         bucket.reserved_tokens -= invocation.reserved_tokens
@@ -262,7 +345,16 @@ def reserve(
             raise ValueError("The run has an invalid token budget")
         run_denied = baseline + budget_tokens_for_run(run.pk) + estimated_tokens > run_limit
         owner_id = run.billing_owner_id
-        period, billing_denied = lock_current_period(owner_id)
+        from src.trials.services import assert_run_entitlement
+
+        access = assert_run_entitlement(run)
+        trial = access.trial
+        if trial is not None:
+            period, billing_denied = None, None
+        elif access.workspace is not None:
+            period, billing_denied = access.period, None
+        else:
+            period, billing_denied = lock_current_period(owner_id)
         billing_denied = billing_denied or period_denial(period, estimated_tokens)
         quota = (
             OwnerQuota.objects.select_for_update().filter(owner_id=owner_id).first()
@@ -298,6 +390,23 @@ def reserve(
             .order_by("-effective_from", "-created_at")
             .first()
         )
+        funding = _trial_funding(run, runtime_id) if trial is not None else ""
+        if trial is not None and funding == "platform" and rate is None and runtime_id:
+            rate = (
+                LLMRate.objects.filter(
+                    runtime__isnull=True, model_name=model_name, effective_from__lte=now
+                )
+                .order_by("-effective_from", "-created_at")
+                .first()
+            )
+        trial_denied, trial_cost = _trial_reservation(trial, funding, rate, estimated_tokens)
+        if trial is not None:
+            # The owner quota lock can wait beyond the deadline. Re-read after
+            # every admission lock and do not accept work on an earlier clock.
+            now = timezone.now()
+            if not trial.starts_at <= now < trial.ends_at:
+                trial_denied = "trial_expired"
+        denied = denied or trial_denied is not None
         runtime_revision = None
         if runtime_id:
             # Frozen revision belongs to the run snapshot, not the mutable runtime record.
@@ -318,12 +427,25 @@ def reserve(
             execution_token=context.execution_token,
             quota_window=window,
             billing_period=period,
+            trial_grant=trial,
+            trial_funding=funding,
+            trial_reserved_platform_cost=trial_cost,
+            trial_cost_reservation_active=(
+                trial is not None and funding == "platform" and not denied
+            ),
+            trial_settled_platform_cost=Decimal(0)
+            if trial is not None and funding != "platform"
+            else None,
             reserved_tokens=estimated_tokens,
             max_output_tokens=max_output_tokens,
             reservation_active=not denied,
             status="quota_denied" if denied else "reserved",
             finished_at=now if denied else None,
-            error_code=("run_token_limit" if run_denied else billing_denied or "quota_exceeded")
+            error_code=(
+                "run_token_limit"
+                if run_denied
+                else trial_denied or billing_denied or "quota_exceeded"
+            )
             if denied
             else None,
             rate=rate,
@@ -339,9 +461,20 @@ def reserve(
             window.save(update_fields=["reserved_tokens", "reserved_calls"])
         if not denied:
             reserve_period(period, estimated_tokens)
+            if trial is not None:
+                trial.reserved_tokens += estimated_tokens
+                trial.reserved_calls += 1
+                trial.reserved_platform_cost += trial_cost
+                trial.save(
+                    update_fields=["reserved_tokens", "reserved_calls", "reserved_platform_cost"]
+                )
         _event(run, invocation, "llm.quota_denied" if denied else "llm.reserved")
     # Outside atomic: rejection evidence must survive the exception.
     if denied:
+        if trial_denied:
+            from src.trials.contracts import TrialPolicyHold
+
+            raise TrialPolicyHold(trial_denied)
         raise QuotaExceeded(
             invocation.pk, scope="run" if run_denied else "billing" if billing_denied else "owner"
         )
@@ -356,7 +489,7 @@ def mark_dispatched(
     credential_expires_at: datetime | None = None,
 ) -> None:
     with transaction.atomic():
-        run, period, window, invocation = _locked(invocation_id)
+        run, period, window, trial, invocation = _locked(invocation_id)
         _assert_invocation_token(invocation, execution_token)
         _assert_lease(run, execution_token)
         _assert_live_llm_authority(run, invocation.node_id)
@@ -365,6 +498,16 @@ def mark_dispatched(
         authorize_invocation_runtime(
             run, invocation.node_id, invocation.runtime_id, invocation.model_name
         )
+        if trial is not None:
+            from src.trials.services import assert_original_trial_dispatch
+
+            assert_original_trial_dispatch(run, trial)
+        else:
+            # A paid managed invocation still needs live workspace and actor
+            # authority, but retains its original immutable billing period.
+            from src.trials.services import assert_run_entitlement
+
+            assert_run_entitlement(run)
         if credential_expires_at is not None and (
             not isinstance(credential_expires_at, datetime)
             or timezone.is_naive(credential_expires_at)
@@ -381,7 +524,7 @@ def mark_dispatched(
             raise ValueError("Only an admitted reservation can be dispatched")
         invocation.dispatched_at = timezone.now()
         invocation.status = "dispatched"
-        for bucket in (period, window):
+        for bucket in (period, window, trial):
             if bucket is not None:
                 bucket.reserved_calls -= 1
                 bucket.used_calls += 1
@@ -404,7 +547,7 @@ def finalize(
         raise ValueError("Invalid invocation settlement status")
     metrics = _usage(usage)
     with transaction.atomic():
-        run, period, window, invocation = _locked(invocation_id)
+        run, period, window, trial, invocation = _locked(invocation_id)
         _assert_invocation_token(invocation, execution_token)
         if invocation.status == "quota_denied":
             raise ValueError("A denied invocation cannot be settled")
@@ -439,12 +582,13 @@ def finalize(
             _safe_identifier(error_code, 64, fallback="provider_error") or invocation.error_code
         )
         if invocation.dispatched_at is None:
-            _release(invocation, period, window, not_sent=True)
+            _release(invocation, period, window, trial=trial, not_sent=True)
         elif invocation.total_tokens is not None:
-            _release(invocation, period, window, invocation.total_tokens)
+            _release(invocation, period, window, invocation.total_tokens, trial=trial)
         known = sum(getattr(invocation, field) is not None for field in _METRICS)
         invocation.usage_status = "reported" if known == 3 else "partial" if known else "unknown"
         _price(invocation)
+        _settle_trial_cost(invocation, trial, not_sent=invocation.dispatched_at is None)
         invocation.save()
         _event(run, invocation, "llm.finalized")
 
@@ -467,14 +611,30 @@ def reconcile(
     if not not_sent and (total_tokens is None or _usage(supplied) != supplied):
         raise ValueError("Reconciliation requires valid usage including a total")
     with transaction.atomic():
-        run, period, window, invocation = _locked(invocation_id)
+        run, period, window, trial, invocation = _locked(invocation_id)
         if invocation.usage_status == "reconciled":
             if not_sent:
                 if invocation.error_code == "reconciled_not_sent":
                     return invocation
             elif all(getattr(invocation, field) == value for field, value in supplied.items()):
                 return invocation
-            raise ValueError("Reconciliation evidence conflicts with the existing settlement")
+            elif (
+                invocation.trial_cost_reservation_active
+                and all(
+                    getattr(invocation, field) is None or getattr(invocation, field) == value
+                    for field, value in supplied.items()
+                )
+                and any(
+                    getattr(invocation, field) is None and value is not None
+                    for field, value in supplied.items()
+                )
+            ):
+                # A prior total-only reconciliation could settle tokens while
+                # leaving the trial's input/output price split unknown. Permit
+                # compatible additional evidence to release that separate hold.
+                pass
+            else:
+                raise ValueError("Reconciliation evidence conflicts with the existing settlement")
         if invocation.usage_status == "reported" or invocation.status == "quota_denied":
             raise ValueError("Known reported usage cannot be reconciled")
         if (
@@ -489,13 +649,14 @@ def reconcile(
                 raise ValueError("Reported usage conflicts with a not-sent assertion")
             # A confirmed non-send can reverse the conservative dispatch marker.
             if invocation.dispatched_at and invocation.reservation_active:
-                for bucket in (period, window):
+                for bucket in (period, window, trial):
                     if bucket is not None:
                         bucket.used_calls -= 1
                         bucket.reserved_calls += 1
                         bucket.save(update_fields=["used_calls", "reserved_calls"])
             invocation.dispatched_at = None
-            _release(invocation, period, window, not_sent=True)
+            _release(invocation, period, window, trial=trial, not_sent=True)
+            _settle_trial_cost(invocation, trial, not_sent=True)
             invocation.status = "cancelled"
             invocation.error_code = "reconciled_not_sent"
         else:
@@ -504,10 +665,11 @@ def reconcile(
                 if existing is not None and value != existing:
                     raise ValueError("Reconciliation cannot overwrite reported usage")
                 setattr(invocation, field, value)
-            _release(invocation, period, window, total_tokens)
+            _release(invocation, period, window, total_tokens, trial=trial)
             if invocation.finished_at is None:
                 invocation.status = "unknown"
             _price(invocation)
+            _settle_trial_cost(invocation, trial)
         invocation.usage_status = "reconciled"
         invocation.finished_at = invocation.finished_at or timezone.now()
         invocation.save()

@@ -15,6 +15,7 @@ class RunStatus(StrEnum):
     PENDING = "pending"
     RUNNING = "running"
     WAITING_HUMAN = "waiting_human"
+    WAITING_ACCESS = "waiting_access"
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"

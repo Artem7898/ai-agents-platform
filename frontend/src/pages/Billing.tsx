@@ -12,6 +12,8 @@ import {
 } from "lucide-react";
 import { api } from "../lib/api";
 import { useSession } from "../lib/session";
+import { useWorkspace } from "../lib/workspace";
+import { TrialPanel } from "../components/TrialPanel";
 import {
   Badge,
   Button,
@@ -143,6 +145,7 @@ const number = (value: number) => new Intl.NumberFormat("en").format(value);
 
 export default function Billing() {
   const { session } = useSession();
+  const { workspace } = useWorkspace();
   const [plans, setPlans] = useState<Plan[]>([]);
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
   const [periods, setPeriods] = useState<Period[]>([]);
@@ -222,7 +225,8 @@ export default function Billing() {
 
   const subscription = subscriptions.find(
     (item) =>
-      item.owner === session?.user?.id && item.mode === session?.billing?.mode,
+      item.owner === (workspace?.owner_id ?? session?.user?.id) &&
+      item.mode === session?.billing?.mode,
   );
   const plan = plans.find((item) => item.id === subscription?.plan);
   const ownedPeriods = periods.filter(
@@ -392,6 +396,7 @@ export default function Billing() {
       }[action.kind];
   return (
     <div className="as-page">
+      <TrialPanel />
       <PageHeader
         title="Subscription & billing"
         description="Understand your included usage, spending limits and payment records."
@@ -1069,8 +1074,10 @@ export default function Billing() {
                   Invoice:{" "}
                   <span className="as-monospace">{action.invoice.id}</span>
                   <br />
-                  Owner: #{action.owner ?? session.user?.id} ·{" "}
-                  {session.billing.mode} environment
+                  Owner: #
+                  {action.owner ??
+                    workspace?.owner_id ??
+                    session.user?.id} · {session.billing.mode} environment
                 </p>
                 <Field label="Exact invoice amount">
                   <input

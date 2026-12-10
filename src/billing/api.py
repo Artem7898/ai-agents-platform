@@ -16,6 +16,8 @@ from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.permissions import SAFE_METHODS, BasePermission, IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 
+from src.saas.access import effective_owner_id, resolve_workspace
+
 from . import services
 from .contracts import MAX_MINOR, BillingError
 from .models import BillingPeriod, Invoice, PaymentReceipt, PlanVersion, Subscription
@@ -248,17 +250,23 @@ class BillingViewSet(viewsets.GenericViewSet):
 
     def get_queryset(self):
         queryset = super().get_queryset()
-        if not self.request.user.is_staff and self.owner_field:
+        if self.owner_field and (
+            resolve_workspace(self.request) is not None or not self.request.user.is_staff
+        ):
+            action = "billing_read" if self.request.method in SAFE_METHODS else "billing_manage"
             queryset = queryset.filter(
                 **{
-                    self.owner_field: self.request.user,
+                    self.owner_field + "_id": effective_owner_id(self.request, action),
                     self.mode_field: settings.BILLING_MODE,
                 }
             )
         return queryset
 
     def _owned_current(self, instance, account):
-        if account.owner_id != self.request.user.pk or account.mode != settings.BILLING_MODE:
+        if (
+            account.owner_id != effective_owner_id(self.request, "billing_manage")
+            or account.mode != settings.BILLING_MODE
+        ):
             raise NotFound()
         return instance
 
@@ -298,7 +306,11 @@ class BillingSubscriptionViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixi
     def create(self, request, *args, **kwargs):
         _enabled()
         values = _input(StartSubscriptionSerializer, request.data)
-        period = _service(services.start_subscription, owner_id=request.user.pk, **values)
+        period = _service(
+            services.start_subscription,
+            owner_id=effective_owner_id(request, "billing_manage"),
+            **values,
+        )
         return Response(
             BillingPeriodSerializer(period, context=self.get_serializer_context()).data, status=201
         )
@@ -310,7 +322,9 @@ class BillingSubscriptionViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixi
         subscription = self.get_object()
         self._owned_current(subscription, subscription.account)
         period = _service(
-            services.renew_subscription, owner_id=request.user.pk, subscription_id=subscription.pk
+            services.renew_subscription,
+            owner_id=effective_owner_id(request, "billing_manage"),
+            subscription_id=subscription.pk,
         )
         return Response(BillingPeriodSerializer(period, context=self.get_serializer_context()).data)
 
@@ -320,7 +334,9 @@ class BillingSubscriptionViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixi
         subscription = self.get_object()
         self._owned_current(subscription, subscription.account)
         subscription = _service(
-            services.cancel_subscription, owner_id=request.user.pk, subscription_id=subscription.pk
+            services.cancel_subscription,
+            owner_id=effective_owner_id(request, "billing_manage"),
+            subscription_id=subscription.pk,
         )
         return Response(self.get_serializer(subscription).data)
 
@@ -331,7 +347,7 @@ class BillingSubscriptionViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixi
         self._owned_current(subscription, subscription.account)
         subscription = _service(
             services.set_next_overage_limit,
-            owner_id=request.user.pk,
+            owner_id=effective_owner_id(request, "billing_manage"),
             subscription_id=subscription.pk,
             **values,
         )
@@ -353,7 +369,11 @@ class BillingPeriodViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, Bil
         _input(EmptySerializer, request.data)
         period = self.get_object()
         self._owned_current(period, period.subscription.account)
-        invoice = _service(services.issue_overage, owner_id=request.user.pk, period_id=period.pk)
+        invoice = _service(
+            services.issue_overage,
+            owner_id=effective_owner_id(request, "billing_manage"),
+            period_id=period.pk,
+        )
         return Response(InvoiceSerializer(invoice, context=self.get_serializer_context()).data)
 
 

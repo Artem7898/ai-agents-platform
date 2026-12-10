@@ -49,6 +49,7 @@ _ENUM_FIELDS = {
         "pending",
         "running",
         "waiting_human",
+        "waiting_access",
         "completed",
         "failed",
         "cancelled",
