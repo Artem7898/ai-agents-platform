@@ -25,6 +25,8 @@ The [AgentOps console](docs/console.md) at `/console/` adds a session-authentica
 
 ## Video tutorial EN/RU
 
+[Open the EN/RU tutorial video (MP4)](docs/presentations/agentops-guide-en-ru/agentops-demo-en-ru.mp4)
+
 [![AI Agents Platform tutorial with English and Russian subtitles](docs/presentations/agentops-guide-en-ru/preview.jpg)](docs/agentops-video-guide.md)
 
 [Download MP4 (9:34)](https://github.com/Artem7898/ai-agents-platform/releases/download/demo-en-ru-2026-12-10/agentops-demo-en-ru.mp4) · [Download browser player ZIP](https://github.com/Artem7898/ai-agents-platform/releases/download/demo-en-ru-2026-12-10/ai-agents-platform-demo-en-ru-2026-12-10.zip) · [English subtitles](https://github.com/Artem7898/ai-agents-platform/releases/download/demo-en-ru-2026-12-10/captions.en.srt) · [Russian subtitles](https://github.com/Artem7898/ai-agents-platform/releases/download/demo-en-ru-2026-12-10/captions.ru.srt) · [Viewing guide and chapters](docs/agentops-video-guide.md)
