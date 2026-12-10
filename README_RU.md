@@ -6,6 +6,8 @@ Backend для сохраняемых AI workflow: Django 5.2 LTS, DRF для CR
 
 [English](README.md) · [Пользовательский интерфейс](docs/console.md) · [Эксплуатация и восстановление](docs/operations.md) · [LLM runtimes](docs/llm-runtimes.md) · [Secret Manager](docs/secret-manager.md) · [GGUF-пилот](docs/cloud-gguf.md) · [Подписки и биллинг](docs/subscriptions-billing.md)
 
+[Провайдеры, BYOK, каталог моделей и fallback](docs/provider-connections-ru.md)
+
 [Реализация плана безопасности](docs/audits/security-roadmap-2026-12-09.md) · [Установка Windows 11](docs/windows-11.md)
 
 Обновление требует Django 5.2.20+ и DRF 3.18.2+. Добавлены отдельная очередь
@@ -94,6 +96,7 @@ Compose открывает HTTP и PostgreSQL только на loopback. В н�
 
 - `/api/v1/agents/` — CRUD агентов.
 - `/api/v1/runtimes/` — настройки LLM runtime: staff управляет ими, владельцы могут читать свои runtime.
+- `/api/v1/provider-connections/` — подключения владельца, BYOK, проверка моделей, каталог и явные резервные маршруты.
 - `/api/v1/workflows/` — CRUD определений графов.
 - `/api/v1/output-schemas/` — доступный по токену каталог схем структурированных результатов, только для чтения.
 - `/api/v1/runs/` — просмотр запусков; состояние меняется отдельными командами.
@@ -140,6 +143,12 @@ LLM-узел может выбрать версию серверной схем�
 Запуск хранит снимок определения workflow, поэтому редактирование исходного графа не меняет уже начатый run. События предназначены для просмотра истории. API произвольного rollback и отмены внешних эффектов нет.
 
 ## LLM runtimes
+
+Страница **Model connections** добавляет реестр провайдеров, серверное хранение
+BYOK-ключей, OpenRouter/Hugging Face account authorization, проверки моделей, каталог и явные
+резервные маршруты. Перед использованием настройте записываемое секретное
+хранилище и разрешённые endpoints. Прежние runtime сохраняются; подробности —
+в [руководстве подключений](docs/provider-connections-ru.md).
 
 Агент может выбрать управляемый runtime через `runtime_id`: OpenAI, Ollama или OpenAI-совместимый endpoint. Профиль runtime задаёт поддерживаемые возможности запросов и допустимые модели; адреса endpoint и псевдонимы ключей контролирует оператор сервера. Агент без runtime использует прежние глобальные `OPENAI_API_KEY` / `OPENAI_BASE_URL`. [Руководство LLM runtimes](docs/llm-runtimes.md) описывает настройку, права доступа, снимки запусков, проверки совместимости и оставшиеся задачи.
 

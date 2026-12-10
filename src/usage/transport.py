@@ -8,8 +8,9 @@ estimate input tokens from UTF-8 bytes; they are not a tokenizer guarantee.
 import asyncio
 import json
 import re
-from collections.abc import AsyncGenerator, Awaitable
+from collections.abc import AsyncGenerator, Awaitable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, TypeVar
 from uuid import UUID
 
@@ -25,11 +26,19 @@ TOKEN_FIELDS = ("prompt_tokens", "completion_tokens", "total_tokens")
 class ProviderTransportError(ValueError):
     """A safe error without vendor bodies, headers, prompts or credentials."""
 
-    def __init__(self, code: str, accounted_tokens: int, unknown_calls: int):
+    def __init__(
+        self,
+        code: str,
+        accounted_tokens: int,
+        unknown_calls: int,
+        *,
+        response_started: bool = False,
+    ):
         super().__init__(f"Provider request failed ({code})")
         self.code = code
         self.accounted_tokens = accounted_tokens
         self.unknown_calls = unknown_calls
+        self.response_started = response_started
 
 
 @dataclass(frozen=True)
@@ -71,13 +80,27 @@ def estimate_tokens(parameters: dict[str, Any], max_output_tokens: int) -> int:
     return input_bytes + overhead + max_output_tokens
 
 
-def _request_id(response: Any, credential: str | None = None) -> str | None:
+def _request_id(response: Any, credential: str | Sequence[str] | None = None) -> str | None:
     value = getattr(response, "_request_id", None) or getattr(response, "request_id", None)
-    if isinstance(value, str) and credential and credential in value:
+    forbidden = (credential,) if isinstance(credential, str) else credential or ()
+    if isinstance(value, str) and any(secret and secret in value for secret in forbidden):
         return None
     if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._:-]{1,200}", value):
         return value
     return None
+
+
+def _request_credentials(client: AsyncOpenAI) -> tuple[str, ...]:
+    """Vendor request IDs must not echo primary or gateway-header credentials."""
+    values = [client.api_key] if isinstance(client.api_key, str) else []
+    headers = client.default_headers
+    if isinstance(headers, Mapping):
+        for name, value in headers.items():
+            if isinstance(value, str) and any(
+                marker in name.lower() for marker in ("key", "auth", "token")
+            ):
+                values.append(value.removeprefix("Bearer "))
+    return tuple(values)
 
 
 def _error_code(exc: BaseException) -> str:
@@ -88,11 +111,20 @@ def _error_code(exc: BaseException) -> str:
     if isinstance(exc, (APIConnectionError, httpx.NetworkError)):
         return "connection_error"
     if isinstance(exc, APIStatusError):
+        if exc.status_code == 429 and getattr(exc, "code", None) in {
+            "insufficient_quota",
+            "billing_hard_limit_reached",
+            "billing_not_active",
+            "quota_exceeded",
+        }:
+            return "provider_quota_exceeded"
         return f"http_{exc.status_code}"
     return "invalid_response" if isinstance(exc, ValueError) else "transport_error"
 
 
 def _retryable(exc: BaseException) -> bool:
+    if _error_code(exc) == "provider_quota_exceeded":
+        return False
     return isinstance(exc, (APIConnectionError, httpx.TimeoutException, httpx.NetworkError)) or (
         isinstance(exc, APIStatusError)
         and (exc.status_code in (408, 409, 429) or exc.status_code >= 500)
@@ -135,10 +167,26 @@ async def _reserve_attempt(context: InvocationContext, **kwargs: Any) -> Reserva
     return reservation
 
 
-async def mark_dispatched(invocation_id: UUID, execution_token: UUID | None) -> None:
+async def mark_dispatched(
+    invocation_id: UUID,
+    execution_token: UUID | None,
+    *,
+    credential_expires_at: datetime | None = None,
+) -> None:
     from src.usage import services
 
-    await services.mark_dispatched(invocation_id, execution_token=execution_token)
+    await services.mark_dispatched(
+        invocation_id, execution_token=execution_token, credential_expires_at=credential_expires_at
+    )
+
+
+async def _mark_with_deadline(
+    invocation_id: UUID, execution_token: UUID | None, deadline: datetime | None
+) -> None:
+    if deadline is None:
+        await mark_dispatched(invocation_id, execution_token)
+    else:
+        await mark_dispatched(invocation_id, execution_token, credential_expires_at=deadline)
 
 
 async def finalize(invocation_id: UUID, **kwargs: Any) -> None:
@@ -155,7 +203,7 @@ async def _settle(
     usage: dict[str, int | None] | None = None,
     response: Any = None,
     error: BaseException | None = None,
-    credential: str | None = None,
+    credential: str | Sequence[str] | None = None,
 ) -> None:
     await _shield(
         finalize(
@@ -190,6 +238,7 @@ async def metered_completion(
     max_output_tokens: int,
     operation: str,
 ) -> MeteredCompletion:
+    credential_deadline = getattr(client, "_platform_credential_expires_at", None)
     client = client.with_options(max_retries=0)
     retries = min(2, max(0, int(_setting("LLM_TRANSPORT_MAX_RETRIES", 2))))
     accounted = unknown = 0
@@ -205,7 +254,7 @@ async def metered_completion(
         )
         dispatched = False
         try:
-            await mark_dispatched(reservation.id, context.execution_token)
+            await _mark_with_deadline(reservation.id, context.execution_token, credential_deadline)
             dispatched = True
             response = await client.chat.completions.create(**parameters)
         except BaseException as exc:
@@ -216,7 +265,7 @@ async def metered_completion(
                 if isinstance(exc, (asyncio.CancelledError, GeneratorExit))
                 else "failed",
                 error=exc,
-                credential=client.api_key,
+                credential=_request_credentials(client),
             )
             if dispatched:
                 accounted += reservation.reserved_tokens
@@ -234,7 +283,7 @@ async def metered_completion(
             status="succeeded",
             usage=usage,
             response=response,
-            credential=client.api_key,
+            credential=_request_credentials(client),
         )
         cost, missing = _budget(reservation, usage)
         return MeteredCompletion(response, accounted + cost, unknown + missing)
@@ -250,6 +299,7 @@ async def metered_stream(
     provider: str,
     max_output_tokens: int,
 ) -> AsyncGenerator[Any, None]:
+    credential_deadline = getattr(client, "_platform_credential_expires_at", None)
     client = client.with_options(max_retries=0)
     retries = min(2, max(0, int(_setting("LLM_TRANSPORT_MAX_RETRIES", 2))))
     accounted = unknown_calls = 0
@@ -268,7 +318,7 @@ async def metered_stream(
         usage = None
         response = None
         try:
-            await mark_dispatched(reservation.id, context.execution_token)
+            await _mark_with_deadline(reservation.id, context.execution_token, credential_deadline)
             dispatched = True
             stream = await client.chat.completions.create(**parameters)
             async for chunk in stream:
@@ -297,7 +347,7 @@ async def metered_stream(
                     usage=usage,
                     response=response,
                     error=exc,
-                    credential=client.api_key,
+                    credential=_request_credentials(client),
                 )
             if dispatched:
                 cost, missing = _budget(reservation, usage)
@@ -308,7 +358,9 @@ async def metered_stream(
                 continue
             if isinstance(exc, (asyncio.CancelledError, GeneratorExit)) or not dispatched:
                 raise
-            raise ProviderTransportError(_error_code(exc), accounted, unknown_calls) from None
+            raise ProviderTransportError(
+                _error_code(exc), accounted, unknown_calls, response_started=saw_chunk
+            ) from None
         else:
             await _settle(
                 reservation,
@@ -316,6 +368,6 @@ async def metered_stream(
                 status="succeeded",
                 usage=usage,
                 response=response,
-                credential=client.api_key,
+                credential=_request_credentials(client),
             )
             return

@@ -7,6 +7,7 @@ from django.views.decorators.cache import never_cache
 from rest_framework.routers import DefaultRouter
 
 from src.api.drf.urls import router as token_router
+from src.runtimes.connection_api import huggingface_callback, openrouter_callback
 
 from . import auth
 from .api import (
@@ -25,6 +26,7 @@ _PERSONAL_PATHS = {
     "agents": ("owner", None),
     "workflows": ("owner", None),
     "runtimes": ("owner", None),
+    "provider-connections": ("owner", None),
     "llm-calls": ("owner", None),
     "llm-quotas": ("owner", None),
     "llm-quota-windows": ("quota__owner", None),
@@ -78,6 +80,16 @@ for prefix, viewset, basename in token_router.registry:
     router.register(prefix, console_viewset, basename="console-" + basename)
 
 urlpatterns = [
+    path(
+        "provider-connections/oauth/openrouter/callback/",
+        openrouter_callback,
+        name="console-provider-openrouter-callback",
+    ),
+    path(
+        "provider-connections/oauth/huggingface/callback/",
+        huggingface_callback,
+        name="console-provider-huggingface-callback",
+    ),
     path("session/", auth.session, name="console-session"),
     path("login/", auth.sign_in, name="console-login"),
     path("logout/", auth.sign_out, name="console-logout"),

@@ -5,12 +5,13 @@ import hashlib
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from weakref import WeakKeyDictionary
 
 import httpx
 from django.core.exceptions import ValidationError
 from openai import AsyncOpenAI
+from pydantic import SecretStr
 
 from .policies import validate_runtime_endpoint
 from .schemas import RuntimeSpec
@@ -39,17 +40,38 @@ class _ClientEntry:
 
 
 def _create_client(base_url: str, credential: ResolvedCredential) -> AsyncOpenAI:
-    return AsyncOpenAI(
-        api_key=credential.value.get_secret_value(),
+    client = AsyncOpenAI(
+        api_key=(
+            "portkey-gateway"
+            if "x-portkey-api-key" in getattr(credential, "headers", {})
+            else credential.value.get_secret_value()
+        ),
         base_url=base_url,
         timeout=60.0,
         max_retries=2,
+        default_headers={
+            name: value.get_secret_value()
+            for name, value in getattr(credential, "headers", {}).items()
+        }
+        or None,
         http_client=httpx.AsyncClient(
             limits=httpx.Limits(max_connections=50, max_keepalive_connections=20),
             timeout=60.0,
             follow_redirects=False,
         ),
     )
+    # A waiting quota transaction must not use this old leased client after its
+    # OAuth token expires, even if reauthorization extended the current DB row.
+    setattr(client, "_platform_credential_expires_at", getattr(credential, "expires_at", None))
+    return client
+
+
+def _validate_runtime_endpoint(runtime: RuntimeSpec) -> str:
+    if runtime.provider_id is not None:
+        from .providers import validate_provider_endpoint
+
+        return validate_provider_endpoint(runtime.provider_id, runtime.base_url)
+    return validate_runtime_endpoint(runtime.base_url, runtime.profile)
 
 
 async def _close_clients(entries: list[_ClientEntry]) -> None:
@@ -94,8 +116,8 @@ class RuntimeClientPool:
             raise RuntimeConfigurationError("Runtime is disabled")
         # Revalidate even for cached clients so a revoked allowlist applies immediately.
         try:
-            base_url = validate_runtime_endpoint(runtime.base_url, runtime.profile)
-        except ValidationError:
+            base_url = _validate_runtime_endpoint(runtime)
+        except (ValidationError, ValueError):
             raise RuntimeConfigurationError("Runtime endpoint is not permitted") from None
         for _ in range(8):
             # Credential I/O stays outside the pool lock. Each returned value
@@ -104,6 +126,21 @@ class RuntimeClientPool:
                 credential = await resolve_runtime_credential_async(
                     runtime.profile, runtime.secret_ref
                 )
+                if runtime.provider_id is not None:
+                    from .providers import build_provider_headers
+
+                    headers = build_provider_headers(
+                        runtime.provider_id,
+                        credential.value,
+                        extra_headers=getattr(credential, "headers", {}),
+                    )
+                    credential = replace(
+                        credential,
+                        headers={
+                            name: value if isinstance(value, SecretStr) else SecretStr(value)
+                            for name, value in headers.items()
+                        },
+                    )
             except RuntimeConfigurationError:
                 # A denied or expired refresh cannot leave an idle SDK client
                 # retaining a key that this runtime can no longer acquire.
@@ -124,8 +161,8 @@ class RuntimeClientPool:
                 # An allowlist may be revoked while the secret manager is being
                 # contacted; check it again before touching a cached SDK client.
                 try:
-                    base_url = validate_runtime_endpoint(runtime.base_url, runtime.profile)
-                except ValidationError:
+                    base_url = _validate_runtime_endpoint(runtime)
+                except (ValidationError, ValueError):
                     raise RuntimeConfigurationError("Runtime endpoint is not permitted") from None
                 entry = self._entries.get(key)
                 if entry is None:

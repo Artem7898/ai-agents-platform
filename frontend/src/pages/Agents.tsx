@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import {
   Bot,
   Cpu,
@@ -226,9 +227,14 @@ export default function Agents() {
         title="Agents"
         description="Give every agent a model, a purpose and a clear set of permissions."
         actions={
-          <Button variant="primary" onClick={() => openEditor()}>
-            <Plus size={17} /> New agent
-          </Button>
+          <>
+            <Link className="button button-secondary" to="/connections">
+              Model connections
+            </Link>
+            <Button variant="primary" onClick={() => openEditor()}>
+              <Plus size={17} /> New agent
+            </Button>
+          </>
         }
       />
       <div className="as-mini-stats">

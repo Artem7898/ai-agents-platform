@@ -8,6 +8,8 @@ The project provides a foundation for authenticated workflow execution, graph va
 
 [Security roadmap implementation](docs/audits/security-roadmap-2026-12-09.md) · [Windows 11 setup](docs/windows-11.md)
 
+[Provider connections, BYOK, model catalog and fallback](docs/provider-connections.md)
+
 The security update requires Django 5.2.20+ and DRF 3.18.2+, adds a waiting-only
 triage queue with explicit team grants, versioned handoff/rejection outcomes,
 signed local helpdesk ingestion, bounded owner-scoped search and content-free
@@ -95,6 +97,7 @@ Both API versions require `Authorization: Token <key>`. Django sessions are used
 
 - `/api/v1/agents/`: agent CRUD.
 - `/api/v1/runtimes/`: staff-managed LLM runtime configuration; owners can read their runtimes.
+- `/api/v1/provider-connections/`: owner-managed BYOK connections, model checks/catalogs and explicit fallback routes.
 - `/api/v1/workflows/`: workflow CRUD.
 - `/api/v1/output-schemas/`: authenticated read-only catalog of structured result contracts.
 - `/api/v1/runs/`: run inspection; state changes use explicit commands.
@@ -141,6 +144,12 @@ LLM nodes can select a versioned server output schema and return validated JSON 
 Runs preserve a snapshot of the workflow definition so editing a workflow does not change an existing run. Persisted events support inspection; they do not provide an API for undoing an external side effect or arbitrary time-travel rollback.
 
 ## LLM runtimes
+
+The console's **Model connections** page adds a provider registry, server-only
+BYOK secrets, OpenRouter/Hugging Face account authorization, connection probes, model metadata
+and explicit owner-selected fallbacks. Configure a writable secret store and
+approve endpoints before use; existing runtimes remain available. See
+[provider connections](docs/provider-connections.md) for setup and limitations.
 
 An agent can select a managed runtime through `runtime_id`: OpenAI, Ollama, or an OpenAI-compatible endpoint. Runtime profiles declare supported request features and allowed models; endpoint URLs and credential aliases are controlled by the server operator. Agents without a runtime keep the global `OPENAI_API_KEY` / `OPENAI_BASE_URL` configuration. See [LLM runtimes](docs/llm-runtimes.md) for setup, access controls, run snapshots, compatibility testing and follow-up work.
 

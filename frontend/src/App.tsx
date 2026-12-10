@@ -32,6 +32,7 @@ import {
   ListTree,
   LogOut,
   Menu,
+  Network,
   Plus,
   Search,
   Settings as SettingsIcon,
@@ -53,6 +54,7 @@ import { useSession } from "./lib/session";
 import { RecoveryReviewLink } from "./components/RecoveryReviewLink";
 const Dashboard = lazy(() => import("./pages/Dashboard"));
 const Agents = lazy(() => import("./pages/Agents"));
+const Connections = lazy(() => import("./pages/Connections"));
 const Workflows = lazy(() => import("./pages/Workflows"));
 const Runs = lazy(() => import("./pages/Runs"));
 const Triage = lazy(() => import("./pages/Triage"));
@@ -82,6 +84,13 @@ const navigation = [
     icon: Workflow,
     title: "Workflow Builder",
     description: "Design and manage durable agent workflows",
+  },
+  {
+    to: "/connections",
+    label: "Model Connections",
+    icon: Network,
+    title: "Model connections",
+    description: "Connect providers, explore models and manage fallback routes",
   },
   {
     to: "/triage",
@@ -593,6 +602,7 @@ function Layout() {
             <Routes>
               <Route path="/" element={<Dashboard />} />
               <Route path="/agents" element={<Agents />} />
+              <Route path="/connections" element={<Connections />} />
               <Route path="/workflows" element={<Workflows />} />
               <Route path="/triage" element={<Triage />} />
               <Route path="/runs" element={<Runs />} />

@@ -2,7 +2,7 @@
 
 import copy
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal, localcontext
 from typing import Any
 from uuid import UUID
@@ -236,6 +236,9 @@ def reserve(
         if run.status != "running":
             raise RunStateConflict("Only running workflows can reserve LLM quota")
         _assert_live_llm_authority(run, context.node_id)
+        from src.runtimes.access import authorize_invocation_runtime
+
+        authorize_invocation_runtime(run, context.node_id, runtime_id, model_name)
         now = timezone.now()
         checkpoint_usage = run.checkpoint.get("usage", {})
         existing_calls = (
@@ -346,12 +349,28 @@ def reserve(
 
 
 @sync_to_async(thread_sensitive=True)
-def mark_dispatched(invocation_id: UUID, execution_token: UUID | None = None) -> None:
+def mark_dispatched(
+    invocation_id: UUID,
+    execution_token: UUID | None = None,
+    *,
+    credential_expires_at: datetime | None = None,
+) -> None:
     with transaction.atomic():
         run, period, window, invocation = _locked(invocation_id)
         _assert_invocation_token(invocation, execution_token)
         _assert_lease(run, execution_token)
         _assert_live_llm_authority(run, invocation.node_id)
+        from src.runtimes.access import authorize_invocation_runtime
+
+        authorize_invocation_runtime(
+            run, invocation.node_id, invocation.runtime_id, invocation.model_name
+        )
+        if credential_expires_at is not None and (
+            not isinstance(credential_expires_at, datetime)
+            or timezone.is_naive(credential_expires_at)
+            or credential_expires_at <= timezone.now()
+        ):
+            raise ValueError("Provider account authorization expired before dispatch")
         if invocation.dispatched_at is not None:
             return
         if run.cancel_requested:

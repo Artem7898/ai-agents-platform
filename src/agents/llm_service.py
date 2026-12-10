@@ -3,7 +3,7 @@
 import copy
 import json
 import re
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import aclosing, asynccontextmanager, contextmanager
 from typing import Any, Generic, TypeVar, cast
 from uuid import UUID
@@ -18,7 +18,12 @@ from src.runtimes.clients import close_runtime_clients, runtime_client
 from src.runtimes.schemas import RuntimeSpec
 from src.runtimes.secrets import RuntimeConfigurationError
 from src.usage.contracts import InvocationContext
-from src.usage.transport import metered_completion, metered_stream, normalized_usage
+from src.usage.transport import (
+    ProviderTransportError,
+    metered_completion,
+    metered_stream,
+    normalized_usage,
+)
 
 from .json_schema import strict_json_schema as _strict_json_schema
 from .schemas import (
@@ -400,19 +405,154 @@ async def _create_completion(
     invocation_context: InvocationContext | None,
     max_output_tokens: int,
     operation: str,
+    agent_spec: AgentSpec | None = None,
 ) -> tuple[Any, int | None, int]:
     if invocation_context is None:
         return await client.chat.completions.create(**parameters), None, 0
-    result = await metered_completion(
-        client,
-        parameters,
-        invocation_context,
-        runtime_id=UUID(runtime.id) if runtime else None,
-        provider=runtime.profile if runtime else "openai",
-        max_output_tokens=max_output_tokens,
-        operation=operation,
+    accounted = unknown = 0
+    destinations: list[tuple[str | None, RuntimeSpec | None]] = [(None, runtime)]
+    # Once tools have contributed to this conversation, keep it on the original
+    # destination. A provider outage must never restart a partially acted-on turn.
+    if runtime is not None and agent_spec is not None and _route_is_safe(parameters):
+        destinations.extend(
+            (target.model_name, target.runtime) for target in runtime.fallback_specs
+        )
+    for index, (model, destination) in enumerate(destinations):
+        request = (
+            _routed_parameters(parameters, agent_spec, destination, model, max_output_tokens)
+            if model is not None and agent_spec is not None and destination is not None
+            else parameters
+        )
+        try:
+            if index == 0:
+                result = await metered_completion(
+                    client,
+                    request,
+                    invocation_context,
+                    runtime_id=UUID(destination.id) if destination else None,
+                    provider=(destination.provider_id or destination.profile)
+                    if destination
+                    else "openai",
+                    max_output_tokens=max_output_tokens,
+                    operation=operation,
+                )
+            else:
+                assert destination is not None
+                async with runtime_client(destination) as backup:
+                    result = await metered_completion(
+                        backup,
+                        request,
+                        invocation_context,
+                        runtime_id=UUID(destination.id),
+                        provider=destination.provider_id or destination.profile,
+                        max_output_tokens=max_output_tokens,
+                        operation=operation,
+                    )
+        except ProviderTransportError as exc:
+            accounted += exc.accounted_tokens
+            unknown += exc.unknown_calls
+            if index + 1 < len(destinations) and _can_fail_over(exc):
+                continue
+            raise ProviderTransportError(exc.code, accounted, unknown) from None
+        return result.response, accounted + result.accounted_tokens, unknown + result.unknown_calls
+    raise AssertionError("Unreachable fallback route")
+
+
+def _route_is_safe(parameters: dict[str, Any]) -> bool:
+    return not any(
+        message.get("role") == "tool" or message.get("tool_calls")
+        for message in parameters.get("messages", [])
     )
-    return result.response, result.accounted_tokens, result.unknown_calls
+
+
+def _can_fail_over(error: ProviderTransportError) -> bool:
+    if error.response_started:
+        return False
+    return error.code in {"connection_error", "timeout", "http_429"} or (
+        error.code.startswith("http_")
+        and error.code[5:].isdigit()
+        and 500 <= int(error.code[5:]) <= 599
+    )
+
+
+def _routed_parameters(
+    parameters: dict[str, Any],
+    agent: AgentSpec,
+    runtime: RuntimeSpec,
+    model_name: str,
+    max_output_tokens: int,
+) -> dict[str, Any]:
+    routed_agent = agent.model_copy(
+        update={"runtime_id": UUID(runtime.id), "model_name": model_name}
+    )
+    result = {
+        key: value
+        for key, value in parameters.items()
+        if key
+        not in {"model", "temperature", "max_tokens", "max_completion_tokens", "stream_options"}
+    }
+    result.update(_completion_parameters(routed_agent, runtime, max_output_tokens))
+    if result.get("stream") and runtime.capabilities.usage:
+        result["stream_options"] = {"include_usage": True}
+    return result
+
+
+@asynccontextmanager
+async def _route_client(primary: AsyncOpenAI, runtime: RuntimeSpec | None, index: int):
+    if index == 0:
+        yield primary
+    else:
+        assert runtime is not None
+        async with runtime_client(runtime) as backup:
+            yield backup
+
+
+async def _routed_metered_stream(
+    client: AsyncOpenAI,
+    parameters: dict[str, Any],
+    runtime: RuntimeSpec | None,
+    context: InvocationContext,
+    agent: AgentSpec,
+    max_output_tokens: int,
+) -> AsyncGenerator[Any, None]:
+    destinations: list[tuple[str | None, RuntimeSpec | None]] = [(None, runtime)]
+    if runtime is not None and _route_is_safe(parameters):
+        destinations.extend(
+            (target.model_name, target.runtime) for target in runtime.fallback_specs
+        )
+    accounted = unknown = 0
+    for index, (model, destination) in enumerate(destinations):
+        request = (
+            _routed_parameters(parameters, agent, destination, model, max_output_tokens)
+            if model is not None and destination is not None
+            else parameters
+        )
+        saw_chunk = False
+        try:
+            async with _route_client(client, destination, index) as selected:
+                chunks = metered_stream(
+                    selected,
+                    request,
+                    context,
+                    runtime_id=UUID(destination.id) if destination else None,
+                    provider=(destination.provider_id or destination.profile)
+                    if destination
+                    else "openai",
+                    max_output_tokens=max_output_tokens,
+                )
+                async with aclosing(chunks):
+                    async for chunk in chunks:
+                        saw_chunk = True
+                        yield chunk
+        except ProviderTransportError as exc:
+            accounted += exc.accounted_tokens
+            unknown += exc.unknown_calls
+            if not saw_chunk and index + 1 < len(destinations) and _can_fail_over(exc):
+                continue
+            raise ProviderTransportError(
+                exc.code, accounted, unknown, response_started=saw_chunk or exc.response_started
+            ) from None
+        return
 
 
 class LLMService:
@@ -444,7 +584,13 @@ class LLMService:
         with safe_nova_span("llm.generate_with_tools", model=agent_spec.model_name):
             async with _provider_client(agent_spec, runtime) as client:
                 response, accounted, unknown = await _create_completion(
-                    client, parameters, runtime, invocation_context, max_output_tokens, "tools"
+                    client,
+                    parameters,
+                    runtime,
+                    invocation_context,
+                    max_output_tokens,
+                    "tools",
+                    agent_spec,
                 )
                 message = _completion_message(response)
                 usage = _usage(response)
@@ -518,7 +664,13 @@ class LLMService:
         with safe_nova_span("llm.generate_structured", model=agent_spec.model_name):
             async with _provider_client(agent_spec, runtime) as client:
                 response, accounted, unknown = await _create_completion(
-                    client, parameters, runtime, invocation_context, max_output_tokens, "structured"
+                    client,
+                    parameters,
+                    runtime,
+                    invocation_context,
+                    max_output_tokens,
+                    "structured",
+                    agent_spec,
                 )
                 message = _completion_message(response)
                 raw_calls = getattr(message, "tool_calls", None)
@@ -624,13 +776,13 @@ class LLMService:
         with safe_nova_span("llm.stream_raw", model=agent_spec.model_name):
             async with _provider_client(agent_spec, runtime) as client:
                 if invocation_context is not None:
-                    chunks = metered_stream(
+                    chunks = _routed_metered_stream(
                         client,
                         parameters,
+                        runtime,
                         invocation_context,
-                        runtime_id=UUID(runtime.id) if runtime else None,
-                        provider=runtime.profile if runtime else "openai",
-                        max_output_tokens=max_output_tokens,
+                        agent_spec,
+                        max_output_tokens,
                     )
                     async with aclosing(chunks):
                         async for chunk in chunks:

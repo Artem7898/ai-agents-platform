@@ -25,7 +25,10 @@ PROJECT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
-def console_browser_workspace(transactional_db, settings):
+def console_browser_workspace(transactional_db, settings, tmp_path, monkeypatch):
+    from cryptography.fernet import Fernet
+    from pydantic import SecretStr
+
     from src.agents.models import Agent
     from src.billing.models import PlanVersion
     from src.billing.services import record_payment, start_subscription
@@ -40,6 +43,52 @@ def console_browser_workspace(transactional_db, settings):
     settings.BILLING_ENABLED = False
     settings.BILLING_MODE = "test"
     settings.KNOWLEDGE_BASE_SEARCH_URL = ""
+    settings.LLM_CONNECTIONS_ENABLED = True
+    settings.LLM_CONNECTION_SECRET_BACKEND = "file"
+    settings.LLM_CONNECTION_SECRET_DIRECTORY = str(tmp_path / "provider-vault")
+    settings.LLM_CONNECTION_ENCRYPTION_KEYS = [SecretStr(Fernet.generate_key().decode())]
+    settings.LLM_ALLOWED_BASE_URLS = [
+        "https://api.openai.com/v1",
+        "https://api.groq.com/openai/v1",
+    ]
+    # Exercise real session/CSRF/API/DB/encrypted storage through Chromium while
+    # keeping provider responses explicitly synthetic and preventing paid I/O.
+    async def browser_probe(provider_id, base_url, api_key, model, **kwargs):
+        requested = kwargs.get("requested_capabilities", {})
+        return {
+            "ok": True,
+            "model": model,
+            "capabilities": {
+                "tools": requested.get("tools", False),
+                "structured_outputs": requested.get("structured_outputs", False),
+                "streaming": False,
+                "usage": True,
+                "strict_tools": False,
+                "temperature": False,
+                "token_limit_parameter": "max_completion_tokens"
+                if provider_id == "openai" else "max_tokens",
+            },
+            "warnings": [],
+            "request_count": 1,
+        }
+
+    async def browser_catalog(provider_id, base_url, api_key, **kwargs):
+        return [{
+            "id": "browser/model-fixture",
+            "name": "Synthetic browser model",
+            "context_length": 32768,
+            "input_price_per_million": None,
+            "output_price_per_million": None,
+            "currency": "USD",
+            "tools": True,
+            "vision": False,
+            "structured_outputs": True,
+            "metadata_source": "synthetic_browser_fixture",
+            "updated_at": timezone.now().isoformat(),
+        }]
+
+    monkeypatch.setattr("src.runtimes.providers.probe_connection", browser_probe)
+    monkeypatch.setattr("src.runtimes.providers.discover_models", browser_catalog)
     settings.CACHES = {
         "default": {
             "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
