@@ -26,6 +26,7 @@ frontend/playwright-report
 src/console/static/console
 # Operator data and generated evidence must never become application layers.
 deploy/triage/reports
+deploy/triage/meetings
 deploy/windows/reports
 demo-evidence
 security-reports

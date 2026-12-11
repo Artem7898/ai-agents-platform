@@ -25,7 +25,6 @@ from django.test import override_settings
 from django.utils import timezone as django_timezone
 
 from src.agents.json_schema import strict_json_schema
-from src.agents.models import Agent
 from src.runs.models import OutboxMessage, RunEvent, WorkflowRun
 from src.runs.services import create_run, enqueue_resume
 from src.runtimes.models import LLMRuntime
@@ -36,9 +35,9 @@ from src.triage.scenario import (
     SYSTEM_PROMPT,
     classification_contract,
     create_demo_workflow,
+    load_demo_scenario,
 )
 from src.triage.schemas import CATEGORIES, TicketClassificationV1
-from src.workflows.models import Workflow
 
 ROOT = Path(settings.BASE_DIR)
 DATA = Path(__file__).resolve().parents[2] / "data"
@@ -184,29 +183,6 @@ def _user(username):
         return get_user_model().objects.get(username=username, is_active=True)
     except get_user_model().DoesNotExist:
         raise CommandError("Select an existing active operator with --operator") from None
-
-
-def _scenario(path, user):
-    data = _read(path)
-    workflow = Workflow.objects.get(pk=data["workflow_id"], owner=user)
-    reference = workflow.to_spec().nodes[0].output_schema
-    if reference is None or reference.id != "ticket_classification":
-        raise CommandError("The scenario is not a ticket triage workflow")
-    agent = Agent.objects.get(pk=workflow.to_spec().nodes[0].agent_id, owner=user)
-    runtime = LLMRuntime.objects.get(pk=data["runtime_id"], owner=user, enabled=True)
-    if (
-        agent.runtime_id != runtime.pk
-        or agent.model_name != data["model"]
-        or runtime.base_url != data["base_url"]
-        or runtime.allowed_models != [data["model"]]
-        or runtime.profile != "ollama"
-        or not runtime.capabilities.get("structured_outputs")
-        or not runtime.capabilities.get("temperature")
-        or agent.temperature != 0
-        or agent.system_prompt != classification_contract(reference.version)[1]
-    ):
-        raise CommandError("The current agent/runtime no longer matches the probed scenario")
-    return data, workflow
 
 
 def _fixtures():
@@ -629,7 +605,7 @@ class Command(BaseCommand):
         )
 
     def start(self, user, output, options):
-        _, workflow = _scenario(options["scenario"], user)
+        _, workflow = load_demo_scenario(options["scenario"], user)
         ticket = next((row for row in _fixtures() if row["ticket_id"] == options["ticket"]), None)
         if ticket is None:
             raise CommandError("Unknown fixture ticket ID")
@@ -667,7 +643,7 @@ class Command(BaseCommand):
             raise CommandError("Set OUTBOX_LEASE_SECONDS=15 before starting the proof")
         if not getattr(settings, "DEMO_TRIAGE_ENABLED", False):
             raise CommandError("Enable the local demo first")
-        scenario, workflow = _scenario(options["scenario"], user)
+        scenario, workflow = load_demo_scenario(options["scenario"], user)
         reference = workflow.to_spec().nodes[0].output_schema
         if reference is None or reference.version != 1:
             raise CommandError(

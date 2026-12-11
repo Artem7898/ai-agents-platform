@@ -19,7 +19,7 @@ from .api import (
     OperationsView,
     ToolsView,
 )
-from .triage import TriageConfirmView, TriageRunsView
+from .triage import TriageConfirmView, TriageManualReviewView, TriageRunsView
 
 router = DefaultRouter()
 _PERSONAL_PATHS = {
@@ -110,5 +110,10 @@ urlpatterns = [
         "triage/runs/<uuid:run_id>/confirm/",
         TriageConfirmView.as_view(),
         name="console-triage-confirm",
+    ),
+    path(
+        "triage/runs/<uuid:run_id>/manual-review/",
+        TriageManualReviewView.as_view(),
+        name="console-triage-manual-review",
     ),
 ] + router.urls

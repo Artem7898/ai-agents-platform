@@ -118,6 +118,51 @@ afterEach(async () => {
 });
 
 describe("Spanish request review", () => {
+  it("records a manual handoff for exhausted classification without confirming or creating a receipt", async () => {
+    const failed = {
+      ...run,
+      status: "failed",
+      schema_version: 2,
+      classification: null,
+      classification_failure: "invalid_structured_output",
+      manual_review: null,
+      waiting_for_approval: false,
+    };
+    const review = { action: "handoff", submitted_at: failed.created_at };
+    let handedOff = false;
+    respond(async (path, options) => {
+      if (options.method === "POST") {
+        handedOff = true;
+        return { run_id: failed.id, status: "failed", manual_review: review };
+      }
+      const manual = path.includes("scope=manual");
+      return {
+        enabled: true,
+        categories,
+        results: manual && !handedOff ? [failed] : [],
+        selected:
+          manual && handedOff && path.includes(`selected=${failed.id}`)
+            ? { ...failed, manual_review: review }
+            : null,
+      };
+    });
+    await renderPage();
+    await click("Revisión manual");
+    expect(container.textContent).toContain("clasificación válida");
+    expect(container.textContent).toContain("Sin escritura externa");
+    expect(container.textContent).not.toContain("Recibo pendiente");
+    expect(container.querySelector("form")).toBeNull();
+
+    await click("Derivar a revisión manual");
+    expect(writes()).toHaveLength(1);
+    expect(writes()[0][0]).toBe(`triage/runs/${failed.id}/manual-review/`);
+    expect(writes()[0][1]?.body).toEqual({});
+    expect(container.textContent).toContain(
+      "Derivación a revisión manual registrada",
+    );
+    expect(container.textContent).not.toContain("Recibo guardado");
+  });
+
   it("confirms once and displays a receipt only when the server returns it", async () => {
     let finishWrite!: (result: unknown) => void;
     let saved = false;

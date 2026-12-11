@@ -1,7 +1,13 @@
 """The deliberately small, server-owned ticket triage demonstration."""
 
+import json
+from pathlib import Path
+
+from django.core.management.base import CommandError
+
 from src.agents.models import Agent
 from src.agents.tool_registry import ToolRegistry
+from src.runtimes.models import LLMRuntime
 from src.workflows.models import Workflow
 from src.workflows.schemas import WorkflowSpec
 
@@ -119,3 +125,27 @@ def create_demo_workflow(user, runtime, model: str, *, name=DEMO_WORKFLOW_NAME, 
     workflow.owner = user
     workflow.save()
     return workflow
+
+
+def load_demo_scenario(path, user):
+    """Resolve an operator-owned scenario against the seeded agent and runtime."""
+    data = json.loads(Path(path).read_text())
+    workflow = Workflow.objects.get(pk=data["workflow_id"], owner=user)
+    reference = workflow.to_spec().nodes[0].output_schema
+    if reference is None or reference.id != "ticket_classification":
+        raise CommandError("The scenario is not a ticket triage workflow")
+    agent = Agent.objects.get(pk=workflow.to_spec().nodes[0].agent_id, owner=user)
+    runtime = LLMRuntime.objects.get(pk=data["runtime_id"], owner=user, enabled=True)
+    if (
+        agent.runtime_id != runtime.pk
+        or agent.model_name != data["model"]
+        or runtime.base_url != data["base_url"]
+        or runtime.allowed_models != [data["model"]]
+        or runtime.profile != "ollama"
+        or not runtime.capabilities.get("structured_outputs")
+        or not runtime.capabilities.get("temperature")
+        or agent.temperature != 0
+        or agent.system_prompt != classification_contract(reference.version)[1]
+    ):
+        raise CommandError("The current agent/runtime no longer matches the probed scenario")
+    return data, workflow

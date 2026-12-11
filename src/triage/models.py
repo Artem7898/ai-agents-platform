@@ -167,3 +167,42 @@ class TriageReviewDecision(models.Model):
 
     def delete(self, *args, **kwargs):
         raise ValueError("Triage review decisions are append-only")
+
+
+MEETING_CASE_COUNT = 4
+
+
+class TriageDemoMeeting(models.Model):
+    """Identify the original batch of synthetic runs for a local demonstration."""
+
+    if TYPE_CHECKING:
+        owner_id: int
+        workflow_id: uuid.UUID
+
+    id = models.UUIDField(primary_key=True, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    workflow = models.ForeignKey("workflows.Workflow", on_delete=models.PROTECT)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class TriageDemoCase(models.Model):
+    """Associate an ordinary triage run with its synthetic operator guidance."""
+
+    if TYPE_CHECKING:
+        run_id: uuid.UUID
+
+    meeting = models.ForeignKey(TriageDemoMeeting, on_delete=models.CASCADE, related_name="cases")
+    run = models.OneToOneField("runs.WorkflowRun", on_delete=models.CASCADE)
+    ticket_id = models.CharField(max_length=64)
+    expected_action = models.CharField(
+        max_length=16, choices=[("confirm", "Confirm"), ("handoff", "Handoff"), ("reject", "Reject")]
+    )
+    expected_category = models.CharField(max_length=32, null=True, blank=True)
+
+    class Meta:
+        ordering = ["id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["meeting", "ticket_id"], name="triage_demo_unique_meeting_ticket"
+            )
+        ]

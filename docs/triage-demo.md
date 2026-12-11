@@ -2,11 +2,62 @@
 
 English · [Русский](triage-demo-ru.md)
 
-This local demonstration uses eight fictional Spanish tickets, a managed Ollama runtime, a schema-bound recommendation and an explicit operator decision. The only categories are **Facturación**, **Acceso**, **Soporte técnico** and **Otros**. The model returns exactly `category` and `reason`; the operator may correct the category before saving.
+The crash-proof scenario uses eight fictional Spanish tickets, a managed Ollama runtime, a schema-bound recommendation and an explicit operator decision. The only categories are **Facturación**, **Acceso**, **Soporte técnico** and **Otros**. Its V1 model returns `category` and `reason`. The operator can correct the category before saving. For the separate four-case V2 workflow, see [Run a local meeting](#run-a-local-meeting).
 
 The workflow is `classify → approval → approved → save_ticket`. The condition compares `nodes.approval.result.approved` with literal `true`. A false decision skips the save node. The model has no tools. The save node forwards a trusted, stable key `<run_id>:save_ticket:tool` to the local HTTP destination, which commits a uniquely keyed receipt independently of the workflow checkpoint.
 
 The current [EN/RU video guide (9:34)](agentops-video-guide.md) shows agent creation, workflow setup, human review and saving through the real UI, PostgreSQL and worker. It first uses a customer account with a local managed connection, then switches to a separate legacy administrator account. LLM and provider replies are synthetic; the recording makes no cloud calls and sends no real email or payments. It is silent, with English subtitles selected by default and Russian available in the downloadable player. The worker crash proof below is a separate acceptance scenario; the current video does not perform that crash or assess real-model quality.
+
+## Run a local meeting
+
+The four-case V2 meeting uses Python 3 and Docker Compose on Linux or macOS.
+Run the commands below from the repository root. Preparation builds the
+application and console, pulls the service images and preloads `qwen2.5:3b` in
+Ollama. After preparation, a meeting uses the cached images, model and local
+services.
+
+```sh
+python3 deploy/triage/meeting.py prepare
+python3 deploy/triage/meeting.py start review-01
+python3 deploy/triage/meeting.py status review-01
+```
+
+Open the console URL printed by `start`. Sign in as `demo-operator` with the
+password in `deploy/triage/meetings/review-01/operator-password`. Git ignores
+this private local file. Select **Solicitudes** to open the triage inbox.
+The meeting has its own PostgreSQL database and account. Billing, provider
+connections, knowledge search, helpdesk ingress and the external-operation
+pilot are disabled. Inference and receipt writes use local services.
+
+| Ticket | Fictional request | Operator decision | Receipts |
+| --- | --- | --- | --- |
+| `ES-B02` | A customer received a PDF invoice and wants the XML file. | Confirm **Facturación**. | 1 |
+| `ES-B08` | An Excel export contains only headers. | Choose **Soporte técnico**. Correct **Facturación** if suggested. | 1 |
+| `ES-B19` | The user asks whether to leave something as is or retry, without context. | **Handoff** for clarification. | 0 |
+| `ES-B11` | An advertisement without a support question. | **Reject** with a note. | 0 |
+
+The loader queues each ID once per meeting. Suggested operator actions stay
+out of the prompt. The results show the actual recommendation from the run.
+The protocol test simulates **Facturación** for `ES-B08` to exercise the
+correction. A real model may suggest another category.
+
+If the model exhausts its format repairs, **Revisión manual** displays the
+reason for stopping and lets an authorized operator record a manual handoff.
+The run stays failed and the sink receives no save. Ordinary handoff and
+rejection also skip the save node. Replaying a confirmation with the same
+idempotency key preserves its original decision and receipt.
+
+```sh
+python3 deploy/triage/meeting.py results review-01
+python3 deploy/triage/meeting.py results review-01 --format json
+python3 deploy/triage/meeting.py stop review-01
+```
+
+Results list the model outcome and category, operator decision, final category
+and receipt ID. Restart with the same name to keep the original four runs and
+their history. Use a different name for a fresh database and queue. Stopping
+preserves meeting data. The separate crash proof below uses its existing
+workflow and fixtures.
 
 ## Local setup
 
