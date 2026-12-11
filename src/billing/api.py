@@ -13,14 +13,24 @@ from rest_framework.authentication import TokenAuthentication
 from rest_framework.decorators import action
 from rest_framework.exceptions import APIException, NotFound
 from rest_framework.pagination import LimitOffsetPagination
-from rest_framework.permissions import SAFE_METHODS, BasePermission, IsAdminUser, IsAuthenticated
+from rest_framework.permissions import SAFE_METHODS, IsAuthenticated
 from rest_framework.response import Response
 
-from src.saas.access import effective_owner_id, resolve_workspace
+from src.saas.access import (
+    effective_owner_id,
+    require_workspace_role,
+    resolve_workspace,
+    workspace_for_owner,
+)
 
 from . import services
 from .contracts import MAX_MINOR, BillingError
 from .models import BillingPeriod, Invoice, PaymentReceipt, PlanVersion, Subscription
+from .permissions import (
+    PlatformFinancePermission,
+    PlatformFinanceWritePermission,
+    is_platform_finance_actor,
+)
 
 _MAX_INTEGER = 2**63 - 1
 
@@ -70,11 +80,6 @@ class MinorIntegerField(serializers.IntegerField):
 class BillingPagination(LimitOffsetPagination):
     default_limit = 50
     max_limit = 200
-
-
-class StaffWritePermission(BasePermission):
-    def has_permission(self, request, view):
-        return request.method in SAFE_METHODS or bool(request.user.is_staff)
 
 
 class PlanVersionSerializer(StrictSerializer, serializers.ModelSerializer):
@@ -199,7 +204,7 @@ class PaymentReceiptSerializer(serializers.ModelSerializer):
     def get_fields(self):
         fields = super().get_fields()
         request = self.context.get("request")
-        if request is None or not request.user.is_staff:
+        if request is None or not is_platform_finance_actor(request):
             for field in (
                 "provider",
                 "merchant_account",
@@ -262,13 +267,23 @@ class BillingViewSet(viewsets.GenericViewSet):
             )
         return queryset
 
-    def _owned_current(self, instance, account):
-        if (
-            account.owner_id != effective_owner_id(self.request, "billing_manage")
-            or account.mode != settings.BILLING_MODE
-        ):
+    def _billing_owner_for_update(self):
+        workspace = resolve_workspace(self.request)
+        if workspace is None:
+            return self.request.user.pk
+        # Membership and workspace changes take the same lock. Check the
+        # current role under it before changing a subscription or invoice.
+        current = workspace_for_owner(workspace.owner_id, for_update=True)
+        if current is None or current.pk != workspace.pk:
             raise NotFound()
-        return instance
+        require_workspace_role(current, self.request.user, "billing_manage")
+        return current.owner_id
+
+    def _owned_current(self, account):
+        owner_id = self._billing_owner_for_update()
+        if account.owner_id != owner_id or account.mode != settings.BILLING_MODE:
+            raise NotFound()
+        return owner_id
 
 
 class BillingPlanViewSet(
@@ -276,7 +291,7 @@ class BillingPlanViewSet(
 ):
     queryset = PlanVersion.objects.all().order_by("-created_at", "-id")
     serializer_class = PlanVersionSerializer
-    permission_classes = (IsAuthenticated, StaffWritePermission)
+    permission_classes = (IsAuthenticated, PlatformFinanceWritePermission)
 
     def perform_create(self, serializer):
         try:
@@ -303,12 +318,13 @@ class BillingSubscriptionViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixi
     owner_field = "account__owner"
     mode_field = "account__mode"
 
+    @transaction.atomic
     def create(self, request, *args, **kwargs):
         _enabled()
         values = _input(StartSubscriptionSerializer, request.data)
         period = _service(
             services.start_subscription,
-            owner_id=effective_owner_id(request, "billing_manage"),
+            owner_id=self._billing_owner_for_update(),
             **values,
         )
         return Response(
@@ -316,38 +332,38 @@ class BillingSubscriptionViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixi
         )
 
     @action(detail=True, methods=["post"])
+    @transaction.atomic
     def renew(self, request, pk=None):
         _enabled()
         _input(EmptySerializer, request.data)
         subscription = self.get_object()
-        self._owned_current(subscription, subscription.account)
         period = _service(
             services.renew_subscription,
-            owner_id=effective_owner_id(request, "billing_manage"),
+            owner_id=self._owned_current(subscription.account),
             subscription_id=subscription.pk,
         )
         return Response(BillingPeriodSerializer(period, context=self.get_serializer_context()).data)
 
     @action(detail=True, methods=["post"])
+    @transaction.atomic
     def cancel(self, request, pk=None):
         _input(EmptySerializer, request.data)
         subscription = self.get_object()
-        self._owned_current(subscription, subscription.account)
         subscription = _service(
             services.cancel_subscription,
-            owner_id=effective_owner_id(request, "billing_manage"),
+            owner_id=self._owned_current(subscription.account),
             subscription_id=subscription.pk,
         )
         return Response(self.get_serializer(subscription).data)
 
     @action(detail=True, methods=["post"], url_path="set-overage-limit")
+    @transaction.atomic
     def set_overage_limit(self, request, pk=None):
         values = _input(OverageLimitSerializer, request.data)
         subscription = self.get_object()
-        self._owned_current(subscription, subscription.account)
         subscription = _service(
             services.set_next_overage_limit,
-            owner_id=effective_owner_id(request, "billing_manage"),
+            owner_id=self._owned_current(subscription.account),
             subscription_id=subscription.pk,
             **values,
         )
@@ -365,13 +381,13 @@ class BillingPeriodViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, Bil
     mode_field = "subscription__account__mode"
 
     @action(detail=True, methods=["post"])
+    @transaction.atomic
     def close(self, request, pk=None):
         _input(EmptySerializer, request.data)
         period = self.get_object()
-        self._owned_current(period, period.subscription.account)
         invoice = _service(
             services.issue_overage,
-            owner_id=effective_owner_id(request, "billing_manage"),
+            owner_id=self._owned_current(period.subscription.account),
             period_id=period.pk,
         )
         return Response(InvoiceSerializer(invoice, context=self.get_serializer_context()).data)
@@ -387,7 +403,7 @@ class BillingInvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, Bi
 
     def get_permissions(self):
         if self.action == "record_payment":
-            return [IsAuthenticated(), IsAdminUser()]
+            return [IsAuthenticated(), PlatformFinancePermission()]
         return super().get_permissions()
 
     @action(detail=True, methods=["post"], url_path="record-payment")

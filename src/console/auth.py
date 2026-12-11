@@ -25,6 +25,7 @@ from django.views.decorators.http import require_GET, require_POST
 from rest_framework.authtoken.models import Token
 
 from src.agents.knowledge import search_profile_configured
+from src.billing.permissions import is_platform_finance_account
 
 _MAX_BODY = 20_480
 _LOGIN_WINDOW = 300
@@ -94,7 +95,11 @@ def _session_payload(request):
         }
         if authenticated
         else None,
-        "billing": {"enabled": settings.BILLING_ENABLED, "mode": settings.BILLING_MODE},
+        "billing": {
+            "enabled": settings.BILLING_ENABLED,
+            "mode": settings.BILLING_MODE,
+            "can_attest_payments": authenticated and is_platform_finance_account(user),
+        },
         "environment": "development" if settings.DEBUG else "production",
         "timezone": settings.TIME_ZONE,
         "local_saas": {

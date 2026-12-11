@@ -14,6 +14,7 @@ from openai.types.chat import ChatCompletionToolUnionParam
 from opentelemetry import trace
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
+from src.core.privacy import minimize_model_parameters
 from src.runtimes.clients import close_runtime_clients, runtime_client
 from src.runtimes.schemas import RuntimeSpec
 from src.runtimes.secrets import RuntimeConfigurationError
@@ -408,7 +409,7 @@ async def _create_completion(
     agent_spec: AgentSpec | None = None,
 ) -> tuple[Any, int | None, int]:
     if invocation_context is None:
-        return await client.chat.completions.create(**parameters), None, 0
+        return await client.chat.completions.create(**minimize_model_parameters(parameters)), None, 0
     accounted = unknown = 0
     destinations: list[tuple[str | None, RuntimeSpec | None]] = [(None, runtime)]
     # Once tools have contributed to this conversation, keep it on the original
@@ -790,7 +791,7 @@ class LLMService:
                             if text:
                                 yield text
                     return
-                stream = await client.chat.completions.create(**parameters)
+                stream = await client.chat.completions.create(**minimize_model_parameters(parameters))
                 try:
                     async for chunk in stream:
                         text = _stream_content(chunk)

@@ -2,29 +2,36 @@
 
 import json
 import uuid
+from datetime import timedelta
 
 import httpx
 import pytest
 import pytest_asyncio
+from asgiref.sync import sync_to_async
 from django.contrib.auth import get_user_model
+from django.utils import timezone
 from openai import AsyncOpenAI
 
 import src.agents.llm_service as llm_module
 from src.agents.models import Agent
 from src.agents.tool_registry import ToolRegistry
 from src.runs.executor import WorkflowExecutor
+from src.runs.management.commands.runworker import executor_handler
 from src.runs.models import WorkflowRun
+from src.runs.outbox import OutboxWorker
 from src.runs.schemas import RunCheckpoint
 from src.runs.services import create_run
+from src.saas.services import create_workspace
+from src.trials.models import TrialGrant
 from src.usage import services
 from src.usage.contracts import InvocationContext
-from src.usage.models import LLMInvocation
+from src.usage.models import LLMInvocation, LLMRate
 from src.workflows.models import Workflow
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.django_db(transaction=True)]
 
 
-def completion(*, usage=True, invalid=False):
+def completion(*, usage=True, invalid=False, content="answer"):
     body = {
         "id": "chatcmpl-metered",
         "object": "chat.completion",
@@ -33,7 +40,7 @@ def completion(*, usage=True, invalid=False):
         "choices": [
             {
                 "index": 0,
-                "message": {"role": "assistant", "content": "answer"},
+                "message": {"role": "assistant", "content": content},
                 "finish_reason": "stop",
             }
         ],
@@ -57,8 +64,33 @@ def completion(*, usage=True, invalid=False):
 
 @pytest_asyncio.fixture
 async def run_factory(async_db):
-    async def create(*, max_tokens=32000, checkpoint=None, max_tool_repairs=2, tool_ids=None):
+    async def create(
+        *,
+        max_tokens=32000,
+        checkpoint=None,
+        max_tool_repairs=2,
+        tool_ids=None,
+        prompt="Hello",
+        managed=False,
+        output_schema=None,
+    ):
         owner = await get_user_model().objects.acreate(username=f"engine-{uuid.uuid4()}")
+        if managed:
+            workspace = await sync_to_async(create_workspace)(owner, "Private workspace")
+            now = timezone.now()
+            await TrialGrant.objects.acreate(
+                workspace=workspace,
+                started_by=owner,
+                starts_at=now,
+                ends_at=now + timedelta(days=14),
+            )
+            await LLMRate.objects.acreate(
+                model_name="model",
+                version="fixture",
+                currency="USD",
+                input_per_million=1,
+                output_per_million=1,
+            )
         agent = await Agent.objects.acreate(
             owner=owner,
             name="Metered",
@@ -67,10 +99,13 @@ async def run_factory(async_db):
             system_prompt="Answer briefly",
             tool_ids=tool_ids or [],
         )
+        node = {"id": "ask", "kind": "llm_call", "agent_id": str(agent.pk)}
+        if output_schema is not None:
+            node["output_schema"] = output_schema
         workflow = await Workflow.objects.acreate(
             owner=owner,
             name=f"workflow-{uuid.uuid4()}",
-            nodes=[{"id": "ask", "kind": "llm_call", "agent_id": str(agent.pk)}],
+            nodes=[node],
             edges=[],
             limits={
                 "max_tokens": max_tokens,
@@ -78,7 +113,7 @@ async def run_factory(async_db):
                 "max_tool_repairs": max_tool_repairs,
             },
         )
-        run = await create_run(workflow.pk, {"prompt": "Hello"}, owner)
+        run = await create_run(workflow.pk, {"prompt": prompt}, owner)
         if checkpoint is not None:
             await WorkflowRun.objects.filter(pk=run.pk).aupdate(checkpoint=checkpoint)
         return owner, run
@@ -134,6 +169,41 @@ async def test_real_workflow_records_frozen_owner_and_reported_usage(run_factory
     assert run.checkpoint["usage"]["budget_tokens"] == 10
     assert run.checkpoint["usage"]["total_tokens"] == 10
     assert len(provider[1]) == 1
+
+
+@pytest.mark.parametrize("scope", ["legacy", "managed", "triage"])
+async def test_workflow_privacy_scope_applies_before_provider_dispatch(
+    scope, settings, run_factory, provider
+):
+    settings.LLM_MASK_CONTACTS_FOR_ALL_CALLS = False
+    settings.DEBUG = scope == "managed"
+    settings.LOCAL_SAAS_ENABLED = scope == "managed"
+    prompt = "Contact reporter@example.test at +34 612 345 678."
+    output_schema = {"id": "ticket_classification", "version": 2} if scope == "triage" else None
+    _, run = await run_factory(prompt=prompt, managed=scope == "managed", output_schema=output_schema)
+    if output_schema is not None:
+        provider[0].extend([
+            completion(content='{"outcome":"reporter@example.test"}'),
+            completion(content='{"outcome":"classify","category":"Acceso","reason":"Acceso."}'),
+        ])
+    else:
+        provider[0].append(completion())
+
+    assert await OutboxWorker.process_next_batch(executor_handler, run_ids=[run.pk]) == 1
+    await run.arefresh_from_db()
+
+    assert run.status == "completed"
+    assert run.input_data["prompt"] == prompt
+    assert run.checkpoint["node_states"]["ask"]["history"][0]["content"] == prompt
+    expected_prompt = prompt if scope == "legacy" else "Contact [email] at [phone]."
+    assert len(provider[1]) == (2 if output_schema else 1)
+    for request in provider[1]:
+        messages = json.loads(request.content)["messages"]
+        assert messages[1]["content"] == expected_prompt
+    if output_schema is not None:
+        repair = json.loads(provider[1][1].content)
+        assert "response_format" in repair
+        assert "reporter@example.test" not in provider[1][1].content.decode()
 
 
 async def test_invalid_tool_arguments_still_persist_usage_in_failed_run(run_factory, provider):

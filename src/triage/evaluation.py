@@ -22,6 +22,7 @@ from .schemas import CATEGORIES, StrictContract, TicketClassificationV2
 
 MAX_INPUT_BYTES = 16_000_000
 MAX_TICKETS = 10_000
+DECISIONS = (*CATEGORIES, "handoff", "reject")
 
 
 class EvaluationRow(StrictContract):
@@ -38,7 +39,8 @@ class EvaluationInput(EvaluationRow):
 
 class EvaluationPrediction(EvaluationRow):
     ticket_id: str = Field(min_length=1, max_length=64)
-    output: TicketClassificationV2
+    output: TicketClassificationV2 | None
+    failure: Literal["invalid_model_output"] | None = None
     attempts: int = Field(ge=1, le=100)
     prompt_tokens: int | None = Field(ge=0, le=100_000_000)
     completion_tokens: int | None = Field(ge=0, le=100_000_000)
@@ -47,16 +49,28 @@ class EvaluationPrediction(EvaluationRow):
     @field_validator("cost_usd")
     @classmethod
     def require_finite_cost(cls, value):
-        if value is not None and not re.fullmatch(r"(?:0|[1-9][0-9]{0,8})(?:\.[0-9]{1,12})?", value):
+        if value is not None and not re.fullmatch(
+            r"(?:0|[1-9][0-9]{0,8})(?:\.[0-9]{1,12})?", value
+        ):
             raise ValueError("Cost must be a nonnegative finite decimal string")
         return value
+
+    @model_validator(mode="after")
+    def require_prediction_or_failure(self):
+        if (self.output is None) == (self.failure is None):
+            raise ValueError("Prediction rows must contain a result or a counted output failure")
+        return self
 
 
 class EvaluationMetadata(StrictContract):
     dataset_kind: Literal["synthetic", "customer_approved"]
     model: str = Field(min_length=1, max_length=200)
     prediction_source: Literal["model", "contract_fixture"] = "model"
+    # Ollama version observed while collecting predictions. Older offline reports
+    # can omit it; the commercial gate requires it.
+    model_version: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9.+_-]{0,79}$")
     model_digest: str | None = Field(pattern=r"^(?:sha256:)?[a-f0-9]{64}$")
+    inputs_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     prompt_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     schema_version: Literal[2]
     temperature: float = Field(ge=0, le=2)
@@ -67,7 +81,11 @@ class EvaluationMetadata(StrictContract):
         if self.prediction_source == "model":
             if self.model_digest is None:
                 raise ValueError("Model predictions require an exact model digest")
-        elif self.dataset_kind != "synthetic" or self.model_digest is not None:
+        elif (
+            self.dataset_kind != "synthetic"
+            or self.model_digest is not None
+            or self.model_version is not None
+        ):
             raise ValueError("A contract fixture is synthetic and has no model weight digest")
         return self
 
@@ -153,10 +171,13 @@ def read_regular_bytes(path, *, limit=MAX_INPUT_BYTES) -> bytes:
     return encoded
 
 
-def read_json(path) -> tuple[object, str]:
-    encoded = read_regular_bytes(path)
-    value = json.loads(encoded, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
-    return value, hashlib.sha256(encoded).hexdigest()
+def decode_json(encoded: bytes | bytearray | str):
+    return json.loads(encoded, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
+
+
+def read_json(path, *, limit=MAX_INPUT_BYTES) -> tuple[object, str]:
+    encoded = read_regular_bytes(path, limit=limit)
+    return decode_json(encoded), hashlib.sha256(encoded).hexdigest()
 
 
 def _rows[T: EvaluationRow](model: type[T], values) -> list[T]:
@@ -169,39 +190,49 @@ def _rows[T: EvaluationRow](model: type[T], values) -> list[T]:
     return rows
 
 
-def _metrics(rows, labels, categories, critical_category):
-    confusion = {
-        actual: {predicted: 0 for predicted in (*CATEGORIES, "handoff", "reject")}
-        for actual in CATEGORIES
+def evaluation_inputs(values) -> list[EvaluationInput]:
+    return _rows(EvaluationInput, values)
+
+
+def _decision_metrics(confusion, actual, predicted):
+    tp = sum(confusion[row][column] for row in actual for column in predicted)
+    support = sum(sum(confusion[row].values()) for row in actual)
+    predicted_count = sum(values[column] for values in confusion.values() for column in predicted)
+    return {
+        "support": support,
+        "predicted": predicted_count,
+        "precision": tp / predicted_count if predicted_count else 0.0,
+        "recall": tp / support if support else None,
+        "f1": 2 * tp / (support + predicted_count) if support + predicted_count else 0.0,
     }
+
+
+def _metrics(rows, labels, decisions, critical_category):
+    confusion = {actual: dict.fromkeys((*DECISIONS, "invalid"), 0) for actual in DECISIONS}
     for row in rows:
-        confusion[labels[row.ticket_id]][categories[row.ticket_id]] += 1
-    per_category = {}
-    for category in CATEGORIES:
-        tp = confusion[category][category]
-        support = sum(confusion[category].values())
-        predicted = sum(values[category] for values in confusion.values())
-        precision = tp / predicted if predicted else 0.0
-        recall = tp / support if support else None
-        f1 = 2 * tp / (support + predicted) if support + predicted else 0.0
-        per_category[category] = {
-            "support": support,
-            "precision": precision,
-            "recall": recall,
-            "f1": f1,
-        }
+        confusion[labels[row.ticket_id]][decisions[row.ticket_id]] += 1
+    per_category = {
+        category: _decision_metrics(confusion, (category,), (category,)) for category in CATEGORIES
+    }
+    per_outcome = {
+        "classify": _decision_metrics(confusion, CATEGORIES, CATEGORIES),
+        "handoff": _decision_metrics(confusion, ("handoff",), ("handoff",)),
+        "reject": _decision_metrics(confusion, ("reject",), ("reject",)),
+    }
     total = len(rows)
-    outcomes = Counter(categories[row.ticket_id] for row in rows)
+    outcomes = Counter(decisions[row.ticket_id] for row in rows)
     return {
         "count": total,
         "macro_f1": sum(value["f1"] for value in per_category.values()) / len(CATEGORIES),
-        "accuracy": sum(confusion[category][category] for category in CATEGORIES) / total,
+        "accuracy": sum(confusion[decision][decision] for decision in DECISIONS) / total,
         "handoff_rate": outcomes["handoff"] / total,
         "rejection_rate": outcomes["reject"] / total,
+        "invalid_output_rate": outcomes["invalid"] / total,
         "critical_category": critical_category,
         "critical_recall": per_category[critical_category]["recall"],
         "critical_support": per_category[critical_category]["support"],
         "per_category": per_category,
+        "per_outcome": per_outcome,
         "confusion_matrix": confusion,
     }
 
@@ -216,12 +247,16 @@ def score_evaluation(
     timings=None,
     critical_category="Facturación",
 ) -> dict:
-    rows = _rows(EvaluationInput, inputs)
+    rows = evaluation_inputs(inputs)
     predicted = _rows(EvaluationPrediction, predictions)
     metadata = EvaluationMetadata.model_validate(metadata)
     ids = {row.ticket_id for row in rows}
-    if not isinstance(labels, dict) or set(labels) != ids or set(labels.values()) - set(CATEGORIES):
-        raise ValueError("Held-out labels must cover exactly the evaluation IDs and categories")
+    if (
+        not isinstance(labels, dict)
+        or set(labels) != ids
+        or any(label not in DECISIONS for label in labels.values())
+    ):
+        raise ValueError("Held-out labels must cover exactly the evaluation IDs and decisions")
     if {row.ticket_id for row in predicted} != ids:
         raise ValueError("Predictions must cover exactly the evaluation IDs")
     if critical_category not in CATEGORIES:
@@ -232,12 +267,14 @@ def score_evaluation(
             row.thread_id for row in development
         }:
             raise ValueError("Held-out tickets and threads must be disjoint from development data")
-    choices = {
-        row.ticket_id: row.output.category
-        if row.output.outcome == "classify"
-        else row.output.outcome
-        for row in predicted
-    }
+    choices = {}
+    for row in predicted:
+        if row.output is None:
+            choices[row.ticket_id] = "invalid"
+        elif row.output.outcome == "classify":
+            choices[row.ticket_id] = row.output.category
+        else:
+            choices[row.ticket_id] = row.output.outcome
     baseline = {row.ticket_id: keyword_prediction(row) for row in rows}
     overall = _metrics(rows, labels, choices, critical_category)
     by_language = {
@@ -314,7 +351,7 @@ def score_evaluation(
         "operator_timing": timing_result,
         "illustrative_targets": thresholds,
         "limitations": [
-            "Synthetic data cannot establish real-model or customer pilot quality.",
+            "Synthetic results describe only that benchmark and cannot establish customer pilot quality.",
             "Thread overlap is checked only against the supplied development set.",
             "Operator time, costs and model digest are supplied observations, not independently attested.",
             "All recommendations still require the workflow's recorded human decision before any write.",

@@ -98,9 +98,18 @@ class RunEvent(models.Model):
 class OutboxMessage(models.Model):
     if TYPE_CHECKING:
         run_id: uuid.UUID
+        authorized_by_id: int | None
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     run = models.ForeignKey(WorkflowRun, on_delete=models.CASCADE, related_name="commands")
+    authorized_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="authorized_workflow_commands",
+    )
+    authorization_issued_at = models.DateTimeField(null=True, editable=False)
     topic = models.CharField(max_length=128, db_index=True)
     payload = models.JSONField(default=dict)
     status = models.CharField(

@@ -11,9 +11,10 @@ from rest_framework.authentication import TokenAuthentication
 from rest_framework.decorators import action
 from rest_framework.exceptions import APIException
 from rest_framework.pagination import LimitOffsetPagination
-from rest_framework.permissions import SAFE_METHODS, BasePermission, IsAdminUser, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from src.billing.permissions import PlatformFinancePermission, PlatformFinanceWritePermission
 from src.saas.access import effective_owner_id, resolve_workspace, scope_queryset
 
 from .models import LLMInvocation, LLMRate, OwnerQuota, QuotaWindow
@@ -23,16 +24,6 @@ from .services import reconcile
 class UsagePagination(LimitOffsetPagination):
     default_limit = 50
     max_limit = 200
-
-
-class StaffWritePermission(BasePermission):
-    def has_permission(self, request, view):
-        if request.method in SAFE_METHODS:
-            return True
-        if not request.user.is_staff:
-            return False
-        effective_owner_id(request, "billing_manage")
-        return True
 
 
 class AccountingConfigurationConflict(APIException):
@@ -172,7 +163,7 @@ class LLMInvocationViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, Acc
 
     def get_permissions(self):
         if self.action == "reconcile":
-            return [IsAuthenticated(), IsAdminUser()]
+            return [IsAuthenticated(), PlatformFinancePermission()]
         return super().get_permissions()
 
     @action(detail=True, methods=["post"])
@@ -221,7 +212,7 @@ class OwnerQuotaViewSet(
 ):
     queryset = OwnerQuota.objects.all().order_by("-created_at", "-id")
     serializer_class = OwnerQuotaSerializer
-    permission_classes = (IsAuthenticated, StaffWritePermission)
+    permission_classes = (IsAuthenticated, PlatformFinanceWritePermission)
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -230,12 +221,6 @@ class OwnerQuotaViewSet(
         if resolve_workspace(self.request) is None and self.request.user.is_staff:
             return queryset
         return scope_queryset(queryset, self.request, action="billing_read")
-
-    def perform_create(self, serializer):
-        if resolve_workspace(self.request) is not None:
-            serializer.save(owner_id=effective_owner_id(self.request, "billing_manage"))
-        else:
-            serializer.save()
 
     @transaction.atomic
     def update(self, request, *args, **kwargs):
@@ -295,7 +280,7 @@ class LLMRateViewSet(
 ):
     queryset = LLMRate.objects.all().order_by("-effective_from", "-created_at", "-id")
     serializer_class = LLMRateSerializer
-    permission_classes = (IsAuthenticated, StaffWritePermission)
+    permission_classes = (IsAuthenticated, PlatformFinanceWritePermission)
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -303,11 +288,3 @@ class LLMRateViewSet(
             return queryset
         owner_id = effective_owner_id(self.request, "billing_read")
         return queryset.filter(Q(runtime__owner_id=owner_id) | Q(runtime__isnull=True))
-
-    def perform_create(self, serializer):
-        if resolve_workspace(self.request) is not None:
-            runtime = serializer.validated_data.get("runtime")
-            owner_id = effective_owner_id(self.request, "billing_manage")
-            if runtime is None or runtime.owner_id != owner_id:
-                raise serializers.ValidationError({"runtime": "Select a workspace runtime."})
-        serializer.save()

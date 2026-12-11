@@ -1,6 +1,7 @@
 """Score supplied V2 predictions without sending data to an LLM or helpdesk."""
 
 import hashlib
+import json
 import subprocess
 from pathlib import Path
 
@@ -21,16 +22,28 @@ class Command(BaseCommand):
     help = "Score held-out triage predictions, a keyword baseline, language errors and supplied costs/timings"
 
     def add_arguments(self, parser):
-        for name in ("inputs", "labels", "predictions", "metadata", "prompt-file", "output"):
+        for name in ("inputs", "labels", "prompt-file", "output"):
             parser.add_argument("--" + name, required=True)
+        parser.add_argument("--predictions")
+        parser.add_argument("--metadata")
+        parser.add_argument("--collected", help="Bundle from collect_triage_predictions")
         parser.add_argument("--development-inputs")
         parser.add_argument("--operator-timings")
         parser.add_argument("--critical-category", choices=CATEGORIES, default="Facturación")
+        parser.add_argument(
+            "--commercial-pilot",
+            action="store_true",
+            help="Compute the commercial model qualification checks using the local policy",
+        )
 
     def handle(self, *args, **options):
         files = {}
         values = {}
         try:
+            collected = options.get("collected")
+            supplied = [options.get(name) for name in ("predictions", "metadata")]
+            if (collected and any(supplied)) or (not collected and not all(supplied)):
+                raise ValueError("Provide the collected bundle or predictions and metadata")
             for name in (
                 "inputs",
                 "labels",
@@ -41,6 +54,20 @@ class Command(BaseCommand):
             ):
                 if options.get(name):
                     values[name], files[name] = read_json(options[name])
+            if collected:
+                bundle, files["collected"] = read_json(collected)
+                if not isinstance(bundle, dict) or set(bundle) != {"metadata", "predictions"}:
+                    raise ValueError("The collected bundle is invalid")
+                for name, value in bundle.items():
+                    values[name] = value
+                    encoded = json.dumps(
+                        value,
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                        allow_nan=False,
+                    ).encode()
+                    files[name] = hashlib.sha256(encoded).hexdigest()
             prompt = Path(options["prompt_file"])
             prompt_bytes = read_regular_bytes(prompt, limit=64_000)
             if not prompt_bytes.decode("utf-8").strip():
@@ -51,6 +78,9 @@ class Command(BaseCommand):
                 or values["metadata"].get("prompt_sha256") != prompt_digest
             ):
                 raise ValueError("The prompt digest does not match the declared model evaluation")
+            declared_input = values["metadata"].get("inputs_sha256")
+            if (collected or declared_input is not None) and declared_input != files["inputs"]:
+                raise ValueError("The prediction metadata does not match the input bytes")
             files["prompt"] = prompt_digest
             report = score_evaluation(
                 values["inputs"],
@@ -89,6 +119,10 @@ class Command(BaseCommand):
                 "version": contract.version,
                 "fingerprint": contract.fingerprint,
             }
+            if options["commercial_pilot"]:
+                from src.triage.qualification import assess_pilot_report
+
+                report["commercial_pilot"] = assess_pilot_report(report)
             write_report(options["output"], report)
         except (OSError, ValueError, TypeError, ValidationError):
             raise CommandError(

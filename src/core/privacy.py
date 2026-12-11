@@ -4,10 +4,12 @@ This does not pretend to erase independent providers, search caches, exported
 files or backups. Keep their retention/deletion inventories in the runbook.
 """
 
+import json
 import re
 from datetime import timedelta
 from typing import Any
 
+from django.conf import settings
 from django.db import transaction
 from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
@@ -19,6 +21,85 @@ _EMAIL = re.compile(
 )
 _PHONE = re.compile(r"(?<!\w)\+?\d(?:[ .()-]{0,3}\d){7,14}(?!\w)")
 _TICKET_ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
+_PHONE_FIELDS = frozenset(
+    {"phone", "phonenumber", "mobile", "mobilenumber", "telephone", "telephonenumber", "tel"}
+)
+
+
+def mask_contacts(text: str) -> str:
+    """Mask recognizable email addresses and phone-like numbers, without a lookup table."""
+    return _PHONE.sub("[phone]", _EMAIL.sub("[email]", text))
+
+
+def _mask_json_contacts(value: Any, field: str = "") -> Any:
+    if isinstance(value, str):
+        return mask_contacts(value)
+    if isinstance(value, list):
+        return [_mask_json_contacts(item, field) for item in value]
+    if isinstance(value, dict):
+        masked: dict[str, Any] = {}
+        aliases: dict[str, int] = {}
+        for key, content in value.items():
+            safe_key = mask_contacts(key)
+            if safe_key != key:
+                # Preserve distinct entries when several contact-valued keys mask alike.
+                suffix = aliases.get(safe_key, 0) + 1
+                replacement = safe_key if suffix == 1 else f"{safe_key}#{suffix}"
+                while replacement in value or replacement in masked:
+                    suffix += 1
+                    replacement = f"{safe_key}#{suffix}"
+                aliases[safe_key] = suffix
+                safe_key = replacement
+            masked[safe_key] = _mask_json_contacts(content, key)
+        return masked
+    if type(value) is int and field.lower().replace("-", "").replace("_", "") in _PHONE_FIELDS:
+        return "[phone]" if _PHONE.fullmatch(str(value)) else value
+    return value
+
+
+def _mask_model_text(text: str) -> str:
+    if text.lstrip().startswith(("{", "[", '"')):
+        try:
+            decoded = json.loads(text)
+        except json.JSONDecodeError:
+            pass
+        else:
+            masked = _mask_json_contacts(decoded)
+            if masked != decoded:
+                return json.dumps(masked, ensure_ascii=False)
+            return text
+    return mask_contacts(text)
+
+
+def minimize_model_parameters(
+    parameters: dict[str, Any], *, required: bool = False
+) -> dict[str, Any]:
+    """Mask provider-bound conversation data without changing checkpoints or model contracts."""
+    if not required and not (
+        settings.configured and getattr(settings, "LLM_MASK_CONTACTS_FOR_ALL_CALLS", False)
+    ):
+        return parameters
+    messages = []
+    try:
+        for original in parameters["messages"]:
+            message = dict(original)
+            if message.get("content") is not None:
+                message["content"] = _mask_model_text(message["content"])
+            if message.get("tool_calls"):
+                message["tool_calls"] = [
+                    {
+                        **call,
+                        "function": {
+                            **call["function"],
+                            "arguments": _mask_model_text(call["function"]["arguments"]),
+                        },
+                    }
+                    for call in message["tool_calls"]
+                ]
+            messages.append(message)
+    except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
+        raise ValueError("Model request cannot be safely prepared") from None
+    return {**parameters, "messages": messages}
 
 
 def minimize_ticket_input(payload: dict) -> dict[str, str]:
@@ -39,7 +120,7 @@ def minimize_ticket_input(payload: dict) -> dict[str, str]:
             raise ValueError("Ticket text exceeds the supported bounds")
         if any(ord(char) < 32 and char not in "\r\n\t" for char in value):
             raise ValueError("Ticket text contains unsupported control characters")
-        result[name] = _PHONE.sub("[phone]", _EMAIL.sub("[email]", value))
+        result[name] = mask_contacts(value)
     if not result["text"].strip():
         raise ValueError("Ticket text is required")
     return result
@@ -55,11 +136,82 @@ def _safe_to_erase(run, cutoff) -> bool:
         return False
     if run.commands.filter(status__in=["pending", "processing"]).exists():
         return False
-    if run.external_operations.exclude(state="accepted").exists():
+    if run.external_operations.exclude(
+        state="accepted",
+        lease_token__isnull=True,
+        lease_expires_at__isnull=True,
+        pending_decision__isnull=True,
+    ).exists():
         return False
     if run.llm_invocations.filter(reservation_active=True).exists():
         return False
     return True
+
+
+def erase_locked_run_content(run, *, cutoff, operator):
+    """Clear content inside a caller-owned transaction holding the run row lock."""
+    from src.core.models import ContentErasure
+    from src.runs.models import OutboxMessage, RunEvent, WorkflowRun
+
+    if not transaction.get_connection().in_atomic_block:
+        raise RuntimeError("Run-content erasure requires a transaction")
+    if ContentErasure.objects.filter(run=run).exists() or not _safe_to_erase(run, cutoff):
+        return False
+    ContentErasure.objects.create(run=run, operator=operator, cutoff=cutoff)
+    WorkflowRun.objects.filter(pk=run.pk).update(
+        input_data={},
+        output_data=None,
+        events=[],
+        checkpoint={},
+        workflow_snapshot={},
+        agent_snapshots={},
+        runtime_snapshots={},
+        output_schema_snapshots={},
+    )
+    RunEvent.objects.filter(run_id=run.pk).update(payload={}, context_snapshot=None)
+    # Metadata and globally unique dedupe_key remain untouched.
+    OutboxMessage.objects.filter(run_id=run.pk).filter(
+        Q(status="completed") | Q(status="failed")
+    ).update(payload={}, last_error="")
+    return True
+
+
+def eligible_run_content(runs, cutoff):
+    """Return terminal candidates that still require a lock-time recheck."""
+    from src.runs.models import OutboxMessage
+    from src.side_effects.models import ExternalOperation
+    from src.usage.models import LLMInvocation
+
+    query = runs.filter(
+        status__in=_TERMINAL,
+        updated_at__lt=cutoff,
+        content_erasure__isnull=True,
+        execution_token__isnull=True,
+        lease_expires_at__isnull=True,
+    )
+    query = (
+        query.exclude(
+            Exists(
+                OutboxMessage.objects.filter(
+                    run_id=OuterRef("pk"), status__in=["pending", "processing"]
+                )
+            )
+        )
+        .exclude(
+            Exists(
+                ExternalOperation.objects.filter(run_id=OuterRef("pk")).exclude(
+                    state="accepted",
+                    lease_token__isnull=True,
+                    lease_expires_at__isnull=True,
+                    pending_decision__isnull=True,
+                )
+            )
+        )
+        .exclude(
+            Exists(LLMInvocation.objects.filter(run_id=OuterRef("pk"), reservation_active=True))
+        )
+    )
+    return query
 
 
 def erase_run_content(
@@ -78,9 +230,7 @@ def erase_run_content(
     keys are retained, so retention cannot manufacture a new external operation.
     """
     from src.core.models import ContentErasure
-    from src.runs.models import OutboxMessage, RunEvent, WorkflowRun
-    from src.side_effects.models import ExternalOperation
-    from src.usage.models import LLMInvocation
+    from src.runs.models import WorkflowRun
 
     if type(retention_days) is not int or not 1 <= retention_days <= 36_500:
         raise ValueError("Retention days must be between 1 and 36500")
@@ -91,42 +241,22 @@ def erase_run_content(
     if apply and (operator is None or not operator.is_active or not operator.is_staff):
         raise ValueError("Applying retention requires an active staff operator")
     cutoff = (now or timezone.now()) - timedelta(days=retention_days)
-    query = WorkflowRun.objects.filter(
-        status__in=_TERMINAL,
-        updated_at__lt=cutoff,
-        content_erasure__isnull=True,
-        execution_token__isnull=True,
-        lease_expires_at__isnull=True,
-    )
-    query = (
-        query.exclude(
-            Exists(
-                OutboxMessage.objects.filter(
-                    run_id=OuterRef("pk"), status__in=["pending", "processing"]
-                )
-            )
-        )
-        .exclude(
-            Exists(
-                ExternalOperation.objects.filter(run_id=OuterRef("pk")).exclude(state="accepted")
-            )
-        )
-        .exclude(
-            Exists(LLMInvocation.objects.filter(run_id=OuterRef("pk"), reservation_active=True))
-        )
-    )
+    owner_scope = Q()
     if owner_id is not None:
-        query = query.filter(workflow__owner_id=owner_id)
+        owner_scope = Q(workflow__owner_id=owner_id) & (
+            Q(billing_owner_id=owner_id) | Q(billing_owner_id__isnull=True)
+        )
+    query = eligible_run_content(WorkflowRun.objects.filter(owner_scope), cutoff)
     ids = list(query.order_by("updated_at", "id").values_list("id", flat=True)[:limit])
     eligible: list[str] = []
     erased: list[str] = []
     protected = 0
     for run_id in ids:
         with transaction.atomic():
-            run = WorkflowRun.objects.select_for_update().get(pk=run_id)
+            run = WorkflowRun.objects.select_for_update().filter(owner_scope, pk=run_id).first()
             if (
-                ContentErasure.objects.filter(run=run).exists()
-                or (owner_id is not None and run.workflow.owner_id != owner_id)
+                run is None
+                or ContentErasure.objects.filter(run=run).exists()
                 or not _safe_to_erase(run, cutoff)
             ):
                 protected += 1
@@ -134,22 +264,7 @@ def erase_run_content(
             eligible.append(str(run.pk))
             if not apply:
                 continue
-            ContentErasure.objects.create(run=run, operator=operator, cutoff=cutoff)
-            WorkflowRun.objects.filter(pk=run.pk).update(
-                input_data={},
-                output_data=None,
-                events=[],
-                checkpoint={},
-                workflow_snapshot={},
-                agent_snapshots={},
-                runtime_snapshots={},
-                output_schema_snapshots={},
-            )
-            RunEvent.objects.filter(run_id=run.pk).update(payload={}, context_snapshot=None)
-            # Metadata and globally unique dedupe_key remain untouched.
-            OutboxMessage.objects.filter(run_id=run.pk).filter(
-                Q(status="completed") | Q(status="failed")
-            ).update(payload={}, last_error="")
+            erase_locked_run_content(run, cutoff=cutoff, operator=operator)
             erased.append(str(run.pk))
     return {
         "scope": "run_content_only",

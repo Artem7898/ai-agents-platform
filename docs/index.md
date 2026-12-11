@@ -20,6 +20,7 @@ for local setup and API examples.
 - [Security roadmap audit](audits/security-roadmap-2026-12-09.md) records implemented controls, acceptance evidence and external prerequisites.
 - [Dependency and image checks](security-dependency-checks.md) covers pinned components, scans and their scope.
 - [Production security operations](security-operations.md) covers database roles, host configuration and recovery rehearsal.
+- [Commercial pilot security report](commercial-pilot-security.md) covers the customer-facing control review and acceptance checks.
 - [SQL query safety](sql-query-safety.md) covers the static SQL check and database object permissions.
 - [Knowledge access](knowledge-security.md) covers owner-scoped search profiles and bounded responses.
 - [Data retention](data-retention.md) covers diagnostics without user content, minimization and run-content erasure.
@@ -42,6 +43,7 @@ for local setup and API examples.
 
 ## Triage and external operations
 
+- [Supervised commercial pilot](commercial-pilot.md) covers model admission and how to measure operator and financial outcomes.
 - [Ticket triage demo](triage-demo.md) walks through the demo and worker-crash proof.
 - [Operator queue and team grants](triage-operator-queue.md) covers stable queues, explicit grants and live revocation.
 - [Triage V2 and evaluation](triage-v2-evaluation.md) covers independent outcomes and evaluation on held-out data.

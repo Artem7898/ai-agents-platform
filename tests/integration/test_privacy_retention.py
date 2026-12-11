@@ -189,6 +189,38 @@ def test_owner_scope_and_batch_limit_do_not_select_other_owner(stored):
     assert result["eligible"] == [str(run.pk)] and result["examined"] == 1
 
 
+def test_owner_scope_rechecks_frozen_billing_owner_under_lock(stored, monkeypatch):
+    owner, workflow, run, _, _ = stored
+    other = get_user_model().objects.create_user(username="frozen-owner")
+    WorkflowRun.objects.filter(pk=run.pk).update(billing_owner=other)
+    legacy = WorkflowRun.objects.create(workflow=workflow, status="completed")
+    WorkflowRun.objects.filter(pk=legacy.pk).update(updated_at=timezone.now() - timedelta(days=89))
+
+    preview = erase_run_content(retention_days=30, owner_id=owner.pk, limit=1)
+    assert preview["eligible"] == [str(legacy.pk)]
+
+    select_for_update = QuerySet.select_for_update
+
+    def change_attribution_before_lock(query, *args, **kwargs):
+        if query.model is WorkflowRun:
+            WorkflowRun.objects.filter(pk=legacy.pk).update(billing_owner=other)
+        return select_for_update(query, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(QuerySet, "select_for_update", change_attribution_before_lock)
+        scoped = erase_run_content(retention_days=30, owner_id=owner.pk, apply=True, operator=owner)
+    assert scoped["examined"] == scoped["protected"] == 1
+    assert scoped["erased"] == []
+    assert not ContentErasure.objects.exists()
+
+    WorkflowRun.objects.filter(pk=legacy.pk).update(billing_owner=None)
+    scoped = erase_run_content(retention_days=30, owner_id=owner.pk, apply=True, operator=owner)
+    assert scoped["erased"] == [str(legacy.pk)]
+
+    all_owners = erase_run_content(retention_days=30, apply=True, operator=owner)
+    assert all_owners["erased"] == [str(run.pk)]
+
+
 def test_erasure_failure_rolls_back_tombstone_run_and_events(stored, monkeypatch):
     owner, _, run, event, _ = stored
     original = QuerySet.update

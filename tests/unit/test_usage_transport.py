@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -134,6 +135,71 @@ async def test_explicit_retries_have_one_reservation_per_http_attempt(
     assert SECRET not in stored
     assert "Private instructions" not in stored
     assert all(row.dispatched for row in ledger)
+
+
+async def test_scoped_completion_masks_each_retry_before_metered_dispatch(
+    agent, context, ledger, provider
+):
+    requests = []
+
+    def handler(request):
+        assert request.headers["authorization"] == f"Bearer {SECRET}"
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            return httpx.Response(503, json={"error": {"message": "Unavailable"}})
+        return httpx.Response(200, json=completion())
+
+    provider(handler)
+    await LLMService().generate_with_tools(
+        agent, "Reply to persona@example.test", invocation_context=replace(context, mask_contacts=True)
+    )
+
+    assert len(requests) == len(ledger) == 2
+    for request, row in zip(requests, ledger, strict=True):
+        assert request["messages"][-1]["content"] == "Reply to [email]"
+        expected = transport.estimate_tokens(request, 1024)
+        assert row.arguments["estimated_tokens"] == expected
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_pilot_rejection_settles_an_unsent_attempt_before_provider_dispatch(
+    agent, context, ledger, provider, settings, monkeypatch, streaming
+):
+    from src.triage import qualification
+
+    requests = []
+    settings.TRIAGE_COMMERCIAL_PILOT_ENABLED = True
+    context = replace(context, node_id="classify", mask_contacts=True)
+
+    async def refuse(invocation, parameters, _client, *, runtime_id):
+        assert invocation == context
+        assert runtime_id is None
+        assert parameters["messages"][-1]["content"] == "Contact [email]"
+        assert len(ledger) == 1 and not ledger[0].dispatched
+        raise qualification.PilotQualificationError()
+
+    monkeypatch.setattr(qualification, "verify_pilot_dispatch", refuse)
+
+    def reply(request):
+        requests.append(request)
+        return httpx.Response(200, json=completion())
+
+    provider(reply)
+    service = LLMService()
+    prompt = "Contact persona@example.test"
+    with pytest.raises(qualification.PilotQualificationError):
+        if streaming:
+            async for _ in service.stream_raw(agent, prompt, invocation_context=context):
+                pytest.fail("A rejected attempt must yield no chunks")
+        else:
+            await service.generate_with_tools(agent, prompt, invocation_context=context)
+
+    assert requests == []
+    assert len(ledger) == 1
+    assert not ledger[0].dispatched
+    assert ledger[0].final["status"] == "failed"
+    assert ledger[0].final["usage"] is None
+    assert ledger[0].final["provider_request_id"] is None
 
 
 @pytest.mark.parametrize("status, attempts", [(401, 1), (403, 1), (400, 1), (429, 3), (503, 3)])
@@ -386,6 +452,37 @@ def sse(*, usage=True):
             }
         )
     return "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        ("legacy", "Call +34 612 345 678"),
+        ("explicit", "Call [phone]"),
+        ("managed", "Call [phone]"),
+    ],
+)
+async def test_stream_masks_the_outbound_prompt_for_enabled_scope(
+    agent, context, ledger, provider, settings, mode, expected
+):
+    requests = []
+    settings.LLM_MASK_CONTACTS_FOR_ALL_CALLS = mode == "explicit"
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, text=sse(), headers={"content-type": "text/event-stream"})
+
+    provider(handler)
+    invocation = replace(context, mask_contacts=True) if mode == "managed" else None
+    assert [
+        text
+        async for text in LLMService().stream_raw(
+            agent, "Call +34 612 345 678", invocation_context=invocation
+        )
+    ] == ["hello"]
+    assert len(requests) == 1
+    assert requests[0]["messages"][-1]["content"] == expected
+    assert len(ledger) == (mode == "managed")
 
 
 async def test_stream_consumes_empty_choice_usage_chunk(agent, context, ledger, provider):

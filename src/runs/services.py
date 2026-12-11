@@ -6,11 +6,12 @@ import uuid
 from typing import Any
 
 from asgiref.sync import sync_to_async
-from django.contrib.auth import get_user_model
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
 from django.db import IntegrityError, transaction
 from django.db.models import Max
+from django.utils import timezone
 
+from src.accounts.revocation import AccountAccessRevoked, account_is_active, lock_active_accounts
 from src.agents.models import Agent
 from src.agents.schemas import AgentStatus
 from src.agents.tool_registry import ToolRegistry
@@ -133,8 +134,7 @@ def create_run_sync(
         workflow = query.get(pk=workflow_id)
         # Serialize with explicit enrollment before deciding legacy vs managed.
         # A run cannot fall through the gap in the grandfather snapshot.
-        if getattr(workflow, "owner_id") is not None:
-            get_user_model().objects.select_for_update().get(pk=getattr(workflow, "owner_id"))
+        lock_active_accounts(getattr(workflow, "owner_id"), user.pk)
         from src.saas.access import (
             record_command_authorization,
             record_run_scope,
@@ -160,6 +160,9 @@ def create_run_sync(
         output_schemas = OutputSchemaRegistry.snapshot_for_nodes(spec.nodes)
         snapshots = _agent_snapshots(spec, workflow)
         runtimes = snapshot_run_runtimes(snapshots, getattr(workflow, "owner_id"))
+        from src.triage.qualification import PILOT_REPORT_PAYLOAD_FIELD, require_pilot_workflow
+
+        qualification_digest = require_pilot_workflow(spec, snapshots, runtimes)
         admit_create(getattr(workflow, "owner_id"))
         try:
             # A savepoint lets a concurrent unique-key conflict be resolved without
@@ -180,10 +183,14 @@ def create_run_sync(
                     status=RunStatus.PENDING.value,
                 )
                 record_run_scope(run, user=user, workspace=workspace)
+                payload = {"run_id": str(run.pk)}
+                if qualification_digest is not None:
+                    payload[PILOT_REPORT_PAYLOAD_FIELD] = qualification_digest
                 command = OutboxMessage.objects.create(
                     run=run,
+                    authorized_by=user,
                     topic="run_workflow",
-                    payload={"run_id": str(run.pk)},
+                    payload=payload,
                     dedupe_key=dedupe_key,
                 )
                 record_command_authorization(command, user, action="runs_execute")
@@ -221,6 +228,10 @@ def _existing_resume(
 def enqueue_resume(
     run_id: uuid.UUID, human_input: dict[str, Any], user: Any, *, idempotency_key: str | None = None
 ) -> WorkflowRun:
+    # Approval transactions for different runs may execute concurrently. Stamp
+    # the authorization before reading live accounts so a suspension during
+    # enqueue cannot turn an earlier approval into a fresh one at insert time.
+    issued_at = timezone.now()
     _require_user(user)
     from src.api.limits import validate_command_size
 
@@ -233,6 +244,9 @@ def enqueue_resume(
         query = WorkflowRun.objects.select_for_update().select_related("workflow")
         run = query.get(pk=run_id)
         _check_visible(run, user)
+        account_ids = {run.workflow.owner_id, user.pk} - {None}
+        if any(not account_is_active(user_id, issued_at=issued_at) for user_id in account_ids):
+            raise AccountAccessRevoked("An active account is required")
         from src.saas.access import (
             authorize_run_actor,
             record_command_authorization,
@@ -291,7 +305,9 @@ def enqueue_resume(
             with transaction.atomic():
                 command = OutboxMessage.objects.create(
                     run=run,
+                    authorized_by=user,
                     topic="resume_workflow",
+                    authorization_issued_at=issued_at,
                     dedupe_key=supplied_key or auto_key,
                     payload={
                         "run_id": str(run.pk),

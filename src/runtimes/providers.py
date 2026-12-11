@@ -8,7 +8,7 @@ Credentials and untrusted provider error bodies are never returned to callers.
 import asyncio
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -530,6 +530,7 @@ async def discover_models(
     api_key: str | SecretStr,
     *,
     extra_headers: Mapping[str, Any] | None = None,
+    before_request: Callable[[], Awaitable[None]] | None = None,
 ) -> list[dict[str, Any]]:
     base = _endpoint(provider_id, base_url)
     headers = build_provider_headers(provider_id, api_key, extra_headers)
@@ -543,6 +544,8 @@ async def discover_models(
             async with httpx.AsyncClient(
                 timeout=REQUEST_TIMEOUT_SECONDS, follow_redirects=False
             ) as client:
+                if before_request is not None:
+                    await before_request()
                 payload = await _request_json(
                     client, "GET", base + "/models", headers=headers, maximum=MAX_CATALOG_BYTES
                 )
@@ -616,6 +619,7 @@ async def probe_connection(
     *,
     extra_headers: Mapping[str, Any] | None = None,
     requested_capabilities: Mapping[str, bool] | None = None,
+    before_request: Callable[[], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     """Verify authentication with fictional data; never execute a proposed tool."""
     provider = get_provider(provider_id)
@@ -655,6 +659,8 @@ async def probe_connection(
 
     async def complete(client, messages, **kwargs):
         nonlocal request_count
+        if before_request is not None:
+            await before_request()
         request_count += 1
         return await _request_json(
             client,

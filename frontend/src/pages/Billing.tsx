@@ -145,7 +145,11 @@ const number = (value: number) => new Intl.NumberFormat("en").format(value);
 
 export default function Billing() {
   const { session } = useSession();
-  const { workspace } = useWorkspace();
+  const { workspace, can } = useWorkspace();
+  const canReadBilling = can("billing_read");
+  const canManageBilling = can("billing_manage");
+  const canAttestPayment =
+    !workspace && session.billing.can_attest_payments === true;
   const [plans, setPlans] = useState<Plan[]>([]);
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
   const [periods, setPeriods] = useState<Period[]>([]);
@@ -175,6 +179,7 @@ export default function Billing() {
   });
 
   useEffect(() => {
+    if (!canReadBilling) return;
     const controller = new AbortController();
     setLoading(true);
     setError("");
@@ -221,7 +226,7 @@ export default function Billing() {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [revision, invoiceOffset, paymentOffset]);
+  }, [canReadBilling, revision, invoiceOffset, paymentOffset]);
 
   const subscription = subscriptions.find(
     (item) =>
@@ -240,9 +245,10 @@ export default function Billing() {
       new Date(period.ends_at).getTime() > now,
   );
   const enabled = Boolean(session?.billing?.enabled);
-  const isStaff = Boolean(session?.user?.is_staff);
 
   function openAction(next: Action) {
+    if (!(next.kind === "payment" ? canAttestPayment : canManageBilling))
+      return;
     setAction(next);
     setFormError("");
     setConfirmed(false);
@@ -263,7 +269,11 @@ export default function Billing() {
   }
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!action) return;
+    if (
+      !action ||
+      !(action.kind === "payment" ? canAttestPayment : canManageBilling)
+    )
+      return;
     setSaving(true);
     setFormError("");
     try {
@@ -349,6 +359,7 @@ export default function Billing() {
 
   async function lookupInvoice(event: FormEvent) {
     event.preventDefault();
+    if (!canAttestPayment) return;
     setError("");
     setNotice("");
     if (
@@ -383,6 +394,20 @@ export default function Billing() {
       setLookupLoading(false);
     }
   }
+
+  if (!canReadBilling)
+    return (
+      <div className="as-page">
+        <PageHeader title="Subscription & billing" />
+        <Card>
+          <EmptyState
+            icon={CreditCard}
+            title="Billing access required"
+            description="Contact your workspace owner for access to billing."
+          />
+        </Card>
+      </div>
+    );
 
   const actionTitle = !action
     ? ""
@@ -476,7 +501,11 @@ export default function Billing() {
                   <div className="as-button-row">
                     <Button
                       variant="secondary"
-                      disabled={!enabled || subscription.cancel_at_period_end}
+                      disabled={
+                        !canManageBilling ||
+                        !enabled ||
+                        subscription.cancel_at_period_end
+                      }
                       onClick={() =>
                         openAction({ kind: "renew", subscription })
                       }
@@ -485,7 +514,9 @@ export default function Billing() {
                     </Button>
                     <Button
                       variant="ghost"
-                      disabled={subscription.cancel_at_period_end}
+                      disabled={
+                        !canManageBilling || subscription.cancel_at_period_end
+                      }
                       onClick={() =>
                         openAction({ kind: "cancel", subscription })
                       }
@@ -527,6 +558,7 @@ export default function Billing() {
                   </p>
                   <Button
                     variant="secondary"
+                    disabled={!canManageBilling}
                     onClick={() =>
                       openAction({ kind: "cap", subscription, plan })
                     }
@@ -599,7 +631,7 @@ export default function Billing() {
             <section>
               <div className="as-section-heading">
                 <h2>Choose a plan</h2>
-                {isStaff && (
+                {canAttestPayment && (
                   <a
                     className="as-text-link"
                     href="/admin/billing/planversion/"
@@ -650,7 +682,7 @@ export default function Billing() {
                         </ul>
                         <Button
                           variant="primary"
-                          disabled={!enabled}
+                          disabled={!canManageBilling || !enabled}
                           onClick={() =>
                             openAction({ kind: "subscribe", plan: item })
                           }
@@ -671,7 +703,7 @@ export default function Billing() {
               )}
             </section>
           )}
-          {isStaff && (
+          {canAttestPayment && (
             <Card>
               <details className="as-admin-payment">
                 <summary>
@@ -774,7 +806,7 @@ export default function Billing() {
                               )}
                             </td>
                             <td>
-                              {isStaff &&
+                              {canAttestPayment &&
                                 invoice.status === "open" &&
                                 invoice.amount_minor > 0 && (
                                   <Button
@@ -870,7 +902,9 @@ export default function Billing() {
                             <td>
                               {period.closed_at ? (
                                 <Badge status="completed">Closed</Badge>
-                              ) : ended && period.paid_at ? (
+                              ) : ended &&
+                                period.paid_at &&
+                                canManageBilling ? (
                                 <Button
                                   variant="secondary"
                                   onClick={() =>

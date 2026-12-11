@@ -14,7 +14,8 @@ from django.db import transaction
 from django.db.models import F, Q
 from pydantic import Field, StrictBool, field_validator
 
-from src.runs.models import RunEvent, WorkflowRun
+from src.accounts.revocation import account_is_active
+from src.runs.models import OutboxMessage, RunEvent, WorkflowRun
 
 from .models import TriageAssignment, TriageMembership, TriageReviewDecision, TriageTeam
 from .schemas import StrictContract, TicketCategory
@@ -167,6 +168,14 @@ def record_manual_handoff(run, user):
     return _review_event(run, MANUAL_HANDOFF_EVENT, {"actor_id": user.pk, "action": "handoff"})
 
 
+def record_review_revocation(run, decision):
+    _review_event(
+        run,
+        "triage_review_revoked",
+        {"decision_id": str(decision.pk), "actor_id": decision.actor_id},
+    )
+
+
 @sync_to_async(thread_sensitive=True)
 def authorize_queued_decision(run_id, payload):
     """A revoked queued decision is consumed without resuming or writing.
@@ -181,8 +190,20 @@ def authorize_queued_decision(run_id, payload):
             if not is_triage_run(run):
                 return True
             owner = run.workflow.owner
+            command = (
+                OutboxMessage.objects.filter(run=run, execution_token=run.execution_token).first()
+                if run.execution_token is not None
+                else None
+            )
+            issued_at = (
+                command.authorization_issued_at or command.created_at
+                if command is not None
+                else run.created_at
+            )
             allowed = (
-                owner is not None and owner.is_active and run.billing_owner_id in {None, owner.pk}
+                owner is not None
+                and run.billing_owner_id in {None, owner.pk}
+                and account_is_active(owner.pk, issued_at=issued_at)
             )
             if not allowed:
                 _review_event(
@@ -200,21 +221,25 @@ def authorize_queued_decision(run_id, payload):
             raise ValueError("Invalid triage review authorization") from None
         if decision.input_hash != _input_hash(payload.get("human_input")):
             raise ValueError("Triage review input does not match its authorization")
+        issued_at = (
+            OutboxMessage.objects.filter(pk=decision.command_id)
+            .values_list("authorization_issued_at", flat=True)
+            .first()
+            or decision.created_at
+        )
         allowed = True
         try:
             assignment = require_review_access(run, decision.actor, lock=True)
             allowed = (
                 decision.owner_id == run.workflow.owner_id
                 and (assignment.pk if assignment is not None else None) == decision.assignment_id
+                and account_is_active(decision.actor_id, issued_at=issued_at)
+                and account_is_active(decision.owner_id, issued_at=issued_at)
             )
         except ObjectDoesNotExist:
             allowed = False
         if not allowed:
-            _review_event(
-                run,
-                "triage_review_revoked",
-                {"decision_id": str(decision.pk), "actor_id": decision.actor_id},
-            )
+            record_review_revocation(run, decision)
         return allowed
 
 

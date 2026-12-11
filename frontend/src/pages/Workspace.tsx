@@ -31,6 +31,7 @@ const roles = {
 };
 export default function WorkspacePage() {
   const { enabled, workspace, refresh, can } = useWorkspace();
+  const canManageBillingRole = workspace?.role === "owner";
   const [name, setName] = useState("");
   const [enroll, setEnroll] = useState(false);
   const [members, setMembers] = useState<Member[]>([]);
@@ -260,7 +261,11 @@ export default function WorkspacePage() {
                     <select
                       aria-label={`Rol de ${member.username}`}
                       value={member.role}
-                      disabled={busy || member.role === "owner"}
+                      disabled={
+                        busy ||
+                        member.role === "owner" ||
+                        (member.role === "billing" && !canManageBillingRole)
+                      }
                       onChange={(event) =>
                         update(member, {
                           role: event.target.value as Member["role"],
@@ -271,23 +276,27 @@ export default function WorkspacePage() {
                         <option
                           value={value}
                           key={value}
-                          disabled={value === "owner"}
+                          disabled={
+                            value === "owner" ||
+                            (value === "billing" && !canManageBillingRole)
+                          }
                         >
                           {label}
                         </option>
                       ))}
                     </select>
-                    {member.role !== "owner" && (
-                      <Button
-                        variant={member.active ? "danger" : "secondary"}
-                        disabled={busy}
-                        onClick={() =>
-                          update(member, { active: !member.active })
-                        }
-                      >
-                        {member.active ? "Revocar" : "Reactivar"}
-                      </Button>
-                    )}
+                    {member.role !== "owner" &&
+                      (member.role !== "billing" || canManageBillingRole) && (
+                        <Button
+                          variant={member.active ? "danger" : "secondary"}
+                          disabled={busy}
+                          onClick={() =>
+                            update(member, { active: !member.active })
+                          }
+                        >
+                          {member.active ? "Revocar" : "Reactivar"}
+                        </Button>
+                      )}
                   </div>
                 ))
               )}
@@ -308,7 +317,11 @@ export default function WorkspacePage() {
                     onChange={(event) => setRole(event.target.value)}
                   >
                     {Object.entries(roles)
-                      .filter(([value]) => value !== "owner")
+                      .filter(
+                        ([value]) =>
+                          value !== "owner" &&
+                          (value !== "billing" || canManageBillingRole),
+                      )
                       .map(([value, label]) => (
                         <option value={value} key={value}>
                           {label}

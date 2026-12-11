@@ -130,8 +130,8 @@ def assert_run_entitlement(run):
         assert_run_execution_actor(run)
         if workspace is None:
             return AccessGrant()
-    except PermissionDenied:
-        raise TrialPolicyHold("workspace_execution_revoked") from None
+    except PermissionDenied as error:
+        raise TrialPolicyHold(getattr(error, "code", "workspace_execution_revoked")) from None
     return assert_owner_entitlement(workspace.owner_id)
 
 
@@ -143,8 +143,8 @@ def assert_original_trial_dispatch(run, trial):
         require_local_saas()
         workspace = workspace_for_run(run, for_update=True)
         assert_run_execution_actor(run)
-    except PermissionDenied:
-        raise TrialPolicyHold("workspace_execution_revoked") from None
+    except PermissionDenied as error:
+        raise TrialPolicyHold(getattr(error, "code", "workspace_execution_revoked")) from None
     if (
         not _managed(workspace)
         or not workspace.active
@@ -290,16 +290,19 @@ def command_capacity_available(run, command):
 
 @transaction.atomic
 def resume_access_sync(run_id, user, *, idempotency_key=None):
+    from src.accounts.revocation import AccountAccessRevoked, lock_active_accounts
     from src.runs.models import OutboxMessage, RunEvent, WorkflowRun
     from src.runs.services import _append_status, _check_visible
     from src.saas.access import (
         authorize_run_actor,
         record_command_authorization,
+        require_command_account_access,
         workspace_for_run,
     )
 
     run = WorkflowRun.objects.select_for_update().select_related("workflow").get(pk=run_id)
     _check_visible(run, user)
+    lock_active_accounts(run.workflow.owner_id, user.pk)
     authorize_run_actor(run, user, action="runs_resume")
     if workspace_for_run(run, for_update=True) is not None:
         assert_owner_entitlement(run.billing_owner_id)
@@ -309,6 +312,13 @@ def resume_access_sync(run_id, user, *, idempotency_key=None):
             run=run, dedupe_key=f"access:{run.pk}:{digest}"[:128]
         ).first()
         if existing is not None:
+            return run
+        if RunEvent.objects.filter(
+            run=run,
+            event_type="status_changed",
+            payload__access_request_digest=digest,
+            payload__actor_id=user.pk,
+        ).exists():
             return run
     if run.status != "waiting_access" or run.cancel_requested:
         raise TrialPolicyHold("run_not_waiting_access")
@@ -339,8 +349,34 @@ def resume_access_sync(run_id, user, *, idempotency_key=None):
         topic = "run_workflow"
         payload = {"run_id": str(run.pk)}
     digest = hashlib.sha256(str(idempotency_key or uuid.uuid4()).encode()).hexdigest()
+    if topic == "resume_workflow":
+        from src.saas.models import SaasCommandAuthorization
+        from src.triage.access import record_review_revocation
+        from src.triage.models import TriageReviewDecision
+
+        decision = TriageReviewDecision.objects.filter(command_id=previous.pk).first()
+        actor_id = SaasCommandAuthorization.objects.filter(command=previous).values_list(
+            "actor_id", flat=True
+        ).first() or (decision.actor_id if decision is not None else None)
+        try:
+            require_command_account_access(previous, actor_id=actor_id)
+        except AccountAccessRevoked:
+            # A restored account can reopen the node for a fresh decision.
+            if decision is not None:
+                record_review_revocation(run, decision)
+            run.status = "waiting_human"
+            run.save(update_fields=["status", "updated_at"])
+            _append_status(
+                run,
+                run.status,
+                reason="access_restored_approval_required",
+                access_request_digest=digest,
+                actor_id=user.pk,
+            )
+            return run
     command = OutboxMessage.objects.create(
         run=run,
+        authorized_by=user,
         topic=topic,
         payload=payload,
         attempts=previous.attempts,
@@ -359,11 +395,18 @@ resume_access = sync_to_async(resume_access_sync, thread_sensitive=True)
 @transaction.atomic
 def trial_status(workspace, user):
     from src.accounts.services import identity_is_verified
-    from src.saas.access import local_saas_enabled, workspace_for_owner
+    from src.saas.access import (
+        ROLE_ACTIONS,
+        local_saas_enabled,
+        require_workspace_role,
+        workspace_for_owner,
+    )
 
     workspace = workspace_for_owner(workspace.owner_id, for_update=True)
     if not _managed(workspace):
         return {"state": "legacy", "can_start": False, "can_execute": True}
+    membership = require_workspace_role(workspace, user, "workspace_read")
+    show_cost = "billing_read" in ROLE_ACTIONS[membership.role]
     trial = _lock_trial(workspace)
     denial = _trial_denial(trial)
     paid = _paid_period(workspace.owner_id)
@@ -393,7 +436,20 @@ def trial_status(workspace, user):
             ("concurrent_commands", "concurrent_command_limit", 1),
             ("platform_cost_minor", "platform_cost_limit_minor", 500),
         )
+        if key != "platform_cost_minor" or show_cost
     }
+    usage = {
+        "runs": trial.accepted_runs if trial else 0,
+        "calls": trial.used_calls if trial else 0,
+        "reserved_calls": trial.reserved_calls if trial else 0,
+        "tokens": trial.used_tokens if trial else 0,
+        "reserved_tokens": trial.reserved_tokens if trial else 0,
+    }
+    if show_cost:
+        usage.update(
+            platform_cost_minor=minor(trial.used_platform_cost) if trial else 0,
+            reserved_platform_cost_minor=minor(trial.reserved_platform_cost) if trial else 0,
+        )
     return {
         "workspace_id": str(workspace.pk),
         "state": state,
@@ -418,13 +474,5 @@ def trial_status(workspace, user):
         "local_verification": True,
         "reason": None if paid else denial,
         "limits": limits,
-        "usage": {
-            "runs": trial.accepted_runs if trial else 0,
-            "calls": trial.used_calls if trial else 0,
-            "reserved_calls": trial.reserved_calls if trial else 0,
-            "tokens": trial.used_tokens if trial else 0,
-            "reserved_tokens": trial.reserved_tokens if trial else 0,
-            "platform_cost_minor": minor(trial.used_platform_cost) if trial else 0,
-            "reserved_platform_cost_minor": minor(trial.reserved_platform_cost) if trial else 0,
-        },
+        "usage": usage,
     }

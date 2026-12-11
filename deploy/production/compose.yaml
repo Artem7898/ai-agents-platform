@@ -1,0 +1,78 @@
+# An operator-managed TLS proxy connects to the host's loopback port.
+# PostgreSQL, Redis and secret stores are provided privately by the deployment.
+x-app: &app
+  image: ${APP_IMAGE:?Set APP_IMAGE to a verified immutable image reference}
+  pull_policy: never
+  user: "10001:10001"
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  restart: unless-stopped
+  environment:
+    DJANGO_SETTINGS_MODULE: config.settings.prod_compose
+    APP_IMAGE_REF: ${APP_IMAGE:?}
+    APP_RELEASE_SHA: ${APP_RELEASE_SHA:-}
+    SECRET_KEY: ${SECRET_KEY:?Set a securely generated production SECRET_KEY}
+    DATABASE_URL: ${APP_DATABASE_URL:?Set the restricted application DATABASE_URL with TLS}
+    REDIS_URL: ${REDIS_URL:?Set the authenticated Redis TLS URL}
+    ALLOWED_HOSTS: ${ALLOWED_HOSTS:?Set the JSON list of exact public hostnames}
+    CSRF_TRUSTED_ORIGINS: ${CSRF_TRUSTED_ORIGINS:?Set the JSON list of public HTTPS origins}
+    TRUST_PROXY_HEADERS: "true"
+    SECURE_SSL_REDIRECT: "true"
+    PGSSLROOTCERT: /etc/ssl/certs/ca-certificates.crt
+    FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-}
+    OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    LLM_ALLOWED_BASE_URLS: ${LLM_ALLOWED_BASE_URLS:-["https://api.openai.com/v1"]}
+    LLM_RUNTIME_SECRETS: ${LLM_RUNTIME_SECRETS:-}
+    LLM_MASK_CONTACTS_FOR_ALL_CALLS: "true"
+    LOCAL_SAAS_ENABLED: "false"
+    BILLING_ENABLED: "false"
+    DEMO_TRIAGE_ENABLED: "false"
+    HELPDESK_LOCAL_ENABLED: "false"
+    SIDE_EFFECTS_ENABLED: "false"
+    TRIAGE_COMMERCIAL_PILOT_ENABLED: "false"
+
+services:
+  web:
+    <<: *app
+    command:
+      - sh
+      - -ec
+      - |
+        python manage.py deployment_security_report --process-label web --fail-on-unsafe-role
+        python manage.py migrate --check --noinput
+        exec uvicorn config.asgi:application --host 0.0.0.0 --port 8000
+    ports:
+      - "127.0.0.1:${APP_LOOPBACK_PORT:-18080}:8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import json, os
+          from urllib.request import ProxyHandler, Request, build_opener
+          headers = {"Host": json.loads(os.environ["ALLOWED_HOSTS"])[0],
+                     "X-Forwarded-Proto": "https"}
+          request = Request("http://127.0.0.1:8000/ready/", headers=headers)
+          with build_opener(ProxyHandler({})).open(request, timeout=3) as response:
+              assert json.load(response) == {"status": "ready", "database": True}
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    <<: *app
+    command:
+      - sh
+      - -ec
+      - |
+        python manage.py deployment_security_report --process-label worker --fail-on-unsafe-role
+        python manage.py migrate --check --noinput
+        exec python manage.py runworker
+    stop_signal: SIGINT

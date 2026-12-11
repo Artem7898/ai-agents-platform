@@ -101,7 +101,11 @@ remains the actual person making the request.
 The console uses `X-Workspace-ID` for selected context. The server checks active
 membership, action and object ownership. Removing the header does not remove an
 owner's managed enrollment. Workspace administration never grants `is_staff`.
-Manual payment attestation remains a platform staff operation.
+Only the workspace owner can grant, change or revoke the billing role, including
+through invitations. In a selected workspace, platform staff use the selected
+membership's finance permissions. Payment attestation, usage reconciliation and
+quota, rate and plan changes require an active staff account operating without a
+workspace context.
 
 New managed runs retain immutable workspace scope and command-actor evidence.
 The worker checks live membership again before execution. Runs present at an
@@ -139,6 +143,9 @@ hold until reconciliation. Platform-funded cloud attempts require an explicit
 known USD rate; unknown cost is not treated as zero. BYOK upstream cost belongs
 to the customer's provider account, while platform request/token limits and the
 deadline still apply. Local Ollama attempts remain counted.
+Trial status exposes platform spend, cost reservations and the cost limit only
+to roles with billing read access. Other members can still see operational
+trial status and usage counts.
 
 The workflow-definition limit applies to creation. Explicit enrollment does not
 delete an existing owner's definitions or retroactively disable their historic

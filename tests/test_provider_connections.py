@@ -147,6 +147,25 @@ def test_create_is_owner_scoped_unverified_and_never_persists_key(identities, st
         assert "secret_ref" not in response.content.decode()
 
 
+def test_suspension_during_model_probe_cannot_enable_runtime_after_reactivation(
+    identities, store, monkeypatch
+):
+    from src.accounts.revocation import suspend_account
+
+    owner, client = identities["alice"]
+    body = create(client)
+
+    def suspend_and_restore():
+        suspend_account(owner.pk)
+        get_user_model().objects.filter(pk=owner.pk).update(is_active=True)
+
+    patch_probe(monkeypatch, callback=suspend_and_restore)
+    response = client.post(f"{BASE}{body['id']}/test/", {"model": "fast-small"}, format="json")
+    assert response.status_code == 403
+    connection = ProviderConnection.objects.select_related("runtime").get(pk=body["id"])
+    assert connection.status == "unchecked" and not connection.runtime.enabled
+
+
 @pytest.mark.parametrize("actor", ["bob", "staff"])
 def test_even_staff_cannot_read_or_modify_another_users_key(identities, store, actor):
     connection = create(identities["alice"][1])

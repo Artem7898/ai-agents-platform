@@ -14,6 +14,7 @@ import {
 import { api } from "../lib/api";
 import { useWorkspace } from "../lib/workspace";
 import { useSession } from "../lib/session";
+import { AccountDeletion } from "../components/AccountDeletion";
 import {
   Badge,
   Button,
@@ -506,6 +507,7 @@ export default function Settings() {
               arguments or runtime names.
             </p>
           </Card>
+          <AccountDeletion />
         </section>
       )}
       {tab === "runtimes" && (

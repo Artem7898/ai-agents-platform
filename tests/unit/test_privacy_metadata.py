@@ -10,7 +10,7 @@ import pytest
 import structlog
 
 from src.core.logging import MetadataLogFormatter, configure_logging, sanitize_metadata
-from src.core.privacy import minimize_ticket_input
+from src.core.privacy import minimize_model_parameters, minimize_ticket_input
 
 MARKER = "PRIVATE_TICKET_MARKER_72e095"
 
@@ -117,6 +117,55 @@ def test_ticket_minimization_strips_unapproved_fields_and_masks_contacts():
     assert "612" not in value["text"]
     assert MARKER not in str(value)
     assert "[email]" in value["text"] and "[phone]" in value["text"]
+
+
+def test_model_minimization_handles_serialized_tool_inputs_and_outputs_without_mutation():
+    arguments = {"lookup": ["josé@example.test", {"phone": 2025550147}], "limit": 25}
+    result = {
+        "josé@example.test": "+44 7700 900077",
+        "other@example.test": "Useful context",
+        "[email]": "Unrelated value",
+    }
+    parameters = {
+        "model": "fixed-model",
+        "messages": [
+            {"role": "system", "content": "Redact owner@example.test"},
+            {"role": "user", "content": "My number is +34 612 345 678"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "lookup", "arguments": json.dumps(arguments)},
+                }],
+            },
+            {"role": "tool", "content": json.dumps(result), "tool_call_id": "call_1"},
+        ],
+        "response_format": {"type": "json_schema", "json_schema": {"name": "registered"}},
+    }
+    original = json.dumps(parameters)
+
+    outbound = minimize_model_parameters(parameters, required=True)
+
+    assert json.dumps(parameters) == original
+    assert outbound["model"] == "fixed-model"
+    assert outbound["response_format"] == parameters["response_format"]
+    system, user, assistant, tool = outbound["messages"]
+    assert system["content"] == "Redact [email]"
+    assert user["content"] == "My number is [phone]"
+    call = assistant["tool_calls"][0]
+    assert call["id"] == tool["tool_call_id"] == "call_1"
+    assert call["function"]["name"] == "lookup"
+    assert json.loads(call["function"]["arguments"]) == {
+        "lookup": ["[email]", {"phone": "[phone]"}],
+        "limit": 25,
+    }
+    assert json.loads(tool["content"]) == {
+        "[email]#2": "[phone]",
+        "[email]#3": "Useful context",
+        "[email]": "Unrelated value",
+    }
 
 
 @pytest.mark.parametrize(

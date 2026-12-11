@@ -128,6 +128,20 @@ describe("local trial access UX", () => {
     });
     expect(mocks.refresh).toHaveBeenCalledOnce();
   });
+  it("omits redacted cost without treating it as zero spend", async () => {
+    await render();
+    expect(container.textContent).toContain(
+      "Presupuesto de modelos de la plataforma",
+    );
+    delete mocks.status!.limits.platform_cost_minor;
+    delete mocks.status!.usage.platform_cost_minor;
+    delete mocks.status!.usage.reserved_platform_cost_minor;
+    await render();
+    expect(container.textContent).not.toContain(
+      "Presupuesto de modelos de la plataforma",
+    );
+    expect(container.textContent).toContain("Tokens declarados");
+  });
   it("does not offer trial activation to a nonowner", async () => {
     mocks.role = "admin";
     await render();
