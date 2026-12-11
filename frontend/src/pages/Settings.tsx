@@ -11,7 +11,8 @@ import {
   Trash2,
   UserRound,
 } from "lucide-react";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
+import { useI18n } from "../lib/i18n";
 import { useWorkspace } from "../lib/workspace";
 import { useSession } from "../lib/session";
 import { AccountDeletion } from "../components/AccountDeletion";
@@ -77,12 +78,33 @@ const blankRuntime: RuntimeForm = {
   enabled: true,
   capabilities,
 };
-const message = (error: unknown) =>
-  error instanceof Error
-    ? error.message
-    : "The request could not be completed.";
+function message(error: unknown) {
+  if (error instanceof ApiError) {
+    const data = error.data;
+    const code =
+      data && typeof data === "object" && "code" in data ? data.code : null;
+    if (code === "password_invalid")
+      return "Check the current password and the requirements for the new password.";
+    if (code === "invalid_profile")
+      return "Check your profile fields and try again.";
+    if (error.status === 401) return "Sign in again to continue.";
+    if (error.status === 403)
+      return "You do not have permission to change these settings.";
+    if (error.status === 404)
+      return "The requested runtime is no longer available.";
+    if (error.status === 409)
+      return "The action conflicts with the current runtime state.";
+    if (error.status === 400 || error.status === 422)
+      return "Check the settings and try again.";
+    if (error.status === 429) return "Too many attempts. Try again later.";
+    if (error.status === 0)
+      return "Unable to reach the server. Check your connection and try again.";
+  }
+  return "The request could not be completed.";
+}
 
 export default function Settings() {
+  const { t, locale } = useI18n();
   const { session, refresh } = useSession();
   const { workspace, can } = useWorkspace();
   const canManageRuntimes =
@@ -297,14 +319,20 @@ export default function Settings() {
   return (
     <div className="as-page">
       <PageHeader
-        title="Settings"
-        description="Manage your profile, account security and approved model connections."
+        title={t("Settings")}
+        description={t(
+          "Manage your profile, account security and approved model connections.",
+        )}
       />
-      <div className="as-tabs" role="tablist" aria-label="Settings sections">
+      <div
+        className="as-tabs"
+        role="tablist"
+        aria-label={t("Settings sections")}
+      >
         {[
-          { id: "profile", label: "Profile", icon: UserRound },
-          { id: "security", label: "Security", icon: LockKeyhole },
-          { id: "runtimes", label: "LLM runtimes", icon: Server },
+          { id: "profile", label: t("Profile"), icon: UserRound },
+          { id: "security", label: t("Security"), icon: LockKeyhole },
+          { id: "runtimes", label: t("LLM runtimes"), icon: Server },
         ].map((item) => (
           <button
             key={item.id}
@@ -322,10 +350,10 @@ export default function Settings() {
       {notice && (
         <div className="as-success" role="status">
           <CheckCircle2 size={17} />
-          {notice}
+          {t(notice)}
         </div>
       )}
-      {error && <ErrorNotice message={error} />}
+      {error && <ErrorNotice message={t(error)} />}
       {tab === "profile" && (
         <section
           id="settings-profile"
@@ -335,7 +363,7 @@ export default function Settings() {
           <Card>
             <div className="as-card-title">
               <UserRound size={20} />
-              <h2>Your profile</h2>
+              <h2>{t("Your profile")}</h2>
             </div>
             <form className="as-form" onSubmit={saveProfile}>
               <div className="as-profile-heading">
@@ -352,12 +380,12 @@ export default function Settings() {
                   </strong>
                   <small>
                     {user?.is_staff
-                      ? "Workspace administrator"
-                      : "Workspace member"}
+                      ? t("Workspace administrator")
+                      : t("Workspace member")}
                   </small>
                 </div>
               </div>
-              <Field label="Username">
+              <Field label={t("Username")}>
                 <input
                   className="as-input"
                   value={user?.username ?? ""}
@@ -365,7 +393,7 @@ export default function Settings() {
                 />
               </Field>
               <div className="as-form-row">
-                <Field label="First name">
+                <Field label={t("First name")}>
                   <input
                     className="as-input"
                     autoComplete="given-name"
@@ -374,7 +402,7 @@ export default function Settings() {
                     onChange={(event) => setFirstName(event.target.value)}
                   />
                 </Field>
-                <Field label="Last name">
+                <Field label={t("Last name")}>
                   <input
                     className="as-input"
                     autoComplete="family-name"
@@ -386,7 +414,7 @@ export default function Settings() {
               </div>
               <div>
                 <Button type="submit" variant="primary" disabled={saving}>
-                  {saving ? "Saving…" : "Save profile"}
+                  {saving ? t("Saving…") : t("Save profile")}
                 </Button>
               </div>
             </form>
@@ -394,38 +422,48 @@ export default function Settings() {
           <Card>
             <div className="as-card-title">
               <ShieldCheck size={20} />
-              <h2>Workspace access</h2>
+              <h2>{t("Workspace access")}</h2>
             </div>
             <p className="as-copy">
-              Your session is protected with a browser-only session cookie.
-              Agent credentials stay on the server.
+              {t(
+                "Your session is protected with a browser-only session cookie. Agent credentials stay on the server.",
+              )}
             </p>
             <dl className="as-definition-list">
               <div>
-                <dt>Role</dt>
-                <dd>{user?.is_staff ? "Administrator" : "Member"}</dd>
+                <dt>{t("Role")}</dt>
+                <dd>{user?.is_staff ? t("Administrator") : t("Member")}</dd>
               </div>
               <div>
-                <dt>Billing environment</dt>
-                <dd>{session?.billing?.mode ?? "Unavailable"}</dd>
+                <dt>{t("Billing environment")}</dt>
+                <dd>
+                  {t(
+                    session?.billing
+                      ? session.billing.mode === "test"
+                        ? "Test"
+                        : "Live"
+                      : "Unavailable",
+                  )}
+                </dd>
               </div>
               <div>
-                <dt>Access scope</dt>
+                <dt>{t("Access scope")}</dt>
                 <dd>
                   {user?.is_staff
-                    ? "Administrative resource access"
-                    : "Your own resources"}
+                    ? t("Administrative resource access")
+                    : t("Your own resources")}
                 </dd>
               </div>
             </dl>
             {user?.is_staff && (
               <a className="as-text-link" href="/admin/auth/user/">
-                Manage user accounts in admin →
+                {t("Manage user accounts in admin →")}
               </a>
             )}
             <p className="as-note">
-              Contact your administrator to provision accounts or change
-              workspace permissions.
+              {t(
+                "Contact your administrator to provision accounts or change workspace permissions.",
+              )}
             </p>
           </Card>
         </section>
@@ -439,10 +477,10 @@ export default function Settings() {
           <Card>
             <div className="as-card-title">
               <KeyRound size={20} />
-              <h2>Change password</h2>
+              <h2>{t("Change password")}</h2>
             </div>
             <form className="as-form" onSubmit={changePassword}>
-              <Field label="Current password">
+              <Field label={t("Current password")}>
                 <input
                   className="as-input"
                   type="password"
@@ -452,7 +490,7 @@ export default function Settings() {
                   onChange={(event) => setOldPassword(event.target.value)}
                 />
               </Field>
-              <Field label="New password">
+              <Field label={t("New password")}>
                 <input
                   className="as-input"
                   type="password"
@@ -462,7 +500,7 @@ export default function Settings() {
                   onChange={(event) => setNewPassword(event.target.value)}
                 />
               </Field>
-              <Field label="Confirm new password">
+              <Field label={t("Confirm new password")}>
                 <input
                   className="as-input"
                   type="password"
@@ -473,12 +511,13 @@ export default function Settings() {
                 />
               </Field>
               <p className="as-note">
-                Use a unique password. Changing it signs out other sessions and
-                revokes existing API tokens.
+                {t(
+                  "Use a unique password. Changing it signs out other sessions and revokes existing API tokens.",
+                )}
               </p>
               <div>
                 <Button type="submit" variant="primary" disabled={saving}>
-                  {saving ? "Updating…" : "Update password"}
+                  {saving ? t("Updating…") : t("Update password")}
                 </Button>
               </div>
             </form>
@@ -486,25 +525,26 @@ export default function Settings() {
           <Card>
             <div className="as-card-title">
               <ShieldCheck size={20} />
-              <h2>Credential handling</h2>
+              <h2>{t("Credential handling")}</h2>
             </div>
             <div className="as-security-points">
               <p>
                 <CheckCircle2 size={18} />
-                API tokens are not stored in browser storage.
+                {t("API tokens are not stored in browser storage.")}
               </p>
               <p>
                 <CheckCircle2 size={18} />
-                Changes require a valid CSRF-protected session.
+                {t("Changes require a valid CSRF-protected session.")}
               </p>
               <p>
                 <CheckCircle2 size={18} />
-                Provider keys are resolved by server-side secret aliases.
+                {t("Provider keys are resolved by server-side secret aliases.")}
               </p>
             </div>
             <p className="as-note">
-              Never paste model provider keys into agent instructions, tool
-              arguments or runtime names.
+              {t(
+                "Never paste model provider keys into agent instructions, tool arguments or runtime names.",
+              )}
             </p>
           </Card>
           <AccountDeletion />
@@ -515,17 +555,19 @@ export default function Settings() {
           <Card>
             <div className="as-card-heading">
               <div>
-                <h2>Model connections</h2>
+                <h2>{t("Model connections")}</h2>
                 <p>
-                  Approved endpoints and explicitly verified model capabilities.
+                  {t(
+                    "Approved endpoints and explicitly verified model capabilities.",
+                  )}
                 </p>
                 <Link className="subtle-link" to="/connections">
-                  Connect your provider key or account
+                  {t("Connect your provider key or account")}
                 </Link>
               </div>
               {canManageRuntimes && (
                 <Button variant="primary" onClick={() => openEditor()}>
-                  <Plus size={16} /> Add runtime
+                  <Plus size={16} /> {t("Add runtime")}
                 </Button>
               )}
             </div>
@@ -538,14 +580,14 @@ export default function Settings() {
                 <table className="as-data-table">
                   <thead>
                     <tr>
-                      <th>Runtime</th>
-                      <th>Profile</th>
-                      <th>Models</th>
-                      <th>Status</th>
-                      <th>Revision</th>
+                      <th>{t("Runtime")}</th>
+                      <th>{t("Profile")}</th>
+                      <th>{t("Models")}</th>
+                      <th>{t("Status")}</th>
+                      <th>{t("Revision")}</th>
                       {canManageRuntimes && (
                         <th>
-                          <span className="as-sr-only">Actions</span>
+                          <span className="as-sr-only">{t("Actions")}</span>
                         </th>
                       )}
                     </tr>
@@ -564,7 +606,7 @@ export default function Settings() {
                             {
                               openai: "OpenAI",
                               ollama: "Ollama",
-                              openai_compatible: "OpenAI compatible",
+                              openai_compatible: t("OpenAI compatible"),
                             }[runtime.profile]
                           }
                         </td>
@@ -580,14 +622,18 @@ export default function Settings() {
                             <div className="as-table-actions">
                               <button
                                 className="as-icon-button"
-                                aria-label={`Edit ${runtime.name}`}
+                                aria-label={t("Edit {name}", {
+                                  name: runtime.name,
+                                })}
                                 onClick={() => openEditor(runtime)}
                               >
                                 <Pencil size={16} />
                               </button>
                               <button
                                 className="as-icon-button as-destructive"
-                                aria-label={`Delete ${runtime.name}`}
+                                aria-label={t("Delete {name}", {
+                                  name: runtime.name,
+                                })}
                                 onClick={() => {
                                   setDeleting(runtime);
                                   setFormError("");
@@ -606,19 +652,25 @@ export default function Settings() {
             ) : (
               <EmptyState
                 icon={Server}
-                title="No managed runtimes yet"
+                title={t("No managed runtimes yet")}
                 description={
                   canManageRuntimes
-                    ? "Add an approved endpoint and a server-side secret alias to connect a model."
-                    : "Your administrator can assign a model connection to your account."
+                    ? t(
+                        "Add an approved endpoint and a server-side secret alias to connect a model.",
+                      )
+                    : t(
+                        "Your administrator can assign a model connection to your account.",
+                      )
                 }
               />
             )}
             <div className="as-pagination">
               <span>
                 {error
-                  ? "List unavailable"
-                  : `${runtimeCount} runtime${runtimeCount === 1 ? "" : "s"}`}
+                  ? t("List unavailable")
+                  : t("Runtimes: {count}", {
+                      count: new Intl.NumberFormat(locale).format(runtimeCount),
+                    })}
               </span>
               <div>
                 <Button
@@ -628,14 +680,14 @@ export default function Settings() {
                     setRuntimeOffset((value) => Math.max(0, value - 20))
                   }
                 >
-                  Previous
+                  {t("Previous")}
                 </Button>
                 <Button
                   variant="secondary"
                   disabled={runtimeOffset + 20 >= runtimeCount || loading}
                   onClick={() => setRuntimeOffset((value) => value + 20)}
                 >
-                  Next
+                  {t("Next")}
                 </Button>
               </div>
             </div>
@@ -643,26 +695,27 @@ export default function Settings() {
           <div className="as-info-banner">
             <ShieldCheck size={19} />
             <p>
-              Provider keys are never shown here. Endpoint allowlists and secret
-              bindings are configured by the server operator. Changing or
-              disabling a runtime affects subsequent calls, including resumed
-              workflows.
+              {t(
+                "Provider keys are never shown here. Endpoint allowlists and secret bindings are configured by the server operator. Changing or disabling a runtime affects subsequent calls, including resumed workflows.",
+              )}
             </p>
           </div>
         </section>
       )}
       {editor && (
         <Modal
-          title={editor === "new" ? "Add model runtime" : "Edit model runtime"}
+          title={
+            editor === "new" ? t("Add model runtime") : t("Edit model runtime")
+          }
           onClose={() => {
             if (!saving) setEditor(null);
           }}
           wide
         >
           <form className="as-form" onSubmit={saveRuntime}>
-            {formError && <ErrorNotice message={formError} />}
+            {formError && <ErrorNotice message={t(formError)} />}
             <div className="as-form-row">
-              <Field label="Runtime name">
+              <Field label={t("Runtime name")}>
                 <input
                   className="as-input"
                   required
@@ -672,12 +725,12 @@ export default function Settings() {
                     setForm({ ...form, name: event.target.value })
                   }
                   autoFocus
-                  placeholder="Production model endpoint"
+                  placeholder={t("Production model endpoint")}
                 />
               </Field>
               <Field
-                label="Owner user ID"
-                hint="The runtime must belong to the agent’s owner."
+                label={t("Owner user ID")}
+                hint={t("The runtime must belong to the agent’s owner.")}
               >
                 <input
                   className="as-input"
@@ -692,7 +745,7 @@ export default function Settings() {
               </Field>
             </div>
             <div className="as-form-row">
-              <Field label="Provider profile">
+              <Field label={t("Provider profile")}>
                 <select
                   className="as-select"
                   value={form.profile}
@@ -713,10 +766,12 @@ export default function Settings() {
                 >
                   <option value="openai">OpenAI</option>
                   <option value="ollama">Ollama</option>
-                  <option value="openai_compatible">OpenAI compatible</option>
+                  <option value="openai_compatible">
+                    {t("OpenAI compatible")}
+                  </option>
                 </select>
               </Field>
-              <Field label="Status">
+              <Field label={t("Status")}>
                 <select
                   className="as-select"
                   value={form.enabled ? "enabled" : "disabled"}
@@ -727,14 +782,16 @@ export default function Settings() {
                     })
                   }
                 >
-                  <option value="enabled">Enabled</option>
-                  <option value="disabled">Disabled</option>
+                  <option value="enabled">{t("Enabled")}</option>
+                  <option value="disabled">{t("Disabled")}</option>
                 </select>
               </Field>
             </div>
             <Field
-              label="API base URL"
-              hint="The endpoint must be approved by the server’s URL policy."
+              label={t("API base URL")}
+              hint={t(
+                "The endpoint must be approved by the server’s URL policy.",
+              )}
             >
               <input
                 className="as-input"
@@ -749,11 +806,11 @@ export default function Settings() {
               />
             </Field>
             <Field
-              label="Secret alias"
+              label={t("Secret alias")}
               hint={
                 editor === "new"
-                  ? "A configured server-side alias, never an API key."
-                  : "Leave blank to keep the existing secret binding."
+                  ? t("A configured server-side alias, never an API key.")
+                  : t("Leave blank to keep the existing secret binding.")
               }
             >
               <input
@@ -769,8 +826,10 @@ export default function Settings() {
               />
             </Field>
             <Field
-              label="Allowed models"
-              hint="Exact, unique model identifiers, separated by commas or new lines."
+              label={t("Allowed models")}
+              hint={t(
+                "Exact, unique model identifiers, separated by commas or new lines.",
+              )}
             >
               <textarea
                 className="as-textarea as-monospace"
@@ -784,20 +843,24 @@ export default function Settings() {
               />
             </Field>
             <fieldset className="as-fieldset">
-              <legend>Verified capabilities</legend>
+              <legend>{t("Verified capabilities")}</legend>
               <p className="as-note">
-                Enable a feature only after testing this exact provider and
-                model.
+                {t(
+                  "Enable a feature only after testing this exact provider and model.",
+                )}
               </p>
               <div className="as-capability-grid">
                 {(
                   [
-                    { key: "tools", label: "Tool calls" },
-                    { key: "structured_outputs", label: "Structured output" },
-                    { key: "streaming", label: "Streaming" },
-                    { key: "usage", label: "Token usage" },
-                    { key: "strict_tools", label: "Strict tool schemas" },
-                    { key: "temperature", label: "Temperature" },
+                    { key: "tools", label: t("Tool calls") },
+                    {
+                      key: "structured_outputs",
+                      label: t("Structured output"),
+                    },
+                    { key: "streaming", label: t("Streaming") },
+                    { key: "usage", label: t("Token usage") },
+                    { key: "strict_tools", label: t("Strict tool schemas") },
+                    { key: "temperature", label: t("Temperature") },
                   ] as const
                 ).map((item) => (
                   <label key={item.key}>
@@ -813,7 +876,7 @@ export default function Settings() {
                 ))}
               </div>
             </fieldset>
-            <Field label="Output token limit parameter">
+            <Field label={t("Output token limit parameter")}>
               <select
                 className="as-select"
                 value={form.capabilities.token_limit_parameter}
@@ -841,10 +904,10 @@ export default function Settings() {
                 disabled={saving}
                 onClick={() => setEditor(null)}
               >
-                Cancel
+                {t("Cancel")}
               </Button>
               <Button type="submit" variant="primary" disabled={saving}>
-                {saving ? "Saving…" : "Save runtime"}
+                {saving ? t("Saving…") : t("Save runtime")}
               </Button>
             </div>
           </form>
@@ -852,31 +915,35 @@ export default function Settings() {
       )}
       {deleting && (
         <Modal
-          title="Delete runtime?"
+          title={t("Delete runtime?")}
           onClose={() => {
             if (!saving) setDeleting(null);
           }}
         >
           <div className="as-form">
             <p>
-              Delete <strong>{deleting.name}</strong>? A runtime assigned to an
-              agent is protected and cannot be deleted.
+              {t(
+                "Delete {name}? A runtime assigned to an agent is protected and cannot be deleted.",
+                {
+                  name: deleting.name,
+                },
+              )}
             </p>
-            {formError && <ErrorNotice message={formError} />}
+            {formError && <ErrorNotice message={t(formError)} />}
             <div className="as-modal-actions">
               <Button
                 variant="secondary"
                 disabled={saving}
                 onClick={() => setDeleting(null)}
               >
-                Keep runtime
+                {t("Keep runtime")}
               </Button>
               <Button
                 variant="danger"
                 disabled={saving}
                 onClick={removeRuntime}
               >
-                {saving ? "Deleting…" : "Delete runtime"}
+                {saving ? t("Deleting…") : t("Delete runtime")}
               </Button>
             </div>
           </div>

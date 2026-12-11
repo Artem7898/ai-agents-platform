@@ -25,6 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { translate, useI18n } from "../lib/i18n";
 import { useWorkspace } from "../lib/workspace";
 import { useSession } from "../lib/session";
 import { useNewRun } from "../lib/run-dialog";
@@ -116,19 +117,20 @@ const KINDS: Record<
     icon: ShieldCheck,
   },
 };
-const OPS = [
-  "eq",
-  "ne",
-  "gt",
-  "gte",
-  "lt",
-  "lte",
-  "in",
-  "not_in",
-  "truthy",
-  "falsy",
-  "exists",
-];
+const OP_LABELS: Record<string, string> = {
+  eq: "Equal to",
+  ne: "Different from",
+  gt: "Greater than",
+  gte: "Greater than or equal to",
+  lt: "Less than",
+  lte: "Less than or equal to",
+  in: "In the list",
+  not_in: "Outside the list",
+  truthy: "Truthy",
+  falsy: "Falsy",
+  exists: "Exists",
+};
+const OPS = Object.keys(OP_LABELS);
 const LIMITS: Record<string, [number, number]> = {
   max_steps: [1, 10000],
   max_duration_seconds: [Number.MIN_VALUE, 3600],
@@ -141,10 +143,32 @@ const LIMITS: Record<string, [number, number]> = {
 };
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 const pretty = (value: unknown) => JSON.stringify(value, null, 2);
+type Translator = ReturnType<typeof useI18n>["t"];
+type MessageValues = Record<string, string | number>;
+
+class WorkflowEditorError extends Error {
+  constructor(
+    readonly source: string,
+    readonly values: MessageValues,
+    readonly detail?: string,
+  ) {
+    super(translate("en", source, detail ? { ...values, detail } : values));
+  }
+
+  localized(t: Translator) {
+    return t(
+      this.source,
+      this.detail ? { ...this.values, detail: t(this.detail) } : this.values,
+    );
+  }
+}
+
 const message = (error: unknown) =>
   error instanceof Error
-    ? error.message
-    : "The operation could not be completed.";
+    ? error
+    : new Error("The operation could not be completed.");
+const localizedError = (error: Error, t: Translator) =>
+  error instanceof WorkflowEditorError ? error.localized(t) : t(error.message);
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const uuid = (value: unknown, version?: 4) =>
@@ -156,8 +180,8 @@ const uuid = (value: unknown, version?: 4) =>
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
       value,
     ));
-const emptyDraft = (): Draft => ({
-  name: "Untitled workflow",
+const emptyDraft = (name: string): Draft => ({
+  name,
   version: 1,
   nodes: [],
   edges: [],
@@ -217,20 +241,28 @@ function assertJsonTree(value: unknown) {
   }
 }
 
+function parseEditorJson(text: string, error: string | Error): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw typeof error === "string" ? new Error(error) : error;
+  }
+}
+
 /** Client feedback complements the server's authoritative schema and access checks. */
-export function validateDraft(draft: Draft): string | null {
+function draftError(draft: Draft): Error | null {
   if (!draft.name.trim() || draft.name.length > 256)
-    return "Enter a workflow name between 1 and 256 characters.";
+    return new Error("Enter a workflow name between 1 and 256 characters.");
   if (!Number.isInteger(draft.version) || draft.version < 1)
-    return "Version must be a positive integer.";
+    return new Error("Version must be a positive integer.");
   if (
     !Array.isArray(draft.nodes) ||
     !draft.nodes.length ||
     draft.nodes.length > 1000
   )
-    return "Add between 1 and 1,000 nodes before saving.";
+    return new Error("Add between 1 and 1,000 nodes before saving.");
   if (!Array.isArray(draft.edges) || draft.edges.length > 10000)
-    return "A workflow supports up to 10,000 connections.";
+    return new Error("A workflow supports up to 10,000 connections.");
   const nodes = new Map<string, Node>();
   for (const node of draft.nodes) {
     if (
@@ -238,14 +270,21 @@ export function validateDraft(draft: Draft): string | null {
       typeof node.id !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(node.id)
     )
-      return "Every node needs a unique ID using letters, numbers, underscores or hyphens.";
-    if (nodes.has(node.id)) return `Node IDs must be unique: ${node.id}.`;
+      return new Error(
+        "Every node needs a unique ID using letters, numbers, underscores or hyphens.",
+      );
+    if (nodes.has(node.id))
+      return new WorkflowEditorError("Node IDs must be unique: {node}.", {
+        node: node.id,
+      });
     if (
       typeof node.kind !== "string" ||
       !Object.hasOwn(KINDS, node.kind) ||
       !object(node.config)
     )
-      return "Each node needs a supported kind and a JSON-object configuration.";
+      return new Error(
+        "Each node needs a supported kind and a JSON-object configuration.",
+      );
     if (
       Object.keys(node).some(
         (key) =>
@@ -259,14 +298,25 @@ export function validateDraft(draft: Draft): string | null {
           ].includes(key),
       )
     )
-      return "Nodes contain an unsupported field. Layout coordinates are not workflow data.";
+      return new Error(
+        "Nodes contain an unsupported field. Layout coordinates are not workflow data.",
+      );
     if (node.kind === "llm_call" && !uuid(node.agent_id, 4))
-      return `Choose an agent for ${node.id}.`;
+      return new WorkflowEditorError("Choose an agent for {node}.", {
+        node: node.id,
+      });
     if (node.kind === "tool_exec" && !uuid(node.tool_id))
-      return `Choose a registered tool for ${node.id}.`;
+      return new WorkflowEditorError("Choose a registered tool for {node}.", {
+        node: node.id,
+      });
     if (node.kind === "condition") {
       const error = predicateError(node.config.condition);
-      if (error) return `${node.id}: ${error}`;
+      if (error)
+        return new WorkflowEditorError(
+          "{node}: {detail}",
+          { node: node.id },
+          error,
+        );
     }
     if (
       node.output_schema &&
@@ -278,7 +328,9 @@ export function validateDraft(draft: Draft): string | null {
         node.output_schema.version < 1 ||
         node.output_schema.version > 1000000)
     )
-      return "Structured output requires a valid registered schema reference on an AI node.";
+      return new Error(
+        "Structured output requires a valid registered schema reference on an AI node.",
+      );
     nodes.set(node.id, node);
   }
   const incoming = new Map(draft.nodes.map((node) => [node.id, 0]));
@@ -294,28 +346,29 @@ export function validateDraft(draft: Draft): string | null {
       !nodes.has(edge.source) ||
       !nodes.has(edge.target)
     )
-      return "Every connection must reference two existing nodes.";
+      return new Error("Every connection must reference two existing nodes.");
     if (
       Object.keys(edge).some(
         (key) => !["source", "target", "condition"].includes(key),
       )
     )
-      return "Connections accept only source, target and condition.";
+      return new Error("Connections accept only source, target and condition.");
     const pair = `${edge.source}:${edge.target}`;
-    if (pairs.has(pair)) return "Duplicate connections are not allowed.";
+    if (pairs.has(pair))
+      return new Error("Duplicate connections are not allowed.");
     pairs.add(pair);
     if (
       typeof edge.condition === "boolean" &&
       nodes.get(edge.source)?.kind !== "condition"
     )
-      return "True/false branches require a Condition source node.";
+      return new Error("True/false branches require a Condition source node.");
     if (
       edge.condition !== null &&
       edge.condition !== undefined &&
       typeof edge.condition !== "boolean"
     ) {
       const error = predicateError(edge.condition);
-      if (error) return error;
+      if (error) return new Error(error);
     }
     incoming.set(edge.target, (incoming.get(edge.target) ?? 0) + 1);
     outgoing.get(edge.source)?.push(edge.target);
@@ -333,10 +386,13 @@ export function validateDraft(draft: Draft): string | null {
     }
   }
   if (visited !== draft.nodes.length)
-    return "Connections must form an acyclic graph. Remove the loop before saving.";
+    return new Error(
+      "Connections must form an acyclic graph. Remove the loop before saving.",
+    );
   if (draft.output_node_id !== null && !nodes.has(draft.output_node_id))
-    return "The output node must exist in this workflow.";
-  if (!object(draft.limits)) return "Execution limits must be a JSON object.";
+    return new Error("The output node must exist in this workflow.");
+  if (!object(draft.limits))
+    return new Error("Execution limits must be a JSON object.");
   for (const [key, value] of Object.entries(draft.limits)) {
     if (
       !Object.hasOwn(LIMITS, key) ||
@@ -345,25 +401,35 @@ export function validateDraft(draft: Draft): string | null {
       value < LIMITS[key][0] ||
       value > LIMITS[key][1]
     )
-      return `Execution limit ${key} is unsupported or out of range.`;
+      return new WorkflowEditorError(
+        "Execution limit {key} is unsupported or out of range.",
+        { key },
+      );
     if (
       !["max_duration_seconds", "tool_timeout_seconds"].includes(key) &&
       !Number.isInteger(value)
     )
-      return `Execution limit ${key} must be an integer.`;
+      return new WorkflowEditorError(
+        "Execution limit {key} must be an integer.",
+        {
+          key,
+        },
+      );
   }
   return null;
+}
+
+export function validateDraft(draft: Draft): string | null {
+  return draftError(draft)?.message ?? null;
 }
 
 export function parseAdvanced(text: string, draft: Draft): Draft {
   if (text.length > 1000000)
     throw new Error("The JSON definition is too large.");
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    throw new Error("Advanced definition must be valid JSON.");
-  }
+  const value = parseEditorJson(
+    text,
+    "Advanced definition must be valid JSON.",
+  );
   assertJsonTree(value);
   if (
     !object(value) ||
@@ -375,8 +441,8 @@ export function parseAdvanced(text: string, draft: Draft): Draft {
       "Advanced JSON accepts nodes, edges, limits and output_node_id only.",
     );
   const next = { ...draft, ...value } as Draft;
-  const error = validateDraft(next);
-  if (error) throw new Error(error);
+  const error = draftError(next);
+  if (error) throw error;
   return next;
 }
 
@@ -413,13 +479,15 @@ function layout(nodes: Node[], edges: Edge[]) {
   };
 }
 
-function conditionLabel(value: Edge["condition"]) {
-  if (value === undefined || value === null) return "Always";
-  if (typeof value === "boolean") return value ? "True" : "False";
-  return `${value.path} ${value.op}`;
+function conditionLabel(value: Edge["condition"], t: Translator) {
+  if (value === undefined || value === null) return t("Always");
+  if (typeof value === "boolean") return t(value ? "True" : "False");
+  return `${value.path} · ${t(OP_LABELS[value.op] ?? value.op)}`;
 }
 
 export default function Workflows() {
+  const { t, locale } = useI18n();
+  const formatNumber = new Intl.NumberFormat(locale);
   const { session } = useSession();
   const { workspace, can } = useWorkspace();
   const canManage = can("definitions_manage");
@@ -431,7 +499,7 @@ export default function Workflows() {
   const [schemas, setSchemas] = useState<Schema[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<Error | null>(null);
   const [catalogError, setCatalogError] = useState("");
   const [success, setSuccess] = useState("");
   const [search, setSearch] = useState("");
@@ -474,7 +542,7 @@ export default function Workflows() {
 
   const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
-    setError("");
+    setError(null);
     setCatalogError("");
     const results = await Promise.allSettled([
       api<Page<WorkflowDefinition>>("workflows/?limit=100", { signal }),
@@ -527,6 +595,7 @@ export default function Workflows() {
     [draft],
   );
   const selectedNode = draft?.nodes[selected];
+  const selectedTool = tools.find((tool) => tool.id === selectedNode?.tool_id);
   const clientError = draft ? validateDraft(draft) : null;
 
   function openWorkflow(workflow: WorkflowDefinition) {
@@ -538,7 +607,7 @@ export default function Workflows() {
     setAdvancedDirty(false);
     setConfigDrafts({});
     setSelected(0);
-    setError("");
+    setError(null);
     setSuccess("");
     setTab("visual");
   }
@@ -553,7 +622,7 @@ export default function Workflows() {
     if (blocker.state === "blocked") blocker.reset();
   }
   function createDraft() {
-    const next = emptyDraft();
+    const next = emptyDraft(t("Untitled workflow"));
     setLoaded(null);
     setDraft(next);
     setBaseline("");
@@ -561,7 +630,7 @@ export default function Workflows() {
     setAdvancedDirty(false);
     setConfigDrafts({});
     setSelected(0);
-    setError("");
+    setError(null);
     setSuccess("");
     setTab("visual");
     setAddNodeOpen(true);
@@ -651,23 +720,28 @@ export default function Workflows() {
     }
     next.nodes = next.nodes.map((node) => {
       if (!Object.hasOwn(configDrafts, node.id)) return node;
-      let config: unknown;
-      try {
-        config = JSON.parse(configDrafts[node.id]);
-      } catch {
-        throw new Error(`${node.id}: configuration must be valid JSON.`);
-      }
+      const config = parseEditorJson(
+        configDrafts[node.id],
+        new WorkflowEditorError("{node}: configuration must be valid JSON.", {
+          node: node.id,
+        }),
+      );
       assertJsonTree(config);
       if (!object(config))
-        throw new Error(`${node.id}: configuration must be a JSON object.`);
+        throw new WorkflowEditorError(
+          "{node}: configuration must be a JSON object.",
+          {
+            node: node.id,
+          },
+        );
       return { ...node, config };
     });
-    const validation = validateDraft(next);
-    if (validation) throw new Error(validation);
+    const validation = draftError(next);
+    if (validation) throw validation;
     return next;
   }
   async function save() {
-    setError("");
+    setError(null);
     setSuccess("");
     let next: Draft;
     try {
@@ -736,7 +810,7 @@ export default function Workflows() {
   async function removeWorkflow() {
     if (!loaded) return;
     setBusy(true);
-    setError("");
+    setError(null);
     try {
       await api(`workflows/${loaded.id}/`, { method: "DELETE" });
       setWorkflows((previous) =>
@@ -763,7 +837,10 @@ export default function Workflows() {
       if (edgeMode === "true") condition = true;
       else if (edgeMode === "false") condition = false;
       else if (edgeMode === "predicate") {
-        const parsed: unknown = JSON.parse(edgePredicate);
+        const parsed = parseEditorJson(
+          edgePredicate,
+          "Predicate must be valid JSON.",
+        );
         const error = predicateError(parsed);
         if (error) throw new Error(error);
         condition = parsed as Predicate;
@@ -776,7 +853,7 @@ export default function Workflows() {
         ],
       };
       // Validate graph structure while allowing unfinished node assignments.
-      const structural = validateDraft({
+      const structural = draftError({
         ...next,
         nodes: next.nodes.map((node) => ({
           ...node,
@@ -788,9 +865,9 @@ export default function Workflows() {
             : {}),
         })),
       });
-      if (structural) throw new Error(structural);
+      if (structural) throw structural;
       updateDraft(next);
-      setError("");
+      setError(null);
     } catch (caught) {
       setError(message(caught));
     }
@@ -822,7 +899,7 @@ export default function Workflows() {
       setAdvancedDirty(false);
       setAdvancedText(advanced(next));
       setSelected(0);
-      setError("");
+      setError(null);
       setSuccess("JSON definition applied. Save to persist your changes.");
       return true;
     } catch (caught) {
@@ -833,7 +910,10 @@ export default function Workflows() {
   function applyConfiguration() {
     if (!selectedNode || !draft) return;
     try {
-      const value: unknown = JSON.parse(configText(selectedNode));
+      const value = parseEditorJson(
+        configText(selectedNode),
+        "Node configuration must be valid JSON.",
+      );
       assertJsonTree(value);
       if (!object(value))
         throw new Error("Node configuration must be a JSON object.");
@@ -842,7 +922,7 @@ export default function Workflows() {
         if (error) throw new Error(error);
       }
       updateConfig(selected, value);
-      setError("");
+      setError(null);
     } catch (caught) {
       setError(message(caught));
     }
@@ -851,64 +931,64 @@ export default function Workflows() {
   return (
     <div className="wf-page">
       <PageHeader
-        title="Workflow Builder"
-        description="Design, validate and run your agent workflows."
+        title={t("Workflow Builder")}
+        description={t("Design, validate and run your agent workflows.")}
         actions={
           <Button
             variant="primary"
             disabled={busy || !canManage}
             onClick={() => changeSelection(createDraft)}
           >
-            <Plus size={17} /> New workflow
+            <Plus size={17} /> {t("New workflow")}
           </Button>
         }
       />
-      {error && <ErrorNotice message={error} />}
+      {error && <ErrorNotice message={localizedError(error, t)} />}
       {catalogError && (
         <div className="wf-notice">
           <CircleHelp size={17} />
-          <span>{catalogError}</span>
+          <span>{t(catalogError)}</span>
           <button type="button" onClick={() => void load()}>
-            Retry
+            {t("Retry")}
           </button>
         </div>
       )}
       {success && (
         <div className="wf-success" role="status">
           <Check size={17} />
-          {success}
+          {t(success)}
         </div>
       )}
       <div className="wf-workspace" aria-busy={busy} inert={busy}>
         <Card className="wf-library">
           <div className="wf-library-title">
-            <span>Workflow library</span>
-            <span className="wf-count">{total}</span>
+            <span>{t("Workflow library")}</span>
+            <span className="wf-count">{formatNumber.format(total)}</span>
           </div>
           <label className="wf-search">
             <Search size={16} />
             <input
-              aria-label="Search loaded workflows"
+              aria-label={t("Search loaded workflows")}
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search workflows..."
+              placeholder={t("Search workflows...")}
             />
           </label>
           {loading ? (
             <div className="wf-loading">
               <LoaderCircle className="wf-spin" size={22} />
-              <span>Loading workflows</span>
+              <span>{t("Loading workflows")}</span>
             </div>
           ) : !workflows.length ? (
             <div className="wf-library-empty">
               <WorkflowIcon size={28} />
-              <p>Your workflows will appear here.</p>
+              <p>{t("Your workflows will appear here.")}</p>
               <Button
                 variant="secondary"
                 onClick={() => changeSelection(createDraft)}
                 disabled={!canManage}
               >
-                Create your first workflow
+                {t("Create your first workflow")}
               </Button>
             </div>
           ) : (
@@ -926,7 +1006,10 @@ export default function Workflows() {
                   <span className="wf-library-copy">
                     <strong>{workflow.name}</strong>
                     <small>
-                      Version {workflow.version} · {workflow.nodes.length} nodes
+                      {t("Version {version} · Nodes: {nodes}", {
+                        version: formatNumber.format(workflow.version),
+                        nodes: formatNumber.format(workflow.nodes.length),
+                      })}
                     </small>
                   </span>
                   <ChevronRight size={15} />
@@ -934,7 +1017,7 @@ export default function Workflows() {
               ))}
               {!filtered.length && (
                 <p className="wf-muted wf-search-empty">
-                  No matching loaded workflows.
+                  {t("No matching loaded workflows.")}
                 </p>
               )}
             </div>
@@ -946,14 +1029,19 @@ export default function Workflows() {
               onClick={() => void more()}
             >
               {loadingMore
-                ? "Loading..."
-                : `Load more (${workflows.length} of ${total})`}
+                ? t("Loading...")
+                : t("Load more ({loaded} of {total})", {
+                    loaded: formatNumber.format(workflows.length),
+                    total: formatNumber.format(total),
+                  })}
             </Button>
           )}
           <div className="wf-library-footer">
             <ShieldCheck size={16} />
             <span>
-              Runs keep a frozen snapshot of the workflow they started with.
+              {t(
+                "Runs keep a frozen snapshot of the workflow they started with.",
+              )}
             </span>
           </div>
         </Card>
@@ -961,15 +1049,17 @@ export default function Workflows() {
           <Card className="wf-editor-empty">
             <EmptyState
               icon={WorkflowIcon}
-              title="Build your first workflow"
-              description="Connect AI agents, registered tools, conditions and human approvals."
+              title={t("Build your first workflow")}
+              description={t(
+                "Connect AI agents, registered tools, conditions and human approvals.",
+              )}
               action={
                 <Button
                   variant="primary"
                   onClick={createDraft}
                   disabled={!canManage}
                 >
-                  <Plus size={16} /> Create workflow
+                  <Plus size={16} /> {t("Create workflow")}
                 </Button>
               }
             />
@@ -983,10 +1073,15 @@ export default function Workflows() {
                     <Network size={21} />
                   </span>
                   <div>
-                    <h2>{draft.name || "Untitled workflow"}</h2>
+                    <h2>{draft.name || t("Untitled workflow")}</h2>
                     <span>
-                      {loaded ? `Version ${draft.version}` : "New definition"}
-                      {dirty ? " · Unsaved changes" : " · All changes saved"}
+                      {loaded
+                        ? t("Version {version}", {
+                            version: formatNumber.format(draft.version),
+                          })
+                        : t("New definition")}
+                      {" · "}
+                      {dirty ? t("Unsaved changes") : t("All changes saved")}
                     </span>
                   </div>
                 </div>
@@ -995,10 +1090,10 @@ export default function Workflows() {
                     variant="ghost"
                     disabled={busy || !loaded || !canManage}
                     onClick={() => void duplicate()}
-                    title="Create a new version"
+                    title={t("Create a new version")}
                   >
                     <Copy size={16} />
-                    <span className="wf-wide-label">New version</span>
+                    <span className="wf-wide-label">{t("New version")}</span>
                   </Button>
                   <Button
                     variant="secondary"
@@ -1010,7 +1105,7 @@ export default function Workflows() {
                     }
                   >
                     <RotateCcw size={16} />
-                    <span className="wf-wide-label">Reset</span>
+                    <span className="wf-wide-label">{t("Reset")}</span>
                   </Button>
                   <Button
                     variant="primary"
@@ -1022,7 +1117,7 @@ export default function Workflows() {
                     ) : (
                       <Save size={16} />
                     )}{" "}
-                    Save
+                    {t("Save")}
                   </Button>
                   <Button
                     variant="secondary"
@@ -1030,16 +1125,16 @@ export default function Workflows() {
                     onClick={() => loaded && newRun.open(loaded.id)}
                     title={
                       dirty
-                        ? "Save changes before starting a run"
-                        : "Start a run from the saved definition"
+                        ? t("Save changes before starting a run")
+                        : t("Start a run from the saved definition")
                     }
                   >
-                    <Play size={16} /> Run
+                    <Play size={16} /> {t("Run workflow")}
                   </Button>
                 </div>
               </div>
               <div className="wf-definition-fields">
-                <Field label="Workflow name">
+                <Field label={t("Workflow name")}>
                   <input
                     value={draft.name}
                     maxLength={256}
@@ -1048,7 +1143,7 @@ export default function Workflows() {
                     }
                   />
                 </Field>
-                <Field label="Version">
+                <Field label={t("Version")}>
                   <input
                     type="number"
                     min={1}
@@ -1063,8 +1158,10 @@ export default function Workflows() {
                   />
                 </Field>
                 <Field
-                  label="Output node"
-                  hint="Optional; otherwise terminal-node results are returned."
+                  label={t("Output node")}
+                  hint={t(
+                    "Optional; otherwise terminal-node results are returned.",
+                  )}
                 >
                   <select
                     value={draft.output_node_id ?? ""}
@@ -1075,7 +1172,7 @@ export default function Workflows() {
                       })
                     }
                   >
-                    <option value="">Default result</option>
+                    <option value="">{t("Default result")}</option>
                     {draft.nodes.map((node) => (
                       <option key={node.id} value={node.id}>
                         {node.id}
@@ -1092,7 +1189,7 @@ export default function Workflows() {
                     if (!advancedDirty || applyAdvanced()) setTab("visual");
                   }}
                 >
-                  <WorkflowIcon size={16} /> Visual builder
+                  <WorkflowIcon size={16} /> {t("Visual builder")}
                 </button>
                 <button
                   type="button"
@@ -1102,17 +1199,17 @@ export default function Workflows() {
                     setTab("json");
                   }}
                 >
-                  <Braces size={16} /> Advanced JSON
+                  <Braces size={16} /> {t("Advanced JSON")}
                 </button>
                 <span className="wf-validation">
                   {clientError ? (
                     <>
-                      <span className="wf-validation-dot warning" /> Needs
-                      configuration
+                      <span className="wf-validation-dot warning" />{" "}
+                      {t("Needs configuration")}
                     </>
                   ) : (
                     <>
-                      <span className="wf-validation-dot" /> Graph valid
+                      <span className="wf-validation-dot" /> {t("Graph valid")}
                     </>
                   )}
                 </span>
@@ -1120,13 +1217,13 @@ export default function Workflows() {
               {tab === "json" ? (
                 <div className="wf-json-panel">
                   <p>
-                    Use the server workflow schema. IDs are stable references;
-                    layout positions are not submitted. Changes remain local
-                    until you save.
+                    {t(
+                      "Use the server workflow schema. IDs are stable references; layout positions are not submitted. Changes remain local until you save.",
+                    )}
                   </p>
                   <textarea
                     className="wf-code"
-                    aria-label="Advanced workflow JSON"
+                    aria-label={t("Advanced workflow JSON")}
                     spellCheck={false}
                     maxLength={1000000}
                     value={advancedText}
@@ -1138,11 +1235,11 @@ export default function Workflows() {
                   <div className="wf-json-footer">
                     <span>
                       {advancedDirty
-                        ? "Unapplied JSON changes"
-                        : "Definition matches the visual builder"}
+                        ? t("Unapplied JSON changes")
+                        : t("Definition matches the visual builder")}
                     </span>
                     <Button variant="secondary" onClick={applyAdvanced}>
-                      <Check size={16} /> Apply JSON
+                      <Check size={16} /> {t("Apply JSON")}
                     </Button>
                   </div>
                 </div>
@@ -1150,15 +1247,18 @@ export default function Workflows() {
                 <div className="wf-canvas-wrap">
                   <div className="wf-canvas-tools">
                     <span>
-                      <Layers size={15} /> {draft.nodes.length} nodes{" "}
-                      <span>·</span> {draft.edges.length} connections
+                      <Layers size={15} />{" "}
+                      {t("Nodes: {nodes} · Connections: {connections}", {
+                        nodes: formatNumber.format(draft.nodes.length),
+                        connections: formatNumber.format(draft.edges.length),
+                      })}
                     </span>
                     <Button
                       variant="secondary"
                       disabled={draft.nodes.length >= 1000}
                       onClick={() => setAddNodeOpen(true)}
                     >
-                      <Plus size={15} /> Add node
+                      <Plus size={15} /> {t("Add node")}
                     </Button>
                   </div>
                   {!draft.nodes.length ? (
@@ -1166,17 +1266,19 @@ export default function Workflows() {
                       <span>
                         <WorkflowIcon size={36} />
                       </span>
-                      <h3>Start with a node</h3>
-                      <p>Add an agent, tool, condition or approval step.</p>
+                      <h3>{t("Start with a node")}</h3>
+                      <p>
+                        {t("Add an agent, tool, condition or approval step.")}
+                      </p>
                       <Button
                         variant="primary"
                         onClick={() => setAddNodeOpen(true)}
                       >
-                        <Plus size={16} /> Add your first node
+                        <Plus size={16} /> {t("Add your first node")}
                       </Button>
                     </div>
                   ) : (
-                    <div className="wf-canvas" aria-label="Workflow graph">
+                    <div className="wf-canvas" aria-label={t("Workflow graph")}>
                       <div
                         className="wf-map"
                         style={{ width: graph!.width, height: graph!.height }}
@@ -1233,9 +1335,9 @@ export default function Workflows() {
                                     >
                                       {typeof edge.condition === "boolean"
                                         ? edge.condition
-                                          ? "True"
-                                          : "False"
-                                        : "Predicate"}
+                                          ? t("True")
+                                          : t("False")
+                                        : t("Predicate")}
                                     </text>
                                   )}
                               </g>
@@ -1270,7 +1372,7 @@ export default function Workflows() {
                                 <small>
                                   {agent?.name ??
                                     tool?.name ??
-                                    KINDS[node.kind].label}
+                                    t(KINDS[node.kind].label)}
                                 </small>
                               </span>
                               <span className="wf-node-port input" />
@@ -1283,11 +1385,14 @@ export default function Workflows() {
                   )}
                   <div className="wf-canvas-foot">
                     <span>
-                      <CircleHelp size={14} /> Select a node to configure it.
-                      Connections are created below.
+                      <CircleHelp size={14} />{" "}
+                      {t(
+                        "Select a node to configure it. Connections are created below.",
+                      )}
                     </span>
                     <span>
-                      Auto layout · {draft.nodes.length ? "DAG" : "Empty graph"}
+                      {t("Auto layout")} ·{" "}
+                      {draft.nodes.length ? t("DAG") : t("Empty graph")}
                     </span>
                   </div>
                 </div>
@@ -1298,12 +1403,14 @@ export default function Workflows() {
                 <Card className="wf-node-inspector">
                   <div className="wf-section-title">
                     <Settings2 size={18} />
-                    <h3>Node configuration</h3>
+                    <h3>{t("Node configuration")}</h3>
                     {selectedNode && (
                       <button
                         className="wf-icon-button danger"
                         type="button"
-                        aria-label={`Remove node ${selectedNode.id}`}
+                        aria-label={t("Remove node {node}", {
+                          node: selectedNode.id,
+                        })}
                         onClick={() => removeNode(selected)}
                       >
                         <Trash2 size={16} />
@@ -1312,18 +1419,20 @@ export default function Workflows() {
                   </div>
                   {!selectedNode ? (
                     <p className="wf-muted">
-                      Select a node on the canvas to configure it.
+                      {t("Select a node on the canvas to configure it.")}
                     </p>
                   ) : (
                     <>
                       <div className="wf-node-fields">
                         <Field
-                          label="Node ID"
-                          hint="Stable reference. Use Advanced JSON to rename IDs and references together."
+                          label={t("Node ID")}
+                          hint={t(
+                            "Stable reference. Use Advanced JSON to rename IDs and references together.",
+                          )}
                         >
                           <input value={selectedNode.id} readOnly />
                         </Field>
-                        <Field label="Node type">
+                        <Field label={t("Node type")}>
                           <select
                             value={selectedNode.kind}
                             onChange={(event) => {
@@ -1369,18 +1478,18 @@ export default function Workflows() {
                               });
                             }}
                           >
-                            <option value="llm_call">AI agent</option>
-                            <option value="tool_exec">Tool</option>
-                            <option value="condition">Condition</option>
+                            <option value="llm_call">{t("AI agent")}</option>
+                            <option value="tool_exec">{t("Tool")}</option>
+                            <option value="condition">{t("Condition")}</option>
                             <option value="hitl_approval">
-                              Human approval
+                              {t("Human approval")}
                             </option>
                           </select>
                         </Field>
                       </div>
                       {selectedNode.kind === "llm_call" && (
                         <>
-                          <Field label="Agent">
+                          <Field label={t("Agent")}>
                             <select
                               value={selectedNode.agent_id ?? ""}
                               onChange={(event) =>
@@ -1389,14 +1498,15 @@ export default function Workflows() {
                                 })
                               }
                             >
-                              <option value="">Select an agent</option>
+                              <option value="">{t("Select an agent")}</option>
                               {selectedNode.agent_id &&
                                 !availableAgents.some(
                                   (agent) => agent.id === selectedNode.agent_id,
                                 ) && (
                                   <option value={selectedNode.agent_id}>
-                                    Assigned agent ·{" "}
-                                    {selectedNode.agent_id.slice(0, 8)}
+                                    {t("Assigned agent · {id}", {
+                                      id: selectedNode.agent_id.slice(0, 8),
+                                    })}
                                   </option>
                                 )}
                               {availableAgents.map((agent) => (
@@ -1407,15 +1517,17 @@ export default function Workflows() {
                                 >
                                   {agent.name} · {agent.model_name}
                                   {agent.status !== "active"
-                                    ? ` (${agent.status})`
+                                    ? ` (${t(agent.status)})`
                                     : ""}
                                 </option>
                               ))}
                             </select>
                           </Field>
                           <Field
-                            label="Prompt template"
-                            hint="Use context values such as {input.prompt} or {nodes.agent_1.result}."
+                            label={t("Prompt template")}
+                            hint={t(
+                              "Use context values such as {input.prompt} or {nodes.agent_1.result}.",
+                            )}
                           >
                             <textarea
                               rows={3}
@@ -1436,8 +1548,10 @@ export default function Workflows() {
                             />
                           </Field>
                           <Field
-                            label="Structured output"
-                            hint="Requires a runtime with verified structured-output support."
+                            label={t("Structured output")}
+                            hint={t(
+                              "Requires a runtime with verified structured-output support.",
+                            )}
                           >
                             <select
                               value={
@@ -1458,7 +1572,9 @@ export default function Workflows() {
                                 });
                               }}
                             >
-                              <option value="">Plain text response</option>
+                              <option value="">
+                                {t("Plain text response")}
+                              </option>
                               {selectedNode.output_schema &&
                                 !schemas.some(
                                   (schema) =>
@@ -1470,8 +1586,11 @@ export default function Workflows() {
                                   <option
                                     value={`${selectedNode.output_schema.id}:${selectedNode.output_schema.version}`}
                                   >
-                                    {selectedNode.output_schema.id} v
-                                    {selectedNode.output_schema.version}
+                                    {t("{id} v{version}", {
+                                      id: selectedNode.output_schema.id,
+                                      version:
+                                        selectedNode.output_schema.version,
+                                    })}
                                   </option>
                                 )}
                               {schemas.map((schema) => (
@@ -1479,22 +1598,26 @@ export default function Workflows() {
                                   key={`${schema.id}:${schema.version}`}
                                   value={`${schema.id}:${schema.version}`}
                                 >
-                                  {schema.id} · v{schema.version}
+                                  {t("{id} · v{version}", {
+                                    id: schema.id,
+                                    version: schema.version,
+                                  })}
                                 </option>
                               ))}
                             </select>
                           </Field>
                           {!availableAgents.length && (
                             <p className="wf-inline-hint">
-                              Create an agent in Agents before configuring this
-                              step.
+                              {t(
+                                "Create an agent in Agents before configuring this step.",
+                              )}
                             </p>
                           )}
                         </>
                       )}
                       {selectedNode.kind === "tool_exec" && (
                         <>
-                          <Field label="Registered tool">
+                          <Field label={t("Registered tool")}>
                             <select
                               value={selectedNode.tool_id ?? ""}
                               onChange={(event) =>
@@ -1503,7 +1626,7 @@ export default function Workflows() {
                                 })
                               }
                             >
-                              <option value="">Select a tool</option>
+                              <option value="">{t("Select a tool")}</option>
                               {tools.map((tool) => (
                                 <option key={tool.id} value={tool.id}>
                                   {tool.name}
@@ -1512,35 +1635,28 @@ export default function Workflows() {
                             </select>
                           </Field>
                           <p className="wf-inline-hint">
-                            {tools.find(
-                              (tool) => tool.id === selectedNode.tool_id,
-                            )?.description ??
-                              "Only tools registered on this server can be executed."}{" "}
-                            Supply tool arguments in the configuration object
-                            below.
+                            {t(
+                              selectedTool?.description ??
+                                "Only tools registered on this server can be executed.",
+                            )}{" "}
+                            {t(
+                              "Supply tool arguments in the configuration object below.",
+                            )}
                           </p>
-                          {tools.find(
-                            (tool) => tool.id === selectedNode.tool_id,
-                          )?.name === "search_knowledge_base" &&
+                          {selectedTool?.name === "search_knowledge_base" &&
                             !session.capabilities
                               .knowledge_search_configured && (
                               <p className="wf-inline-hint">
-                                Knowledge search is not configured on this
-                                server yet. Configure the endpoint before
-                                running this tool.
+                                {t(
+                                  "Knowledge search is not configured on this server yet. Configure the endpoint before running this tool.",
+                                )}
                               </p>
                             )}
-                          {tools.find(
-                            (tool) => tool.id === selectedNode.tool_id,
-                          ) && (
+                          {selectedTool && (
                             <details className="wf-tool-schema">
-                              <summary>Tool argument schema</summary>
+                              <summary>{t("Tool argument schema")}</summary>
                               <pre>
-                                {pretty(
-                                  tools.find(
-                                    (tool) => tool.id === selectedNode.tool_id,
-                                  )!.parameters_schema,
-                                )}
+                                {pretty(selectedTool.parameters_schema)}
                               </pre>
                             </details>
                           )}
@@ -1548,7 +1664,7 @@ export default function Workflows() {
                       )}
                       {selectedNode.kind === "condition" && (
                         <>
-                          <Field label="Context path">
+                          <Field label={t("Context path")}>
                             <input
                               value={String(
                                 (
@@ -1573,7 +1689,7 @@ export default function Workflows() {
                               }
                             />
                           </Field>
-                          <Field label="Comparison">
+                          <Field label={t("Comparison")}>
                             <select
                               value={String(
                                 (
@@ -1599,15 +1715,15 @@ export default function Workflows() {
                             >
                               {OPS.map((op) => (
                                 <option key={op} value={op}>
-                                  {op}
+                                  {t(OP_LABELS[op])} ({op})
                                 </option>
                               ))}
                             </select>
                           </Field>
                           <p className="wf-inline-hint">
-                            Set the typed comparison value in configuration
-                            JSON. Boolean true/false branches can leave this
-                            node.
+                            {t(
+                              "Set the typed comparison value in configuration JSON. Boolean true/false branches can leave this node.",
+                            )}
                           </p>
                         </>
                       )}
@@ -1615,19 +1731,21 @@ export default function Workflows() {
                         <div className="wf-approval-note">
                           <ShieldCheck size={19} />
                           <span>
-                            This step pauses the run. An authorized user resumes
-                            it from Runs / Traces with a JSON response.
-                            Downstream steps can read{" "}
+                            {t(
+                              "This step pauses the run. An authorized user resumes it from Runs / Traces with a JSON response. Downstream steps can read",
+                            )}{" "}
                             <code>{`{nodes.${selectedNode.id}.result}`}</code>.
                           </span>
                         </div>
                       )}
                       {selectedNode.kind !== "hitl_approval" && (
                         <>
-                          <Field label="Configuration JSON">
+                          <Field label={t("Configuration JSON")}>
                             <textarea
                               className="wf-code wf-config-code"
-                              aria-label={`Configuration for ${selectedNode.id}`}
+                              aria-label={t("Configuration for {node}", {
+                                node: selectedNode.id,
+                              })}
                               spellCheck={false}
                               rows={7}
                               maxLength={1000000}
@@ -1644,14 +1762,14 @@ export default function Workflows() {
                           <div className="wf-config-footer">
                             <span>
                               {Object.hasOwn(configDrafts, selectedNode.id)
-                                ? "Unapplied JSON changes"
-                                : "Configuration applied"}
+                                ? t("Unapplied JSON changes")
+                                : t("Configuration applied")}
                             </span>
                             <Button
                               variant="secondary"
                               onClick={applyConfiguration}
                             >
-                              <Check size={15} /> Apply
+                              <Check size={15} /> {t("Apply")}
                             </Button>
                           </div>
                         </>
@@ -1662,8 +1780,10 @@ export default function Workflows() {
                 <Card className="wf-connections">
                   <div className="wf-section-title">
                     <GitBranch size={18} />
-                    <h3>Connections</h3>
-                    <span className="wf-count">{draft.edges.length}</span>
+                    <h3>{t("Node connections")}</h3>
+                    <span className="wf-count">
+                      {formatNumber.format(draft.edges.length)}
+                    </span>
                   </div>
                   <div className="wf-edge-list">
                     {draft.edges.length ? (
@@ -1679,13 +1799,19 @@ export default function Workflows() {
                             <span
                               className={`wf-edge-condition ${typeof edge.condition === "boolean" ? (edge.condition ? "true" : "false") : ""}`}
                             >
-                              {conditionLabel(edge.condition)}
+                              {conditionLabel(edge.condition, t)}
                             </span>
                           </div>
                           <button
                             type="button"
                             className="wf-icon-button"
-                            aria-label={`Remove connection ${edge.source} to ${edge.target}`}
+                            aria-label={t(
+                              "Remove connection {source} to {target}",
+                              {
+                                source: edge.source,
+                                target: edge.target,
+                              },
+                            )}
                             onClick={() =>
                               updateDraft({
                                 ...draft,
@@ -1701,13 +1827,13 @@ export default function Workflows() {
                       ))
                     ) : (
                       <p className="wf-muted">
-                        Connect nodes to define their execution order.
+                        {t("Connect nodes to define their execution order.")}
                       </p>
                     )}
                   </div>
                   <div className="wf-connect-form">
                     <div className="wf-node-fields">
-                      <Field label="From">
+                      <Field label={t("From")}>
                         <select
                           value={edgeSource}
                           onChange={(event) => {
@@ -1715,7 +1841,7 @@ export default function Workflows() {
                             setEdgeMode("always");
                           }}
                         >
-                          <option value="">Source node</option>
+                          <option value="">{t("Source node")}</option>
                           {draft.nodes.map((node) => (
                             <option key={node.id} value={node.id}>
                               {node.id}
@@ -1723,14 +1849,14 @@ export default function Workflows() {
                           ))}
                         </select>
                       </Field>
-                      <Field label="To">
+                      <Field label={t("To")}>
                         <select
                           value={edgeTarget}
                           onChange={(event) =>
                             setEdgeTarget(event.target.value)
                           }
                         >
-                          <option value="">Target node</option>
+                          <option value="">{t("Target node")}</option>
                           {draft.nodes
                             .filter((node) => node.id !== edgeSource)
                             .map((node) => (
@@ -1741,24 +1867,30 @@ export default function Workflows() {
                         </select>
                       </Field>
                     </div>
-                    <Field label="When">
+                    <Field label={t("When")}>
                       <select
                         value={edgeMode}
                         onChange={(event) => setEdgeMode(event.target.value)}
                       >
-                        <option value="always">Always</option>
+                        <option value="always">{t("Always")}</option>
                         {draft.nodes.find((node) => node.id === edgeSource)
                           ?.kind === "condition" && (
                           <>
-                            <option value="true">Condition is true</option>
-                            <option value="false">Condition is false</option>
+                            <option value="true">
+                              {t("Condition is true")}
+                            </option>
+                            <option value="false">
+                              {t("Condition is false")}
+                            </option>
                           </>
                         )}
-                        <option value="predicate">Custom predicate</option>
+                        <option value="predicate">
+                          {t("Custom predicate")}
+                        </option>
                       </select>
                     </Field>
                     {edgeMode === "predicate" && (
-                      <Field label="Predicate JSON">
+                      <Field label={t("Predicate JSON")}>
                         <textarea
                           className="wf-code"
                           rows={3}
@@ -1775,7 +1907,7 @@ export default function Workflows() {
                       disabled={!edgeSource || !edgeTarget}
                       onClick={addEdge}
                     >
-                      <Plus size={15} /> Add connection
+                      <Plus size={15} /> {t("Add connection")}
                     </Button>
                   </div>
                 </Card>
@@ -1784,12 +1916,13 @@ export default function Workflows() {
             <div className="wf-save-note">
               <ShieldCheck size={15} />
               <span>
-                Definitions are validated again by the server. Saving a workflow
-                does not start a run or call a model.
+                {t(
+                  "Definitions are validated again by the server. Saving a workflow does not start a run or call a model.",
+                )}
               </span>
               {loaded && (
                 <button type="button" onClick={() => setDeleteOpen(true)}>
-                  <Trash2 size={14} /> Delete definition
+                  <Trash2 size={14} /> {t("Delete definition")}
                 </button>
               )}
             </div>
@@ -1798,12 +1931,13 @@ export default function Workflows() {
       </div>
       {addNodeOpen && (
         <Modal
-          title="Add a workflow node"
+          title={t("Add a workflow node")}
           onClose={() => setAddNodeOpen(false)}
         >
           <p className="wf-modal-intro">
-            Choose a step. Each node has a stable ID and can be connected to
-            other steps.
+            {t(
+              "Choose a step. Each node has a stable ID and can be connected to other steps.",
+            )}
           </p>
           <div className="wf-node-picker">
             {(Object.entries(KINDS) as [Kind, (typeof KINDS)[Kind]][]).map(
@@ -1819,8 +1953,8 @@ export default function Workflows() {
                       <Icon size={22} />
                     </span>
                     <span>
-                      <strong>{details.label}</strong>
-                      <small>{details.description}</small>
+                      <strong>{t(details.label)}</strong>
+                      <small>{t(details.description)}</small>
                     </span>
                     <ChevronRight size={18} />
                   </button>
@@ -1831,15 +1965,19 @@ export default function Workflows() {
         </Modal>
       )}
       {(pending || blocker.state === "blocked") && (
-        <Modal title="Discard unsaved changes?" onClose={keepEditing}>
+        <Modal title={t("Discard unsaved changes?")} onClose={keepEditing}>
           <p>
             {busy
-              ? "Wait for the current save or delete request to finish before leaving this workflow."
-              : "Your current definition has unsaved changes. Discard them to continue, or keep editing."}
+              ? t(
+                  "Wait for the current save or delete request to finish before leaving this workflow.",
+                )
+              : t(
+                  "Your current definition has unsaved changes. Discard them to continue, or keep editing.",
+                )}
           </p>
           <div className="wf-modal-actions">
             <Button variant="secondary" disabled={busy} onClick={keepEditing}>
-              Keep editing
+              {t("Keep editing")}
             </Button>
             <Button
               variant="danger"
@@ -1851,19 +1989,21 @@ export default function Workflows() {
                 else action?.();
               }}
             >
-              Discard changes
+              {t("Discard changes")}
             </Button>
           </div>
         </Modal>
       )}
       {deleteOpen && (
         <Modal
-          title="Delete workflow definition?"
+          title={t("Delete workflow definition?")}
           onClose={() => setDeleteOpen(false)}
         >
           <p>
-            Delete <strong>{loaded?.name}</strong>? Definitions referenced by
-            runs cannot be deleted. Existing run history is preserved.
+            {t("Delete {name}?", { name: loaded?.name ?? "" })}{" "}
+            {t(
+              "Definitions referenced by runs cannot be deleted. Existing run history is preserved.",
+            )}
           </p>
           <div className="wf-modal-actions">
             <Button
@@ -1871,14 +2011,14 @@ export default function Workflows() {
               disabled={busy}
               onClick={() => setDeleteOpen(false)}
             >
-              Keep workflow
+              {t("Keep workflow")}
             </Button>
             <Button
               variant="danger"
               disabled={busy}
               onClick={() => void removeWorkflow()}
             >
-              {busy ? "Deleting..." : "Delete workflow"}
+              {busy ? t("Deleting...") : t("Delete workflow")}
             </Button>
           </div>
         </Modal>

@@ -41,6 +41,7 @@ import { ProviderConnectionsSummary } from "../components/ProviderConnectionsSum
 import { useDashboard } from "../lib/dashboard";
 import { duration, money, number } from "../lib/format";
 import { useNewRun } from "../lib/run-dialog";
+import { useI18n } from "../lib/i18n";
 
 const colors = [
   "#9d70c7",
@@ -51,6 +52,8 @@ const colors = [
   "#94b693",
 ];
 export default function Dashboard() {
+  const { t, locale } = useI18n();
+  const count = (value: number) => number(value, locale);
   const { data, loading, error, refresh } = useDashboard();
   const { open } = useNewRun();
   const [lines, setLines] = useState({ completed: true, failed: true });
@@ -58,19 +61,19 @@ export default function Dashboard() {
     return (
       <div className="dashboard-loading">
         <Spinner />
-        <span>Loading your workspace…</span>
+        <span>{t("Loading your workspace…")}</span>
       </div>
     );
   if (!data)
     return (
       <Card>
         <EmptyState
-          title="Your dashboard is temporarily unavailable"
-          description={error || "Please try again."}
+          title={t("Your dashboard is temporarily unavailable")}
+          description={t(error || "Please try again.")}
           action={
             <Button onClick={refresh}>
               <RefreshCw size={16} />
-              Try again
+              {t("Try again")}
             </Button>
           }
         />
@@ -81,13 +84,13 @@ export default function Dashboard() {
     {
       icon: Layers3,
       label: "Active runs",
-      value: number(data.metrics.active_runs),
+      value: count(data.metrics.active_runs),
       hint: "Running now",
     },
     {
       icon: Workflow,
       label: "Queued tasks",
-      value: number(data.metrics.queued_tasks),
+      value: count(data.metrics.queued_tasks),
       hint: "Waiting for a worker",
     },
     {
@@ -95,23 +98,26 @@ export default function Dashboard() {
       label: "Tokens today",
       value:
         data.metrics.tokens_today === null
-          ? "Unknown"
-          : number(data.metrics.tokens_today),
+          ? t("Unknown")
+          : count(data.metrics.tokens_today),
       hint: data.metrics.unknown_usage_calls_today
-        ? `${data.metrics.unknown_usage_calls_today} calls awaiting usage · UTC`
-        : "Reported usage · UTC",
+        ? t("Calls awaiting usage · UTC: {count}", {
+            count: count(data.metrics.unknown_usage_calls_today),
+          })
+        : t("Reported usage · UTC"),
     },
     {
       icon: CircleAlert,
       label: "Errors · 24h",
-      value: number(data.metrics.errors_24h),
+      value: count(data.metrics.errors_24h),
       hint: "Failed workflow runs",
     },
     {
       icon: Activity,
       label: "System readiness",
-      value:
+      value: t(
         data.metrics.system_health.status === "ready" ? "Ready" : "Unavailable",
+      ),
       hint: "API & database",
     },
   ];
@@ -119,7 +125,11 @@ export default function Dashboard() {
     <div className="dashboard-content">
       <TrialPanel />
       <ErrorNotice
-        message={error ? `${error} Showing the last received data.` : ""}
+        message={
+          error
+            ? t("{error} Showing the last received data.", { error: t(error) })
+            : ""
+        }
       />
       <div className="metrics-grid">
         {metrics.map((metric) => (
@@ -129,8 +139,8 @@ export default function Dashboard() {
             </span>
             <div>
               <strong className="metric-value">{metric.value}</strong>
-              <span className="metric-label">{metric.label}</span>
-              <span className="metric-hint">{metric.hint}</span>
+              <span className="metric-label">{t(metric.label)}</span>
+              <span className="metric-hint">{t(metric.hint)}</span>
             </div>
           </Card>
         ))}
@@ -139,12 +149,12 @@ export default function Dashboard() {
       <div className="dashboard-charts">
         <Card className="activity-card">
           <div className="card-heading">
-            <h2>Run activity</h2>
+            <h2>{t("Run activity")}</h2>
             <div className="card-tools">
-              <span className="period-label">Last 24 hours · UTC</span>
+              <span className="period-label">{t("Last 24 hours · UTC")}</span>
               <Button
                 variant="ghost"
-                aria-label="Refresh dashboard"
+                aria-label={t("Refresh dashboard")}
                 onClick={refresh}
               >
                 <RefreshCw size={16} />
@@ -166,7 +176,7 @@ export default function Dashboard() {
                     background: key === "completed" ? "#8060b4" : "#65b3b8",
                   }}
                 />
-                {key === "completed" ? "Completed" : "Failed"}
+                {t(key === "completed" ? "Completed" : "Failed")}
               </button>
             ))}
           </div>
@@ -186,12 +196,14 @@ export default function Dashboard() {
                 />
                 <YAxis
                   allowDecimals={false}
+                  tickFormatter={count}
                   tick={{ fontSize: 11, fill: "#85818c" }}
                   tickLine={false}
                   axisLine={false}
                   width={42}
                 />
                 <Tooltip
+                  formatter={(value) => count(Number(value))}
                   contentStyle={{
                     borderRadius: 10,
                     border: "1px solid #e5e1ec",
@@ -199,7 +211,7 @@ export default function Dashboard() {
                   }}
                 />
                 <Line
-                  name="Completed"
+                  name={t("Completed")}
                   hide={!lines.completed}
                   type="monotone"
                   dataKey="completed"
@@ -210,7 +222,7 @@ export default function Dashboard() {
                   isAnimationActive={false}
                 />
                 <Line
-                  name="Failed"
+                  name={t("Failed")}
                   hide={!lines.failed}
                   type="monotone"
                   dataKey="failed"
@@ -226,8 +238,8 @@ export default function Dashboard() {
         </Card>
         <Card className="token-card">
           <div className="card-heading">
-            <h2>Token usage by agent</h2>
-            <span className="period-label">Today · UTC</span>
+            <h2>{t("Token usage by agent")}</h2>
+            <span className="period-label">{t("Today · UTC")}</span>
           </div>
           {total ? (
             <div className="donut-content">
@@ -253,14 +265,14 @@ export default function Dashboard() {
                       ))}
                     </Pie>
                     <Tooltip
-                      formatter={(value) => number(Number(value))}
+                      formatter={(value) => count(Number(value))}
                       contentStyle={{ borderRadius: 10, fontSize: 12 }}
                     />
                   </PieChart>
                 </ResponsiveContainer>
                 <div className="donut-center">
-                  <strong>{number(total)}</strong>
-                  <span>reported tokens</span>
+                  <strong>{count(total)}</strong>
+                  <span>{t("reported tokens")}</span>
                 </div>
               </div>
               <div className="donut-legend">
@@ -273,7 +285,11 @@ export default function Dashboard() {
                     <span className="legend-name" title={item.agent_name}>
                       {item.agent_name}
                     </span>
-                    <strong>{Math.round((item.tokens / total) * 100)}%</strong>
+                    <strong>
+                      {new Intl.NumberFormat(locale, {
+                        style: "percent",
+                      }).format(item.tokens / total)}
+                    </strong>
                   </div>
                 ))}
               </div>
@@ -281,19 +297,22 @@ export default function Dashboard() {
           ) : (
             <EmptyState
               icon={Coins}
-              title="No reported usage yet"
-              description="Agent usage will appear after workflows make LLM calls."
+              title={t("No reported usage yet")}
+              description={t(
+                "Agent usage will appear after workflows make LLM calls.",
+              )}
             />
           )}
           {data.token_usage_complete === false && (
             <p className="chart-note">
-              Chart shows a bounded sample. Total usage is calculated
-              separately.
+              {t(
+                "Chart shows a bounded sample. Total usage is calculated separately.",
+              )}
             </p>
           )}
           {data.metrics.unknown_usage_calls_today > 0 && (
             <p className="chart-note">
-              Calls with unknown usage are excluded from token shares.
+              {t("Calls with unknown usage are excluded from token shares.")}
             </p>
           )}
         </Card>
@@ -301,9 +320,9 @@ export default function Dashboard() {
       <div className="dashboard-bottom">
         <Card className="workspace-card">
           <div className="card-heading">
-            <h2>Active agents</h2>
+            <h2>{t("Active agents")}</h2>
             <Link className="subtle-link" to="/agents">
-              View all <ArrowUpRight size={14} />
+              {t("View all")} <ArrowUpRight size={14} />
             </Link>
           </div>
           {data.active_agents.length ? (
@@ -321,15 +340,17 @@ export default function Dashboard() {
                     <strong>{agent.name}</strong>
                     <span>
                       {agent.active_runs
-                        ? `${agent.active_runs} active runs`
+                        ? t("Active runs: {count}", {
+                            count: count(agent.active_runs),
+                          })
                         : agent.waiting_runs
-                          ? "Human input requested"
-                          : "Available for workflows"}
+                          ? t("Human input requested")
+                          : t("Available for workflows")}
                     </span>
                   </div>
                   <span className="agent-model">{agent.model_name}</span>
                   <span className="agent-tool-count">
-                    {agent.tools_count} tools
+                    {t("Tools: {count}", { count: count(agent.tools_count) })}
                   </span>
                   <Badge
                     status={
@@ -346,19 +367,19 @@ export default function Dashboard() {
           ) : (
             <EmptyState
               icon={Bot}
-              title="Your agents will appear here"
-              description="Create an agent and choose its model and tools."
+              title={t("Your agents will appear here")}
+              description={t("Create an agent and choose its model and tools.")}
               action={
                 <Link className="button button-secondary" to="/agents">
-                  Create an agent
+                  {t("Create an agent")}
                 </Link>
               }
             />
           )}
           <div className="card-heading recent-heading">
-            <h2>Recent runs</h2>
+            <h2>{t("Recent runs")}</h2>
             <Link className="subtle-link" to="/runs">
-              View all <ArrowUpRight size={14} />
+              {t("View all")} <ArrowUpRight size={14} />
             </Link>
           </div>
           {data.recent_runs.length ? (
@@ -366,11 +387,11 @@ export default function Dashboard() {
               <table className="data-table recent-runs-table">
                 <thead>
                   <tr>
-                    <th>Run</th>
-                    <th>Workflow</th>
-                    <th>Status</th>
-                    <th>Duration</th>
-                    <th>Est. cost</th>
+                    <th>{t("Run")}</th>
+                    <th>{t("Workflow")}</th>
+                    <th>{t("Status")}</th>
+                    <th>{t("Duration")}</th>
+                    <th>{t("Est. cost")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -389,8 +410,8 @@ export default function Dashboard() {
                       <td>
                         <Badge status={run.status} />
                       </td>
-                      <td>{duration(run.duration_seconds)}</td>
-                      <td>{money(run.cost, run.currency)}</td>
+                      <td>{duration(run.duration_seconds, locale)}</td>
+                      <td>{money(run.cost, run.currency, false, locale)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -400,19 +421,21 @@ export default function Dashboard() {
             <div className="inline-empty">
               <Play size={18} />
               <span>
-                No runs yet. Start a saved workflow to see its progress here.
+                {t(
+                  "No runs yet. Start a saved workflow to see its progress here.",
+                )}
               </span>
               <Button variant="ghost" onClick={() => open()}>
-                New run
+                {t("New run")}
               </Button>
             </div>
           )}
         </Card>
         <Card className="preview-card">
           <div className="card-heading">
-            <h2>Workflow preview</h2>
+            <h2>{t("Workflow preview")}</h2>
             <Link className="subtle-link" to="/workflows">
-              Open builder <ArrowUpRight size={14} />
+              {t("Open builder")} <ArrowUpRight size={14} />
             </Link>
           </div>
           {data.workflow_preview ? (
@@ -430,20 +453,22 @@ export default function Dashboard() {
             <div className="workflow-preview-box">
               <EmptyState
                 icon={Workflow}
-                title="Build your first workflow"
-                description="Connect an agent, conditions and human approvals."
+                title={t("Build your first workflow")}
+                description={t(
+                  "Connect an agent, conditions and human approvals.",
+                )}
                 action={
                   <Link className="button button-secondary" to="/workflows">
-                    Open workflow builder
+                    {t("Open workflow builder")}
                   </Link>
                 }
               />
             </div>
           )}
           <div className="card-heading knowledge-heading">
-            <h2>Knowledge & alerts</h2>
+            <h2>{t("Knowledge & alerts")}</h2>
             <Link className="subtle-link" to="/knowledge">
-              Details <ArrowUpRight size={14} />
+              {t("Details")} <ArrowUpRight size={14} />
             </Link>
           </div>
           <div className="knowledge-grid">
@@ -452,11 +477,13 @@ export default function Dashboard() {
                 <Database size={18} />
               </span>
               <div>
-                <strong>Knowledge search</strong>
+                <strong>{t("Knowledge search")}</strong>
                 <span>
-                  {data.knowledge.configured
-                    ? "Adapter configured"
-                    : "Not connected"}
+                  {t(
+                    data.knowledge.configured
+                      ? "Adapter configured"
+                      : "Not connected",
+                  )}
                 </span>
               </div>
             </Link>
@@ -465,8 +492,8 @@ export default function Dashboard() {
                 <FileText size={18} />
               </span>
               <div>
-                <strong>Documents</strong>
-                <span>Not measured</span>
+                <strong>{t("Documents")}</strong>
+                <span>{t("Not measured")}</span>
               </div>
             </Link>
             <Link to="/observability">
@@ -474,11 +501,13 @@ export default function Dashboard() {
                 <CheckCircle2 size={18} />
               </span>
               <div>
-                <strong>API & database</strong>
+                <strong>{t("API & database")}</strong>
                 <span>
-                  {data.metrics.system_health.status === "ready"
-                    ? "Ready"
-                    : "Unavailable"}
+                  {t(
+                    data.metrics.system_health.status === "ready"
+                      ? "Ready"
+                      : "Unavailable",
+                  )}
                 </span>
               </div>
             </Link>
@@ -487,10 +516,14 @@ export default function Dashboard() {
                 <CircleAlert size={18} />
               </span>
               <div>
-                <strong>Needs attention</strong>
+                <strong>{t("Needs attention")}</strong>
                 <span>
-                  {data.alerts.filter((alert) => alert.kind !== "info").length}{" "}
-                  workspace alerts
+                  {t("Workspace alerts: {count}", {
+                    count: count(
+                      data.alerts.filter((alert) => alert.kind !== "info")
+                        .length,
+                    ),
+                  })}
                 </span>
               </div>
             </Link>
@@ -499,15 +532,16 @@ export default function Dashboard() {
       </div>
       <div className="dashboard-footer">
         <span className="live-dot" />
-        Live workspace data
+        {t("Live workspace data")}
         <span>
-          Updated{" "}
-          {new Date(data.generated_at).toLocaleTimeString("en-GB", {
-            timeZone: "UTC",
-            hour: "2-digit",
-            minute: "2-digit",
-          })}{" "}
-          UTC
+          {t("Updated {time} UTC", {
+            time: new Date(data.generated_at).toLocaleTimeString(locale, {
+              timeZone: "UTC",
+              hour: "2-digit",
+              minute: "2-digit",
+              hourCycle: "h23",
+            }),
+          })}
         </span>
       </div>
     </div>

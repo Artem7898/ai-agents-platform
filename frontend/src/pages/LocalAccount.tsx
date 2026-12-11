@@ -4,6 +4,7 @@ import { Link, useLocation } from "react-router-dom";
 import { ShieldCheck } from "lucide-react";
 import { Button, Card, ErrorNotice, Field, Spinner } from "../components/ui";
 import { api } from "../lib/api";
+import { useI18n } from "../lib/i18n";
 import { useSession } from "../lib/session";
 import { useWorkspace } from "../lib/workspace";
 import "./saas.css";
@@ -17,25 +18,29 @@ type Mode =
   | "verification-request";
 const copy: Record<Mode, { title: string; action: string }> = {
   "verification-request": {
-    title: "Preparar verificación local",
-    action: "Preparar token local",
+    title: "Prepare local verification",
+    action: "Prepare a local token",
   },
   register: {
-    title: "Crear una cuenta de prueba local",
-    action: "Crear cuenta",
+    title: "Create a local test account",
+    action: "Create account",
   },
-  verify: { title: "Verificar una cuenta local", action: "Verificar cuenta" },
+  verify: { title: "Verify a local account", action: "Verify account" },
   reset: {
-    title: "Solicitar cambio de contraseña",
-    action: "Solicitar cambio",
+    title: "Request a password reset",
+    action: "Request reset",
   },
   "reset-confirm": {
-    title: "Elegir una contraseña nueva",
-    action: "Cambiar contraseña",
+    title: "Choose a new password",
+    action: "Change password",
   },
-  invitation: { title: "Aceptar una invitación", action: "Aceptar invitación" },
+  invitation: {
+    title: "Accept a workspace invitation",
+    action: "Accept invitation",
+  },
 };
 export default function LocalAccount({ mode }: { mode: Mode }) {
+  const { t } = useI18n();
   const { session, refresh } = useSession();
   const { refresh: refreshWorkspaces } = useWorkspace();
   const location = useLocation();
@@ -104,22 +109,20 @@ export default function LocalAccount({ mode }: { mode: Mode }) {
         mode === "verification-request"
       ) {
         setMessage(
-          "Si la solicitud es válida, habrá un mensaje en el outbox local protegido. Pide el token de un solo uso al administrador local. No se envió ningún correo.",
+          "If the request is valid, a message will appear in the protected local outbox. Ask the local administrator for the one-time token. No email was sent.",
         );
       } else if (mode === "invitation") {
         await refreshWorkspaces(result.workspace_id);
         setMessage(
-          "Invitación aceptada. Elige el espacio en el selector de espacios de trabajo.",
+          "Invitation accepted. Choose the workspace in the workspace selector.",
         );
       } else if (mode === "verify") {
         await refresh();
         setMessage(
-          "Verificación local completada. Puedes iniciar sesión y activar la prueba. No se ha verificado la propiedad de un buzón real.",
+          "Local verification is complete. You can sign in and start the trial. This step does not verify ownership of a real mailbox.",
         );
       } else {
-        setMessage(
-          "Contraseña actualizada. Inicia sesión de nuevo con la contraseña nueva.",
-        );
+        setMessage("Password updated. Sign in with your new password.");
       }
     } catch (cause) {
       setPassword("");
@@ -131,28 +134,29 @@ export default function LocalAccount({ mode }: { mode: Mode }) {
   return (
     <div className="saas-account-page">
       <Card className="saas-account-card">
-        <span className="eyebrow">PILOTO SAAS LOCAL</span>
-        <h1>{title}</h1>
+        <span className="eyebrow">{t("LOCAL SAAS PILOT")}</span>
+        <h1>{t(title)}</h1>
         <p className="saas-local-notice">
-          <ShieldCheck size={18} /> Solo outbox local. La verificación simula el
-          flujo de la cuenta; no demuestra la propiedad del buzón ni envía
-          correo.
+          <ShieldCheck size={18} />{" "}
+          {t(
+            "Local outbox only. Verification simulates the account flow. Mailbox ownership and email delivery are outside this flow.",
+          )}
         </p>
         {mode === "invitation" && !session.authenticated ? (
           <p>
-            Primero inicia sesión con la identidad a la que se dirigió la
-            invitación. <Link to="/">Iniciar sesión</Link>
+            {t("Sign in with the account that received this invitation.")}{" "}
+            <Link to="/">{t("Sign in")}</Link>
           </p>
         ) : (
           <form className="saas-form" onSubmit={submit}>
-            <ErrorNotice message={error} />
+            <ErrorNotice message={t(error)} />
             {message && (
               <p className="saas-success" role="status">
-                {message}
+                {t(message)}
               </p>
             )}
             {mode === "register" && (
-              <Field label="Usuario">
+              <Field label={t("Username")}>
                 <input
                   autoComplete="username"
                   value={username}
@@ -165,7 +169,7 @@ export default function LocalAccount({ mode }: { mode: Mode }) {
             {(mode === "register" ||
               mode === "reset" ||
               mode === "verification-request") && (
-              <Field label="Email">
+              <Field label={t("Email")}>
                 <input
                   type="email"
                   autoComplete="email"
@@ -177,7 +181,7 @@ export default function LocalAccount({ mode }: { mode: Mode }) {
               </Field>
             )}
             {mode === "register" && (
-              <Field label="Nombre del espacio">
+              <Field label={t("Workspace name")}>
                 <input
                   value={workspaceName}
                   onChange={(event) => setWorkspaceName(event.target.value)}
@@ -188,8 +192,10 @@ export default function LocalAccount({ mode }: { mode: Mode }) {
             )}
             {["verify", "reset-confirm", "invitation"].includes(mode) && (
               <Field
-                label="Token de un solo uso"
-                hint="Obtén este token del outbox local protegido del administrador."
+                label={t("One-time token")}
+                hint={t(
+                  "Get this token from your administrator’s protected local outbox.",
+                )}
               >
                 <input
                   autoComplete="off"
@@ -203,8 +209,8 @@ export default function LocalAccount({ mode }: { mode: Mode }) {
             )}
             {(mode === "register" || mode === "reset-confirm") && (
               <Field
-                label="Contraseña nueva"
-                hint="Usa una contraseña única de al menos 12 caracteres."
+                label={t("New password")}
+                hint={t("Use a unique password of at least 12 characters.")}
               >
                 <input
                   type="password"
@@ -218,22 +224,24 @@ export default function LocalAccount({ mode }: { mode: Mode }) {
               </Field>
             )}
             <Button variant="primary" type="submit" disabled={busy}>
-              {busy ? <Spinner /> : action}
+              {busy ? <Spinner /> : t(action)}
             </Button>
           </form>
         )}
         <nav
           className="saas-account-links"
-          aria-label="Acciones de la cuenta local"
+          aria-label={t("Local account actions")}
         >
           <Link to="/">
-            {session.authenticated ? "Volver al panel" : "Iniciar sesión"}
+            {session.authenticated ? t("Back to dashboard") : t("Sign in")}
           </Link>
           {mode !== "verify" && (
-            <Link to="/account/verify">Verificar cuenta</Link>
+            <Link to="/account/verify">{t("Verify account")}</Link>
           )}
           {mode === "reset" && (
-            <Link to="/account/reset-confirm">Ya tengo un token de cambio</Link>
+            <Link to="/account/reset-confirm">
+              {t("I already have a reset token")}
+            </Link>
           )}
         </nav>
       </Card>

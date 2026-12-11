@@ -3,6 +3,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../lib/api";
+import { I18nProvider } from "../lib/i18n";
+import { LanguageSelector } from "./LanguageSelector";
 import { TrialPanel } from "./TrialPanel";
 import { AccessHold } from "./AccessHold";
 import type { TrialStatus } from "../lib/trial";
@@ -119,9 +121,11 @@ describe("local trial access UX", () => {
     vi.mocked(api).mockResolvedValue({});
     await render();
     expect(container.textContent).toContain("BYOK");
-    expect(container.textContent).toContain("reservados");
-    expect(container.textContent).toContain("no cobra tarjetas");
-    await click("Activar prueba de 14 días");
+    expect(container.textContent).toContain(
+      "Reserved, including unresolved usage",
+    );
+    expect(container.textContent).toContain("does not charge cards");
+    await click("Start the 14-day trial");
     expect(api).toHaveBeenCalledWith("trial/start/", {
       method: "POST",
       body: {},
@@ -130,22 +134,52 @@ describe("local trial access UX", () => {
   });
   it("omits redacted cost without treating it as zero spend", async () => {
     await render();
-    expect(container.textContent).toContain(
-      "Presupuesto de modelos de la plataforma",
-    );
+    expect(container.textContent).toContain("Platform model budget");
     delete mocks.status!.limits.platform_cost_minor;
     delete mocks.status!.usage.platform_cost_minor;
     delete mocks.status!.usage.reserved_platform_cost_minor;
     await render();
-    expect(container.textContent).not.toContain(
-      "Presupuesto de modelos de la plataforma",
-    );
-    expect(container.textContent).toContain("Tokens declarados");
+    expect(container.textContent).not.toContain("Platform model budget");
+    expect(container.textContent).toContain("Reported tokens");
   });
   it("does not offer trial activation to a nonowner", async () => {
     mocks.role = "admin";
     await render();
-    expect(container.textContent).not.toContain("Activar prueba de 14 días");
+    expect(container.textContent).not.toContain("Start the 14-day trial");
+  });
+  it("switches the trial labels and quota numbers while keeping trial state", async () => {
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <MemoryRouter>
+            <LanguageSelector />
+            <TrialPanel />
+          </MemoryRouter>
+        </I18nProvider>,
+      );
+    });
+    expect(container.textContent).toContain("Trial and execution access");
+    const select = container.querySelector("select")!;
+    for (const [locale, heading, refreshLabel] of [
+      ["es", "Prueba y acceso de ejecución", "Actualizar acceso de prueba"],
+      ["ru", "Пробный период и доступ к выполнению", "Обновить пробный доступ"],
+    ]) {
+      await act(async () => {
+        select.value = locale;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(container.querySelector("h2")?.textContent).toBe(heading);
+      expect(
+        container
+          .querySelector("button[aria-label]")
+          ?.getAttribute("aria-label"),
+      ).toBe(refreshLabel);
+      expect(container.textContent).toContain(
+        new Intl.NumberFormat(locale).format(200000),
+      );
+      expect(container.textContent).toContain("local-trial-v1");
+    }
+    expect(api).not.toHaveBeenCalled();
   });
   it("lets the server resume a pre-enrollment run without starting a trial or creating a new run", async () => {
     const onResumed = vi.fn();
@@ -155,7 +189,7 @@ describe("local trial access UX", () => {
     });
     await render(true, onResumed);
     expect(container.querySelector("button")!.disabled).toBe(false);
-    await click("Reintentar acceso");
+    await click("Retry access");
     expect(api).toHaveBeenCalledExactlyOnceWith(
       "trial/runs/same-run-id/resume/",
       {
@@ -166,7 +200,7 @@ describe("local trial access UX", () => {
     );
     expect(onResumed).toHaveBeenCalledOnce();
     expect(mocks.refresh).toHaveBeenCalledOnce();
-    expect(container.textContent).toContain("Reanudación en cola");
+    expect(container.textContent).toContain("Resume queued");
   });
   it("keeps an expired managed run on hold when the server rejects access", async () => {
     mocks.status!.can_start = false;
@@ -176,15 +210,15 @@ describe("local trial access UX", () => {
       new ApiError(409, "trial expired", { code: "trial_expired" }),
     );
     await render(true, onResumed);
-    await click("Reintentar acceso");
+    await click("Retry access");
     expect(api).toHaveBeenCalledOnce();
     expect(vi.mocked(api).mock.calls[0][0]).toBe(
       "trial/runs/same-run-id/resume/",
     );
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-      "La prueba de 14 días ha finalizado",
+      "The 14-day trial has ended",
     );
-    expect(container.textContent).toContain("misma ejecución");
+    expect(container.textContent).toContain("same run");
     expect(onResumed).not.toHaveBeenCalled();
     expect(mocks.refresh).not.toHaveBeenCalled();
   });
@@ -208,8 +242,8 @@ describe("local trial access UX", () => {
       .mockRejectedValueOnce(new ApiError(0, "Network unavailable"))
       .mockResolvedValueOnce({ run_id: "same-run-id", status: "pending" });
     await render(true, onResumed);
-    await click("Reanudar esta ejecución");
-    await click("Reintentar la misma petición");
+    await click("Resume this run");
+    await click("Retry the same request");
     expect(vi.mocked(api).mock.calls[0][0]).toBe(
       "trial/runs/same-run-id/resume/",
     );

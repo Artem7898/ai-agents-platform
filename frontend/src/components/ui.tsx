@@ -15,6 +15,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
+import { useI18n } from "../lib/i18n";
 
 export function Button({
   children,
@@ -72,28 +73,31 @@ export function Badge({
   status: string;
   children?: ReactNode;
 }) {
+  const { t } = useI18n();
   return (
     <span
       className={`badge badge-${status.toLowerCase().replaceAll(/[^a-z_]/g, "")}`}
     >
       <span className="status-dot" />
       {children ??
-        status.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase())}
+        t(status.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase()))}
     </span>
   );
 }
 export function Spinner() {
+  const { t } = useI18n();
   return (
-    <span className="spinner" role="status" aria-label="Loading">
+    <span className="spinner" role="status" aria-label={t("Loading")}>
       <LoaderCircle size={20} />
     </span>
   );
 }
 export function ErrorNotice({ message }: { message?: string | null }) {
+  const { t } = useI18n();
   return message ? (
     <div className="error-notice" role="alert">
       <AlertCircle size={17} />
-      <span>{message}</span>
+      <span>{t(message)}</span>
     </div>
   ) : null;
 }
@@ -186,6 +190,7 @@ export function Modal({
   onClose: () => void;
   wide?: boolean;
 }) {
+  const { t } = useI18n();
   const ref = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
@@ -242,7 +247,11 @@ export function Modal({
       >
         <div className="modal-header">
           <h2 id={titleId}>{title}</h2>
-          <Button variant="ghost" aria-label="Close dialog" onClick={onClose}>
+          <Button
+            variant="ghost"
+            aria-label={t("Close dialog")}
+            onClick={onClose}
+          >
             <X size={19} />
           </Button>
         </div>

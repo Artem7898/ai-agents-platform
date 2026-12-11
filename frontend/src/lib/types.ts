@@ -121,6 +121,7 @@ export interface DashboardData {
   } | null;
   alerts: {
     id: string;
+    count?: number;
     kind: "warning" | "info" | "error";
     title: string;
     description: string;

@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { Download, Plus, Users } from "lucide-react";
 import { api } from "../lib/api";
+import { useI18n } from "../lib/i18n";
 import { useWorkspace } from "../lib/workspace";
 import { TrialPanel } from "../components/TrialPanel";
 import {
@@ -24,12 +25,13 @@ interface Member {
   active: boolean;
 }
 const roles = {
-  owner: "Propietario",
-  admin: "Administrador",
-  operator: "Operador",
-  billing: "Facturación",
+  owner: "Owner",
+  admin: "Administrator",
+  operator: "Operator",
+  billing: "Billing",
 };
 export default function WorkspacePage() {
+  const { t } = useI18n();
   const { enabled, workspace, refresh, can } = useWorkspace();
   const canManageBillingRole = workspace?.role === "owner";
   const [name, setName] = useState("");
@@ -52,7 +54,7 @@ export default function WorkspacePage() {
     })
       .then((result) => setMembers(result.results))
       .catch((cause) => {
-        if (!controller.signal.aborted) setError(cause.message);
+        if (!controller.signal.aborted) setError(saasError(cause));
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
@@ -92,7 +94,7 @@ export default function WorkspacePage() {
       });
       setEmail("");
       setNotice(
-        "Si la invitación es válida, se preparó en el outbox local protegido. No se envió ningún correo.",
+        "If the invitation is valid, it was prepared in the protected local outbox. No email was sent.",
       );
     });
   };
@@ -120,26 +122,27 @@ export default function WorkspacePage() {
   return (
     <div className="saas-stack">
       <PageHeader
-        title="Espacio de trabajo"
-        description="Equipo, permisos y acceso de prueba del piloto local."
+        title={t("Workspace")}
+        description={t(
+          "Team, permissions and trial access for the local pilot.",
+        )}
       />
-      <ErrorNotice message={error} />
+      <ErrorNotice message={t(error)} />
       {notice && (
         <p className="saas-success" role="status">
-          {notice}
+          {t(notice)}
         </p>
       )}
       {!workspace ? (
         <Card className="saas-card">
-          <h2>Activar un espacio de trabajo gestionado</h2>
+          <h2>{t("Activate a managed workspace")}</h2>
           <p>
-            La inscripción es voluntaria para las cuentas existentes. Los
-            recursos y ejecuciones anteriores conservan sus propietarios e
-            historial. Las nuevas ejecuciones estarán sujetas a los permisos y
-            límites del espacio.
+            {t(
+              "Enrollment is optional for existing accounts. Previous resources and runs retain their owners and history. New runs follow the workspace’s permissions and limits.",
+            )}
           </p>
           <form className="saas-form" onSubmit={create}>
-            <Field label="Nombre del espacio">
+            <Field label={t("Workspace name")}>
               <input
                 value={name}
                 onChange={(event) => setName(event.target.value)}
@@ -153,11 +156,12 @@ export default function WorkspacePage() {
                 checked={enroll}
                 onChange={(event) => setEnroll(event.target.checked)}
               />{" "}
-              Entiendo que las nuevas ejecuciones necesitarán una prueba activa
-              o acceso financiado.
+              {t(
+                "I understand that new runs need an active trial or funded access.",
+              )}
             </label>
             <Button variant="primary" type="submit" disabled={!enroll || busy}>
-              <Plus size={16} /> Crear espacio gestionado
+              <Plus size={16} /> {t("Create managed workspace")}
             </Button>
           </form>
         </Card>
@@ -168,28 +172,28 @@ export default function WorkspacePage() {
               <div>
                 <h2>{workspace.name}</h2>
                 <p>
-                  {roles[workspace.role]} ·{" "}
-                  {workspace.active ? "Abierto" : "Cerrado"}
+                  {t(roles[workspace.role])} ·{" "}
+                  {workspace.active ? t("Open") : t("Closed")}
                 </p>
               </div>
               <Badge status={workspace.active ? "active" : "canceled"}>
-                {workspace.active ? "Activo" : "Cerrado"}
+                {workspace.active ? t("Active") : t("Closed")}
               </Badge>
             </div>
             <p className="saas-scope-notice">
-              El contexto seleccionado limita los recursos. Tu identidad y tus
-              permisos se validan en el servidor; el rol de administrador del
-              equipo no concede acceso de administrador de Django.
+              {t(
+                "The selected workspace scopes resources. The server checks your identity and permissions. A workspace administrator role confers no Django admin access.",
+              )}
             </p>
             <p className="saas-local-notice">
-              La clasificación de solicitudes sigue requiriendo una asignación
-              explícita al operador. No se comparte el contenido de las claves
-              API.
+              {t(
+                "Ticket triage needs an explicit operator assignment. API key values are kept private.",
+              )}
             </p>
             {workspace.role === "owner" && (
               <div className="saas-actions">
                 <Button disabled={busy} onClick={exportMetadata}>
-                  <Download size={16} /> Exportar metadatos
+                  <Download size={16} /> {t("Export metadata")}
                 </Button>
                 {workspace.active && (
                   <Button
@@ -197,7 +201,7 @@ export default function WorkspacePage() {
                     onClick={() => setConfirmClose(true)}
                     disabled={busy}
                   >
-                    Cerrar espacio
+                    {t("Close workspace")}
                   </Button>
                 )}
               </div>
@@ -205,15 +209,16 @@ export default function WorkspacePage() {
             {confirmClose && workspace.active && (
               <div className="saas-scope-notice">
                 <p>
-                  El cierre bloquea nuevas acciones gestionadas y conserva el
-                  historial y las obligaciones existentes. No elimina los datos.
+                  {t(
+                    "Closing the workspace blocks new managed actions and preserves data, history and existing obligations.",
+                  )}
                 </p>
                 <div className="saas-actions">
                   <Button
                     onClick={() => setConfirmClose(false)}
                     disabled={busy}
                   >
-                    Volver
+                    {t("Back")}
                   </Button>
                   <Button
                     variant="danger"
@@ -229,7 +234,7 @@ export default function WorkspacePage() {
                       })
                     }
                   >
-                    Confirmar cierre
+                    {t("Confirm closure")}
                   </Button>
                 </div>
               </div>
@@ -241,11 +246,12 @@ export default function WorkspacePage() {
               <div className="saas-card-header">
                 <div>
                   <h2>
-                    <Users size={19} /> Miembros del equipo
+                    <Users size={19} /> {t("Team members")}
                   </h2>
                   <p>
-                    El propietario es fijo. Revocar un miembro bloquea sus
-                    nuevas acciones.
+                    {t(
+                      "The owner is fixed. Revoking a member blocks their new actions.",
+                    )}
                   </p>
                 </div>
               </div>
@@ -256,10 +262,14 @@ export default function WorkspacePage() {
                   <div className="saas-member" key={member.id}>
                     <div>
                       <strong>{member.username}</strong>
-                      <small>{member.active ? "Activo" : "Revocado"}</small>
+                      <small>
+                        {member.active ? t("Active") : t("Revoked")}
+                      </small>
                     </div>
                     <select
-                      aria-label={`Rol de ${member.username}`}
+                      aria-label={t("Role for {name}", {
+                        name: member.username,
+                      })}
                       value={member.role}
                       disabled={
                         busy ||
@@ -281,7 +291,7 @@ export default function WorkspacePage() {
                             (value === "billing" && !canManageBillingRole)
                           }
                         >
-                          {label}
+                          {t(label)}
                         </option>
                       ))}
                     </select>
@@ -294,15 +304,15 @@ export default function WorkspacePage() {
                             update(member, { active: !member.active })
                           }
                         >
-                          {member.active ? "Revocar" : "Reactivar"}
+                          {member.active ? t("Revoke") : t("Reactivate")}
                         </Button>
                       )}
                   </div>
                 ))
               )}
               <form className="saas-form" onSubmit={invite}>
-                <h3>Preparar invitación local</h3>
-                <Field label="Email del miembro">
+                <h3>{t("Prepare local invitation")}</h3>
+                <Field label={t("Member email")}>
                   <input
                     type="email"
                     required
@@ -311,7 +321,7 @@ export default function WorkspacePage() {
                     onChange={(event) => setEmail(event.target.value)}
                   />
                 </Field>
-                <Field label="Rol de la invitación">
+                <Field label={t("Invitation role")}>
                   <select
                     value={role}
                     onChange={(event) => setRole(event.target.value)}
@@ -324,35 +334,35 @@ export default function WorkspacePage() {
                       )
                       .map(([value, label]) => (
                         <option value={value} key={value}>
-                          {label}
+                          {t(label)}
                         </option>
                       ))}
                   </select>
                 </Field>
                 <Button type="submit" variant="primary" disabled={busy}>
-                  {busy ? "Preparando…" : "Preparar invitación"}
+                  {busy ? t("Preparing…") : t("Prepare invitation")}
                 </Button>
                 <p className="saas-local-notice">
-                  El administrador recupera el token del outbox mediante la
-                  herramienta local. Las notificaciones reales se conectarán más
-                  adelante.
+                  {t(
+                    "The administrator retrieves the token from the outbox using the local tool. Live notifications will be connected later.",
+                  )}
                 </p>
               </form>
             </Card>
           )}
           <Card className="saas-card">
-            <h2>Verificación local</h2>
+            <h2>{t("Local verification")}</h2>
             <p>
-              Una cuenta nueva debe completar la verificación simulada antes de
-              activar la prueba. Si necesitas un token, solicita al
-              administrador que revise el outbox local protegido.
+              {t(
+                "A new account must complete simulated verification before starting a trial. Ask the administrator to check the protected local outbox for a token.",
+              )}
             </p>
             <div className="saas-actions">
               <Link to="/account/verification-request">
-                Preparar verificación local
+                {t("Prepare local verification")}
               </Link>
-              <Link to="/account/verify">Introducir token de verificación</Link>
-              <Link to="/account/invitation">Aceptar invitación</Link>
+              <Link to="/account/verify">{t("Enter verification token")}</Link>
+              <Link to="/account/invitation">{t("Accept invitation")}</Link>
             </div>
           </Card>
         </>

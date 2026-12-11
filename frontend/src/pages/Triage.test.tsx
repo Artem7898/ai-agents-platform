@@ -2,6 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, type ApiOptions } from "../lib/api";
+import { I18nProvider } from "../lib/i18n";
 import Triage from "./Triage";
 
 vi.mock("../lib/api", async (importOriginal) => ({
@@ -90,7 +91,11 @@ async function change(
 
 async function renderPage() {
   await act(async () => {
-    root.render(<Triage />);
+    root.render(
+      <I18nProvider initialLocale="es">
+        <Triage />
+      </I18nProvider>,
+    );
   });
 }
 

@@ -1,9 +1,11 @@
 import { useState, type FormEvent } from "react";
 import { Trash2 } from "lucide-react";
 import { api, ApiError, setWorkspaceId } from "../lib/api";
+import { useI18n } from "../lib/i18n";
 import { Button, Card, ErrorNotice, Field, Modal } from "./ui";
 
 export function AccountDeletion() {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [password, setPassword] = useState("");
   const [requestId, setRequestId] = useState("");
@@ -54,37 +56,41 @@ export function AccountDeletion() {
     <Card>
       <div className="as-card-title">
         <Trash2 size={20} />
-        <h2>Account deletion</h2>
+        <h2>{t("Account deletion")}</h2>
       </div>
       <p className="as-copy">
-        Request deletion of your account and eligible data. Submitting the
-        request removes your access immediately. An authorized operator
-        processes the deletion and any records that need to be retained.
+        {t(
+          "Request deletion of your account and eligible data. Submitting the request removes your access immediately. An authorized operator processes the deletion and any records that need to be retained.",
+        )}
       </p>
       <Button variant="danger" onClick={() => setOpen(true)}>
-        Request account deletion
+        {t("Request account deletion")}
       </Button>
       {open && (
         <Modal
-          title={requestId ? "Deletion requested" : "Confirm account deletion"}
+          title={
+            requestId ? t("Deletion requested") : t("Confirm account deletion")
+          }
           onClose={close}
         >
           {requestId ? (
             <div className="as-form">
               <p role="status">
-                Save this request ID to follow up with your administrator.
+                {t(
+                  "Save this request ID to follow up with your administrator.",
+                )}
               </p>
               <code>{requestId}</code>
               <div className="as-modal-actions">
                 <Button autoFocus onClick={close}>
-                  Done
+                  {t("Done")}
                 </Button>
               </div>
             </div>
           ) : (
             <form className="as-form" onSubmit={submit}>
-              <ErrorNotice message={error} />
-              <Field label="Current password">
+              <ErrorNotice message={t(error)} />
+              <Field label={t("Current password")}>
                 <input
                   className="as-input"
                   type="password"
@@ -98,14 +104,14 @@ export function AccountDeletion() {
               </Field>
               <div className="as-modal-actions">
                 <Button disabled={busy} onClick={close}>
-                  Cancel
+                  {t("Cancel")}
                 </Button>
                 <Button
                   type="submit"
                   variant="danger"
                   disabled={busy || !password}
                 >
-                  {busy ? "Submitting…" : "Confirm deletion request"}
+                  {busy ? t("Submitting…") : t("Confirm deletion request")}
                 </Button>
               </div>
             </form>

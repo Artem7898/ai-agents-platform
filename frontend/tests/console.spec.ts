@@ -30,6 +30,85 @@ async function signIn(
   ).toBeVisible();
 }
 
+test("language selection preserves the current page and draft across the console", async ({
+  page,
+  context,
+}) => {
+  await page.goto(url("/console/"));
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
+  const english = page.getByRole("combobox", { name: "Language", exact: true });
+  await expect(english).toHaveValue("en");
+  await expect(
+    page.getByRole("button", { name: "Sign in", exact: true }),
+  ).toBeVisible();
+  await english.selectOption({ label: "Español" });
+  await expect(page.locator("html")).toHaveAttribute("lang", "es");
+  await page.getByLabel("Usuario", { exact: true }).fill(username!);
+  await page.getByLabel("Contraseña", { exact: true }).fill(password!);
+  await page
+    .getByRole("button", { name: "Iniciar sesión", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Panel general", exact: true, level: 1 }),
+  ).toBeVisible();
+
+  const settings = url(
+    "/console/settings?source=locale-check#settings-profile",
+  );
+  await page.goto(settings);
+  await expect(
+    page.getByRole("heading", { name: "Tu perfil", exact: true }),
+  ).toBeVisible();
+  const firstName = page.getByLabel("Nombre", { exact: true });
+  const savedName = await firstName.inputValue();
+  const draft = "Unsaved browser profile draft";
+  await firstName.fill(draft);
+  await page
+    .getByRole("combobox", { name: "Idioma", exact: true })
+    .selectOption({ label: "Русский" });
+  await expect(page.locator("html")).toHaveAttribute("lang", "ru");
+  await expect(page).toHaveURL(settings);
+  await expect(
+    page.getByRole("heading", {
+      name: "Настройки пространства",
+      exact: true,
+      level: 1,
+    }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Ваш профиль", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Имя", { exact: true })).toHaveValue(draft);
+
+  await page.getByRole("link", { name: "Агенты", exact: true }).click();
+  await expect(page).toHaveURL(url("/console/agents"));
+  const russian = page.getByRole("combobox", { name: "Язык", exact: true });
+  await expect(russian).toHaveValue("ru");
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Ваши агенты", exact: true, level: 1 }),
+  ).toBeVisible();
+  await expect(russian).toHaveValue("ru");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(russian).toBeInViewport();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+
+  const reopened = await context.newPage();
+  await reopened.goto(settings);
+  await expect(reopened.locator("html")).toHaveAttribute("lang", "ru");
+  await expect(
+    reopened.getByRole("combobox", { name: "Язык", exact: true }),
+  ).toHaveValue("ru");
+  await expect(reopened.getByLabel("Имя", { exact: true })).toHaveValue(
+    savedName,
+  );
+  await reopened.close();
+});
+
 test("real password sign-in preserves cookie, CSRF and token API boundaries", async ({
   page,
   context,

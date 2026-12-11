@@ -2,6 +2,7 @@ import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, setWorkspaceId } from "./api";
+import { I18nProvider } from "./i18n";
 import {
   WorkspaceProvider,
   WorkspaceSelector,
@@ -56,12 +57,14 @@ function ScopedChild() {
     </>
   );
 }
-async function render() {
+async function render(initialLocale: "en" | "es" = "en") {
   await act(async () =>
     root.render(
-      <WorkspaceProvider>
-        <ScopedChild />
-      </WorkspaceProvider>,
+      <I18nProvider initialLocale={initialLocale}>
+        <WorkspaceProvider>
+          <ScopedChild />
+        </WorkspaceProvider>
+      </I18nProvider>,
     ),
   );
 }
@@ -113,10 +116,11 @@ describe("explicit workspace context", () => {
   });
   it("does not mount resource views when membership discovery fails", async () => {
     vi.mocked(api).mockRejectedValue(new Error("Membership unavailable"));
-    await render();
+    await render("es");
     expect(container.querySelector("[data-scope]")).toBeNull();
     expect(container.textContent).toContain(
       "No se pudo completar la solicitud",
     );
+    expect(container.textContent).toContain("Reintentar acceso al espacio");
   });
 });

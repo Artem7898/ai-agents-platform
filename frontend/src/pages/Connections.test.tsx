@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError, type ApiOptions } from "../lib/api";
+import { I18nProvider, useI18n } from "../lib/i18n";
 import {
   authorizationUrl,
   type ProviderConnection,
@@ -175,6 +176,16 @@ async function click(label: string) {
   await act(async () => button(label).click());
 }
 
+function LocaleButtons() {
+  const { setLocale } = useI18n();
+  return (
+    <>
+      <button onClick={() => setLocale("es")}>Español</button>
+      <button onClick={() => setLocale("ru")}>Русский</button>
+    </>
+  );
+}
+
 function writes() {
   return mockedApi.mock.calls.filter(
     ([, options]) => options?.method === "POST" || options?.method === "PATCH",
@@ -193,6 +204,9 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  window.localStorage.removeItem("agentops.locale");
+  document.cookie = "agentops_locale=; Path=/console; Max-Age=0";
+  document.documentElement.lang = "en";
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -208,6 +222,45 @@ describe("Provider connections", () => {
     expect(container.textContent).toContain("Tool calling not verified");
     expect(container.textContent).not.toContain("USD 0");
     expect(writes()).toHaveLength(0);
+  });
+
+  it("updates connection labels and saved error copy without reloading or translating provider data", async () => {
+    respond(undefined, [
+      {
+        ...primary,
+        status: "error",
+        enabled: false,
+        last_error_code: "invalid_key",
+      },
+    ]);
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <I18nProvider initialLocale="en">
+            <LocaleButtons />
+            <Connections />
+          </I18nProvider>
+        </MemoryRouter>,
+      );
+    });
+    expect(container.textContent).toContain(
+      "The provider did not accept this key",
+    );
+    const loadedRequests = mockedApi.mock.calls.length;
+    await click("Español");
+    expect(container.textContent).toContain("Conexiones de modelos");
+    expect(container.textContent).toContain("El proveedor rechazó la clave");
+    expect(
+      container.querySelector('button[aria-label="Actualizar conexiones"]'),
+    ).not.toBeNull();
+    expect(container.textContent).toContain("USD 1,5");
+    await click("Русский");
+    expect(container.textContent).toContain("Подключения моделей");
+    expect(container.textContent).toContain("Поставщик отклонил ключ");
+    expect(container.textContent).toContain("Primary team model");
+    expect(container.textContent).toContain("OpenAI");
+    expect(container.textContent).toContain("model-main");
+    expect(mockedApi.mock.calls).toHaveLength(loadedRequests);
   });
 
   it("clears a rejected key and never displays a reflected secret or persists it in browser storage", async () => {

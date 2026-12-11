@@ -26,6 +26,13 @@ UI = "/console/side-effects/"
 
 
 @pytest.fixture
+def russian_review_client():
+    client = Client(enforce_csrf_checks=True)
+    client.cookies["agentops_locale"] = "ru"
+    return client
+
+
+@pytest.fixture
 def enabled(settings):
     settings.SIDE_EFFECTS_ENABLED = True
     settings.SIDE_EFFECTS_POLICY = "strict"
@@ -354,8 +361,10 @@ def test_session_review_requires_csrf(operation, reviewer):
     assert operation.attempt_count == 0
 
 
-def test_review_page_uses_same_owner_permission_and_stale_rules(operation, reviewer):
-    client = Client(enforce_csrf_checks=True)
+def test_review_page_uses_same_owner_permission_and_stale_rules(
+    operation, reviewer, russian_review_client
+):
+    client = russian_review_client
     client.force_login(reviewer)
     page = client.get(UI, {"operation_id": operation.pk})
     assert page.status_code == 200
@@ -375,10 +384,70 @@ def test_review_page_uses_same_owner_permission_and_stale_rules(operation, revie
     assert operation.attempt_count == 0
 
 
-def test_browser_page_requires_sign_in(enabled):
-    response = Client().get(UI)
+def test_browser_page_requires_sign_in(enabled, russian_review_client):
+    response = russian_review_client.get(UI)
     assert response.status_code == 401
     assert "Требуется вход" in response.content.decode()
+
+
+def test_review_language_switch_preserves_verified_decision_and_shared_cookie(operation, reviewer):
+    client = Client(enforce_csrf_checks=True)
+    client.force_login(reviewer)
+    client.cookies["agentops_locale"] = "unsupported"
+    url = f"https://testserver{UI}"
+    page = client.get(UI, {"operation_id": operation.pk}, secure=True)
+    csrf = page.cookies["csrftoken"].value
+    assert page["Content-Language"] == "en"
+    assert b"Request reconciliation" in page.content
+    assert b"Outcome unknown" in page.content
+
+    hold = client.post(
+        UI,
+        {
+            **review_body(operation),
+            "decision": "hold",
+            "operation_id": str(operation.pk),
+            "csrfmiddlewaretoken": csrf,
+        },
+        secure=True,
+        HTTP_REFERER=url,
+    )
+    assert hold.status_code == 302
+    decision = HumanDecision.objects.get(operation=operation)
+    form = {
+        "ui_action": "locale",
+        "locale": "es",
+        "operation_id": str(operation.pk),
+        "decision_id": str(decision.pk),
+        "extra": "discarded",
+    }
+    assert client.post(UI, form, secure=True, HTTP_REFERER=url).status_code == 403
+    form["csrfmiddlewaretoken"] = csrf
+    bad = client.post(UI, {**form, "locale": "de"}, secure=True, HTTP_REFERER=url)
+    assert bad.status_code == 400
+    assert "agentops_locale" not in bad.cookies
+
+    change = client.post(UI, form, secure=True, HTTP_REFERER=url)
+    assert change.status_code == 302
+    assert change["Location"] == hold["Location"]
+    cookie = change.cookies["agentops_locale"]
+    assert cookie.value == "es"
+    assert cookie["path"] == "/console"
+    assert cookie["samesite"] == "Lax"
+    assert cookie["secure"]
+    assert not cookie["httponly"]
+
+    translated = client.get(change["Location"], secure=True)
+    assert translated["Content-Language"] == "es"
+    assert b'<html lang="es">' in translated.content
+    assert b'<option value="es" lang="es" selected>' in translated.content
+    assert b"Pausa registrada." in translated.content
+    assert b"El operador puso la operaci" in translated.content
+    assert client.get(UI, secure=True)["Content-Language"] == "es"
+    operation.refresh_from_db()
+    assert operation.state == "held"
+    assert operation.attempt_count == 0
+    assert HumanDecision.objects.filter(operation=operation).count() == 1
 
 
 def test_metrics_describe_evidence_age_without_payload(api, operation):
@@ -413,11 +482,20 @@ def test_unverified_url_flag_cannot_claim_a_recorded_decision(operation, reviewe
     assert not HumanDecision.objects.exists()
 
 
-def test_hold_redirect_identifies_the_real_decision_and_explains_holding(operation, reviewer):
-    client = Client()
+def test_hold_redirect_identifies_the_real_decision_and_explains_holding(
+    operation, reviewer, russian_review_client
+):
+    client = russian_review_client
     client.force_login(reviewer)
+    csrf = client.get(UI).cookies["csrftoken"].value
     response = client.post(
-        UI, {**review_body(operation), "decision": "hold", "operation_id": str(operation.pk)}
+        UI,
+        {
+            **review_body(operation),
+            "decision": "hold",
+            "operation_id": str(operation.pk),
+            "csrfmiddlewaretoken": csrf,
+        },
     )
     assert response.status_code == 302
     decision = HumanDecision.objects.get(operation=operation)
@@ -446,10 +524,17 @@ def test_flash_decision_must_belong_to_the_selected_owned_operation(operation, r
     assert 'role="status"' not in response.content.decode()
 
 
-def test_stale_form_preserves_text_but_requires_a_fresh_explicit_choice(operation, reviewer):
-    client = Client()
+def test_stale_form_preserves_text_but_requires_a_fresh_explicit_choice(
+    operation, reviewer, russian_review_client
+):
+    client = russian_review_client
     client.force_login(reviewer)
-    form = {**review_body(operation), "operation_id": str(operation.pk)}
+    csrf = client.get(UI).cookies["csrftoken"].value
+    form = {
+        **review_body(operation),
+        "operation_id": str(operation.pk),
+        "csrfmiddlewaretoken": csrf,
+    }
     assert client.post(UI, form).status_code == 302
     reason = "Keep this <script>synthetic review</script> note"
     response = client.post(UI, {**form, "reason": reason})
@@ -481,8 +566,10 @@ def test_invalid_form_preserves_bounded_reason(operation, reviewer):
     assert not HumanDecision.objects.exists()
 
 
-def test_review_snapshot_exposes_refresh_and_unknown_retry_explanation(operation, reviewer):
-    client = Client()
+def test_review_snapshot_exposes_refresh_and_unknown_retry_explanation(
+    operation, reviewer, russian_review_client
+):
+    client = russian_review_client
     client.force_login(reviewer)
     response = client.get(UI, {"operation_id": operation.pk})
     text = response.content.decode()
