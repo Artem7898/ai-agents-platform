@@ -583,7 +583,7 @@ export default function Workflows() {
     return () => window.removeEventListener("beforeunload", guard);
   }, [dirty, busy]);
   useEffect(() => {
-    if (draftRef.current || !workflows.length) return;
+    if (draft || draftRef.current || !workflows.length) return;
     openWorkflow(workflows[0]);
   }, [workflows, draft]);
 
