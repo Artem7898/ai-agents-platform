@@ -43,6 +43,8 @@ The console uses a server-side Django session with an HttpOnly cookie. Its dedic
 
 The existing `/api/v1/` and `/api/v2/` interfaces continue to require their Token authentication. Signing into the browser console does not grant session access to those token endpoints.
 
+A successful password change in Settings revokes the account's API token and signs out its other browser sessions. The session that changed the password stays signed in. If an API client still needs access, provision a fresh token with `python manage.py drf_create_token USERNAME` and update the client securely.
+
 Ordinary users see their own resources. Existing staff privileges apply to administrative resource views and operational statistics. Dashboard usage and run summaries remain personal to the authenticated owner, including for staff. Historical invocation accounting follows its frozen billing owner rather than the current owner of an edited workflow.
 
 Configure a shared cache such as Redis for login rate limiting across multiple web processes. The local-memory development cache only limits attempts within each process. Cookie security and trusted reverse-proxy settings still follow the [production deployment guide](../README.md#production).

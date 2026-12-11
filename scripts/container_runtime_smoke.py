@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import secrets
 import socket
 import subprocess
 import time
@@ -34,6 +35,68 @@ def native_import_report(image: str) -> dict:
         "'gcp_secret_manager_import':True,'aws_sdk_import':True,'otlp_grpc_import':True}))"
     )
     return json.loads(docker("run", "--rm", image, "python", "-c", program))
+
+
+def image_security_report(image: str) -> dict:
+    name = f"agents-security-unconfigured-{uuid.uuid4().hex[:12]}"
+    try:
+        unconfigured = subprocess.run(
+            ["docker", "run", "--rm", "--name", name, "--network", "none", image],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    finally:
+        subprocess.run(["docker", "rm", "--force", name], capture_output=True, timeout=30)
+    if (
+        unconfigured.returncode != 1
+        or "Production requires a random SECRET_KEY" not in unconfigured.stderr
+    ):
+        raise RuntimeError("Unconfigured image did not fail closed with production settings")
+
+    # The container imports the app under production settings with synthetic
+    # configuration and no network. The separate workflow smoke uses PostgreSQL.
+    environment = {
+        **os.environ,
+        "SECRET_KEY": secrets.token_urlsafe(48),
+        "DATABASE_URL": "postgresql://agents@db.invalid/agents",
+        "ALLOWED_HOSTS": '["agents.example.test"]',
+    }
+    program = (
+        "import importlib.util,shutil;"
+        "assert all(shutil.which(name) is None for name in ('uv','uvx','pip','pip3','pip3.12'));"
+        "assert importlib.util.find_spec('pip') is None;"
+        "assert importlib.util.find_spec('ensurepip') is None;"
+        "import config.asgi;from django.conf import settings;"
+        "assert settings.SETTINGS_MODULE=='config.settings.prod' and not settings.DEBUG;"
+        "assert settings.SESSION_COOKIE_SECURE and settings.CSRF_COOKIE_SECURE;"
+        "assert settings.SECURE_SSL_REDIRECT and settings.SECURE_PROXY_SSL_HEADER is None;"
+        "from uvicorn.config import Config;"
+        "assert Config('config.asgi:application').forwarded_allow_ips == ''"
+    )
+    docker(
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "-e",
+        "SECRET_KEY",
+        "-e",
+        "DATABASE_URL",
+        "-e",
+        "ALLOWED_HOSTS",
+        image,
+        "python",
+        "-c",
+        program,
+        env=environment,
+    )
+    return {
+        "unconfigured_startup_rejected": True,
+        "production_settings_validated": True,
+        "runtime_installers_absent": True,
+    }
 
 
 def request_json(port: int, path: str, *, token: str, data=None, key: str | None = None):
@@ -142,9 +205,9 @@ def validate_database_url(value: str) -> None:
         )
 
 
-def docker(*args: str, timeout: int = 120) -> str:
+def docker(*args: str, timeout: int = 120, env: dict[str, str] | None = None) -> str:
     result = subprocess.run(
-        ["docker", *args], check=False, capture_output=True, text=True, timeout=timeout
+        ["docker", *args], check=False, capture_output=True, text=True, timeout=timeout, env=env
     )
     if result.returncode:
         # Docker/application diagnostics can contain credentials; do not publish them in CI artifacts.
@@ -181,6 +244,7 @@ def smoke(image: str, port: int) -> dict:
     with socket.socket() as listener_probe:
         listener_probe.bind(("127.0.0.1", port))
     image_id = docker("image", "inspect", image, "--format", "{{.Id}}")
+    image_security = image_security_report(image)
     native_imports = native_import_report(image)
     env_args = ["-e", "DATABASE_URL", "-e", "DJANGO_SETTINGS_MODULE"]
     docker(
@@ -255,6 +319,7 @@ def smoke(image: str, port: int) -> dict:
             "web_ready": True,
             "roles": roles,
             "native_imports": native_imports,
+            "image_security": image_security,
             "workflow": workflow,
         }
     finally:

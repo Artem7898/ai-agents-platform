@@ -17,6 +17,7 @@ class Identity(models.Model):
     )
     normalized_email = models.EmailField(max_length=254, unique=True)
     verified_at = models.DateTimeField(null=True, blank=True)
+    pending_signup_activation = models.BooleanField(default=False, editable=False)
     verification_source = models.CharField(max_length=16, default="local", editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -38,7 +39,12 @@ class Identity(models.Model):
         constraints = [
             models.CheckConstraint(
                 condition=models.Q(verification_source="local"), name="account_local_source_only"
-            )
+            ),
+            models.CheckConstraint(
+                condition=models.Q(pending_signup_activation=False)
+                | models.Q(verified_at__isnull=True),
+                name="account_pending_signup_unverified",
+            ),
         ]
 
 

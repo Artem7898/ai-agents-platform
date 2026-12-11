@@ -3,6 +3,7 @@
 import io
 import json
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import pytest
 from cryptography.fernet import Fernet
@@ -11,8 +12,9 @@ from django.core.cache import cache
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.db import connection, connections
+from django.db import connection, connections, transaction
 from django.test import Client
+from django.urls import reverse
 from rest_framework.authtoken.models import Token as ApiToken
 
 from src.accounts import services
@@ -85,7 +87,8 @@ def test_signup_creates_inactive_managed_workspace_without_public_or_database_to
     assert Membership.objects.get(workspace=workspace, user=user).role == "owner"
     identity = Identity.objects.get(user=user)
     assert identity.normalized_email == "newuser@example.test"
-    assert identity.verified_at is None and not services.identity_is_verified(user)
+    assert identity.verified_at is None and identity.pending_signup_activation
+    assert not services.identity_is_verified(user)
     token = notification_token("verify")
     stored = json.dumps(list(AccountToken.objects.values()), default=str)
     stored += json.dumps(list(LocalNotification.objects.values()), default=str)
@@ -96,6 +99,8 @@ def test_signup_creates_inactive_managed_workspace_without_public_or_database_to
     verified = post(client, "verify/", {"token": token})
     assert verified.status_code == 200
     assert verified.json() == {"verified": True, "verification_source": "local"}
+    identity.refresh_from_db()
+    assert not identity.pending_signup_activation
     assert services.identity_is_verified(user.pk)
     assert client.login(username="newuser", password=PASSWORD)
     assert post(client, "verify/", {"token": token}).status_code == 400
@@ -280,6 +285,103 @@ def test_legacy_identity_enrollment_requires_current_session_and_does_not_claim_
     services.verify(notification_token("verify"))
     assert services.identity_is_verified(owner)
     assert not Workspace.objects.exists()  # Legacy enrollment remains an explicit separate step.
+
+
+def test_verification_requires_current_active_legacy_account():
+    User = get_user_model()
+    owner = User.objects.create_user(username="legacy", email="legacy@example.test")
+    services.request_verification(owner, owner.email)
+    User.objects.filter(pk=owner.pk).update(is_active=False)
+
+    with pytest.raises(PermissionDenied):
+        services.request_verification(owner, owner.email)
+    with pytest.raises(ValidationError):
+        services.verify(notification_token("verify"))
+
+    owner.refresh_from_db()
+    assert not owner.is_active
+    assert Identity.objects.get(user=owner).verified_at is None
+    assert AccountToken.objects.filter(identity__user=owner).count() == 1
+
+
+def test_admin_disabling_user_retires_local_token_after_reenable():
+    User = get_user_model()
+    legacy = User.objects.create_user(username="legacy", email="legacy@example.test")
+    admin = User.objects.create_superuser(username="admin", password=PASSWORD)
+    services.request_verification(legacy, legacy.email)
+    client = Client()
+    client.force_login(admin)
+    url = reverse("admin:auth_user_change", args=[legacy.pk])
+    form = {
+        "username": legacy.username,
+        "email": legacy.email,
+        "date_joined_0": legacy.date_joined.date().isoformat(),
+        "date_joined_1": legacy.date_joined.time().isoformat(),
+    }
+
+    assert client.post(url, form).status_code == 302
+    legacy.refresh_from_db()
+    assert not legacy.is_active
+    assert AccountToken.objects.get(identity__user=legacy).consumed_at is not None
+
+    assert client.post(url, form | {"is_active": "on"}).status_code == 302
+    legacy.refresh_from_db()
+    assert legacy.is_active
+    with pytest.raises(ValidationError):
+        services.verify(notification_token("verify"))
+    services.request_verification(legacy, legacy.email)
+    services.verify(notification_token("verify"))
+    assert services.identity_is_verified(legacy)
+
+
+@pytest.mark.postgresql
+def test_admin_cancel_pending_signup_serializes_with_verification(monkeypatch):
+    if connection.vendor != "postgresql":
+        pytest.skip("PostgreSQL row-lock check")
+    User = get_user_model()
+    admin = User.objects.create_superuser(username="admin", password=PASSWORD)
+    services.register(
+        username="pending",
+        email="pending@example.test",
+        password=PASSWORD,
+        workspace_name="Demo",
+    )
+    user = User.objects.get(username="pending")
+    token = notification_token("verify")
+    metadata_checked = Event()
+    check = services._check
+
+    def observe_check(*args):
+        check(*args)
+        metadata_checked.set()
+
+    def verify_in_another_transaction():
+        try:
+            with pytest.raises(ValidationError):
+                services.verify(token)
+        finally:
+            connections.close_all()
+
+    monkeypatch.setattr(services, "_check", observe_check)
+    client = Client()
+    client.force_login(admin)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic():
+            User.objects.select_for_update().get(pk=user.pk)
+            verification = pool.submit(verify_in_another_transaction)
+            assert metadata_checked.wait(timeout=10)
+            response = client.post(
+                reverse("admin:auth_user_changelist"),
+                {"action": "disable_and_revoke_local_tokens", "_selected_action": user.pk},
+            )
+            assert response.status_code == 302
+        verification.result(timeout=10)
+
+    user.refresh_from_db()
+    assert not user.is_active
+    identity = Identity.objects.get(user=user)
+    assert identity.verified_at is None and not identity.pending_signup_activation
+    assert AccountToken.objects.get(identity=identity).consumed_at is not None
 
 
 def test_invitation_is_bound_to_verified_identity_role_and_single_use():

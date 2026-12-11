@@ -73,6 +73,16 @@ requested while signed in using the onboarding screen before starting a trial.
 Existing users and runs are not automatically enrolled by migrations. The
 ordinary login/password/profile endpoints remain available as before.
 
+In Django Admin, clearing a user's **Active** flag revokes outstanding local
+verification and password-reset tokens. To cancel a pending signup, use
+**Disable selected users and revoke local account tokens** in the Users list.
+Pending signups already have **Active** cleared.
+
+After upgrading, an inactive account registered before the migration may
+still need verification. Review the account before enabling it in Django
+Admin, then have the user sign in and request a fresh verification token.
+Existing inactive records do not distinguish pending signups from revoked accounts.
+
 ## Workspace authorization
 
 Each workspace has one immutable user as its resource and billing anchor.
