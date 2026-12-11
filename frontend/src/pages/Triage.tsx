@@ -26,6 +26,8 @@ import "./triage.css";
 export type TriageCategory =
   "Facturación" | "Acceso" | "Soporte técnico" | "Otros";
 
+type TriageScope = "queue" | "manual" | "history";
+
 export interface TriageRun {
   id: string;
   status: string;
@@ -38,6 +40,8 @@ export interface TriageRun {
     reason: string;
     outcome?: "classify" | "handoff" | "reject";
   } | null;
+  classification_failure?: "invalid_structured_output";
+  manual_review?: { action: "handoff"; submitted_at: string } | null;
   confirmation: {
     approved: boolean;
     category: TriageCategory | null;
@@ -61,7 +65,7 @@ export interface TriageRunsResponse {
   enabled: boolean;
   categories: TriageCategory[];
   results: TriageRun[];
-  scope?: "queue" | "history";
+  scope?: TriageScope;
   next_cursor?: string | null;
   selected?: TriageRun | null;
 }
@@ -104,6 +108,10 @@ const statusLabels: Record<string, string> = {
 };
 
 function statusLabel(run: TriageRun) {
+  if (run.classification_failure)
+    return run.manual_review
+      ? "Derivada a revisión manual"
+      : "Requiere revisión manual";
   if (run.waiting_for_approval) return "Pendiente de revisión";
   return statusLabels[run.status] ?? run.status;
 }
@@ -151,7 +159,7 @@ export default function Triage() {
   const [selectedId, setSelectedId] = useState("");
   const selectedRef = useRef("");
   selectedRef.current = selectedId;
-  const [scope, setScope] = useState<"queue" | "history">("queue");
+  const [scope, setScope] = useState<TriageScope>("queue");
   const [cursor, setCursor] = useState<string | null>(null);
   const [previousCursors, setPreviousCursors] = useState<(string | null)[]>([]);
   const [loading, setLoading] = useState(true);
@@ -286,6 +294,14 @@ export default function Triage() {
     }));
   };
 
+  const selectScope = (next: TriageScope) => {
+    if (next === scope && !cursor) return;
+    setScope(next);
+    setCursor(null);
+    setPreviousCursors([]);
+    setSelectedId("");
+  };
+
   const submitDecision = async (event?: FormEvent<HTMLFormElement>) => {
     event?.preventDefault();
     if (
@@ -316,14 +332,29 @@ export default function Triage() {
       });
       return;
     }
-    const id = selected.id;
     const body = {
       ...(selected.schema_version === 2 ? { action } : {}),
       approved: action === "confirm",
       category: action === "confirm" ? category : null,
       note: draft.correcting || action !== "confirm" ? draft.note.trim() : "",
     };
-    const payload = JSON.stringify(body);
+    await saveDecision("confirm", body);
+  };
+
+  const saveDecision = async (
+    endpoint: "confirm" | "manual-review",
+    body: Record<string, unknown>,
+  ) => {
+    if (
+      !selected ||
+      !draft ||
+      !data?.enabled ||
+      draft.submitted ||
+      pending.current.has(selected.id)
+    )
+      return;
+    const id = selected.id;
+    const payload = `${endpoint}:${JSON.stringify(body)}`;
     let request = requestKeys.current.get(id);
     if (!request || request.payload !== payload) {
       request = { payload, key: crypto.randomUUID() };
@@ -335,7 +366,7 @@ export default function Triage() {
     setDrafts((current) => ({ ...current, [id]: { ...draft, error: "" } }));
     try {
       await api<{ run_id: string; status: string }>(
-        `triage/runs/${encodeURIComponent(id)}/confirm/`,
+        `triage/runs/${encodeURIComponent(id)}/${endpoint}/`,
         {
           method: "POST",
           body,
@@ -344,7 +375,7 @@ export default function Triage() {
         },
       );
       if (!mounted.current || controller.signal.aborted) return;
-      acknowledged.current.add(id);
+      if (endpoint === "confirm") acknowledged.current.add(id);
       setDrafts((current) => ({
         ...current,
         [id]: { ...current[id], submitted: true, error: "" },
@@ -380,7 +411,7 @@ export default function Triage() {
     <div className="triage-page" lang="es">
       <PageHeader
         title="Revisar solicitudes"
-        description="Confirma la categoría propuesta o corrígela antes de guardarla."
+        description="Confirma o corrige la categoría propuesta. Deriva a revisión manual las solicitudes donde falló la clasificación."
         actions={
           <Button
             onClick={() => setRefreshCycle((current) => current + 1)}
@@ -399,23 +430,19 @@ export default function Triage() {
         >
           <Button
             aria-pressed={scope === "queue"}
-            onClick={() => {
-              setScope("queue");
-              setCursor(null);
-              setPreviousCursors([]);
-              setSelectedId("");
-            }}
+            onClick={() => selectScope("queue")}
           >
             Pendientes
           </Button>
           <Button
+            aria-pressed={scope === "manual"}
+            onClick={() => selectScope("manual")}
+          >
+            Revisión manual
+          </Button>
+          <Button
             aria-pressed={scope === "history"}
-            onClick={() => {
-              setScope("history");
-              setCursor(null);
-              setPreviousCursors([]);
-              setSelectedId("");
-            }}
+            onClick={() => selectScope("history")}
           >
             Historial
           </Button>
@@ -462,12 +489,16 @@ export default function Triage() {
             title={
               scope === "history"
                 ? "No hay ejecuciones terminadas"
-                : "No hay solicitudes para revisar"
+                : scope === "manual"
+                  ? "No hay solicitudes pendientes de revisión manual"
+                  : "No hay solicitudes para revisar"
             }
             description={
               scope === "history"
                 ? "Las ejecuciones completadas, fallidas o canceladas aparecerán aquí."
-                : "Aquí aparecerán tus ejecuciones que esperan una decisión. Actualiza la lista cuando el modelo haya propuesto un resultado."
+                : scope === "manual"
+                  ? "Las solicitudes cuya clasificación agote las correcciones automáticas aparecerán aquí."
+                  : "Aquí aparecerán tus ejecuciones que esperan una decisión. Actualiza la lista cuando el modelo haya propuesto un resultado."
             }
           />
         </Card>
@@ -489,7 +520,9 @@ export default function Triage() {
               <p className="triage-inbox-description">
                 {scope === "queue"
                   ? "Pendientes por antigüedad de espera. Las completadas están en Historial."
-                  : "Ejecuciones terminadas, separadas de la cola de revisión."}
+                  : scope === "manual"
+                    ? "Solicitudes con clasificación fallida, ordenadas desde el fallo más antiguo."
+                    : "Ejecuciones terminadas, separadas de la cola de revisión."}
               </p>
               <ul
                 className="triage-run-list"
@@ -576,10 +609,16 @@ export default function Triage() {
                       {selected.classification.reason}
                     </p>
                   </>
+                ) : selected.classification_failure ? (
+                  <p className="triage-copy">
+                    El modelo no devolvió una clasificación válida tras agotar
+                    las correcciones automáticas.
+                  </p>
                 ) : (
                   <p className="triage-copy">
-                    La clasificación aún no está disponible. El estado se
-                    actualizará automáticamente.
+                    {terminalStatuses.has(selected.status)
+                      ? "La ejecución terminó sin una clasificación disponible."
+                      : "La clasificación aún no está disponible. El estado se actualizará automáticamente."}
                   </p>
                 )}
               </Card>
@@ -599,7 +638,29 @@ export default function Triage() {
                     decisión explícita.
                   </p>
                 )}
-                {canReview ? (
+                {selected.classification_failure ? (
+                  <div className="triage-decision-form">
+                    {selected.manual_review ? (
+                      <p role="status" className="triage-copy">
+                        Derivación a revisión manual registrada.
+                      </p>
+                    ) : (
+                      <>
+                        <p className="triage-copy">
+                          Lee la solicitud y registra su derivación para que se
+                          gestione manualmente.
+                        </p>
+                        <ErrorNotice message={draft.error} />
+                        <Button
+                          onClick={() => void saveDecision("manual-review", {})}
+                          disabled={busy || draft.submitted}
+                        >
+                          Derivar a revisión manual
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                ) : canReview ? (
                   <form
                     className="triage-decision-form"
                     onSubmit={submitDecision}
@@ -793,7 +854,8 @@ export default function Triage() {
                     <h3>
                       {selected.receipt
                         ? "Recibo guardado"
-                        : selected.confirmation?.approved === false
+                        : selected.classification_failure ||
+                            selected.confirmation?.approved === false
                           ? "Sin escritura externa"
                           : "Recibo pendiente"}
                     </h3>
@@ -812,9 +874,11 @@ export default function Triage() {
                   </dl>
                 ) : (
                   <p className="triage-copy">
-                    {selected.confirmation?.approved === false
-                      ? "Esta decisión no autoriza el guardado en el destino."
-                      : "El recibo aparecerá aquí cuando el servidor complete y guarde la decisión."}
+                    {selected.classification_failure
+                      ? "La derivación manual se registra sin crear un recibo."
+                      : selected.confirmation?.approved === false
+                        ? "Esta decisión no autoriza el guardado en el destino."
+                        : "El recibo aparecerá aquí cuando el servidor complete y guarde la decisión."}
                   </p>
                 )}
               </Card>

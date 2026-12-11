@@ -1,0 +1,95 @@
+x-app: &app
+  image: ${TRIAGE_MEETING_IMAGE:?Use meeting.py to start the demo}
+  pull_policy: never
+  environment:
+    DJANGO_SETTINGS_MODULE: config.settings.dev_postgres
+    DATABASE_URL: postgresql://triage:${TRIAGE_DB_PASSWORD:?}@postgres:5432/triage
+    SECRET_KEY: ${TRIAGE_SECRET_KEY:?}
+    ALLOWED_HOSTS: '["localhost","127.0.0.1"]'
+    LLM_ALLOWED_BASE_URLS: '["http://ollama.meeting.internal:11434/v1"]'
+    DEMO_TRIAGE_ENABLED: "true"
+    DEMO_TRIAGE_SINK_URL: http://127.0.0.1:8000/api/demo/triage/sink/
+    DEMO_TRIAGE_SINK_TOKEN: ${TRIAGE_SINK_TOKEN:?}
+    BILLING_ENABLED: "false"
+    HELPDESK_LOCAL_ENABLED: "false"
+    LOCAL_SAAS_ENABLED: "false"
+    SIDE_EFFECTS_ENABLED: "false"
+    LLM_CONNECTIONS_ENABLED: "false"
+    LLM_CONNECTION_SECRET_BACKEND: disabled
+    KNOWLEDGE_BASE_PROFILES: '{}'
+    NOVA_TRACING_ENABLED: "false"
+    NO_PROXY: localhost,127.0.0.1,::1,postgres,ollama.meeting.internal
+    no_proxy: localhost,127.0.0.1,::1,postgres,ollama.meeting.internal
+  volumes:
+    - meeting-data:/meeting
+
+services:
+  postgres:
+    image: postgres:16-bookworm
+    pull_policy: never
+    environment:
+      POSTGRES_USER: triage
+      POSTGRES_DB: triage
+      POSTGRES_PASSWORD: ${TRIAGE_DB_PASSWORD:?}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -U, triage, -d, triage]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  ollama:
+    image: ollama/ollama:0.6.5
+    pull_policy: never
+    environment:
+      OLLAMA_HOST: 0.0.0.0:11434
+    networks:
+      default:
+        aliases: [ollama.meeting.internal]
+    volumes:
+      - type: volume
+        source: models
+        target: /root/.ollama/models
+        read_only: true
+        volume:
+          nocopy: true
+    healthcheck:
+      test: [CMD, ollama, list]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+  web:
+    <<: *app
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1::8000"
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/ready/', timeout=3).close()"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+  worker:
+    <<: *app
+    # The existing sink only accepts a configured loopback URL. Share the web
+    # network namespace without widening its destination policy.
+    network_mode: service:web
+    depends_on:
+      web:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    command: [python, manage.py, runworker]
+    healthcheck:
+      test: [CMD, python, -c, "import os, pathlib, psycopg; assert b'runworker' in pathlib.Path('/proc/1/cmdline').read_bytes().split(b'\\0'); psycopg.connect(os.environ['DATABASE_URL'], connect_timeout=2).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+volumes:
+  meeting-data:
+  postgres-data:
+  models:
+    external: true
+    name: agents-triage-meeting-models

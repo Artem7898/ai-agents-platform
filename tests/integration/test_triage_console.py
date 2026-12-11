@@ -9,7 +9,8 @@ from django.contrib.auth import get_user_model
 from django.test import Client
 from rest_framework.authtoken.models import Token
 
-from src.runs.models import OutboxMessage, WorkflowRun
+from src.runs.models import OutboxMessage, RunEvent, WorkflowRun
+from src.triage.access import MANUAL_HANDOFF_EVENT
 from src.triage.models import TriageReceipt
 from src.triage.schemas import CATEGORIES
 from src.workflows.models import Workflow
@@ -82,6 +83,109 @@ def confirm(console, run, value=None, csrf=None, **headers):
         HTTP_X_CSRFTOKEN=console.csrf if csrf is None else csrf,
         **headers,
     )
+
+
+def exhausted_run(console, *, version=2, will_retry=False, **overrides):
+    values = {
+        "status": "failed",
+        "checkpoint": {"error": "private-invalid-provider-output"},
+        "output_schema_snapshots": {
+            "classify": {"id": "ticket_classification", "version": version}
+        },
+    }
+    run = make_run(console, **(values | overrides))
+    RunEvent.objects.create(
+        run=run,
+        sequence=1,
+        event_type="output_validation_failed",
+        payload={
+            "node_id": "classify",
+            "repair_count": 2,
+            "will_retry": will_retry,
+            "issues": [{"code": "invalid_output", "path": ["private-invalid-provider-output"]}],
+        },
+    )
+    return run
+
+
+def manual_handoff(console, run, *, value=None, csrf=None):
+    return console.client.post(
+        f"{BASE}{run.pk}/manual-review/",
+        data=json.dumps({} if value is None else value),
+        content_type="application/json",
+        HTTP_X_CSRFTOKEN=console.csrf if csrf is None else csrf,
+    )
+
+
+def test_manual_queue_paginates_only_exhausted_v2_classification_failures(console):
+    first, second = exhausted_run(console), exhausted_run(console)
+    exhausted_run(console, version=1)
+    exhausted_run(console, will_retry=True)
+    exhausted_run(console, status="running")
+    make_run(
+        console,
+        status="failed",
+        output_schema_snapshots={"classify": {"id": "ticket_classification", "version": 2}},
+    )
+    params = {"scope": "manual", "limit": "1"}
+    response = console.client.get(BASE, params)
+    body = response.json()
+    assert [row["id"] for row in body["results"]] == [str(first.pk)]
+    assert body["results"][0]["classification_failure"] == "invalid_structured_output"
+    assert body["results"][0]["manual_review"] is None
+    assert body["results"][0]["classification"] is None
+    assert body["results"][0]["waiting_for_approval"] is False
+    assert "private-invalid-provider-output" not in response.content.decode()
+    next_page = console.client.get(BASE, params | {"cursor": body["next_cursor"]}).json()
+    assert [row["id"] for row in next_page["results"]] == [str(second.pk)]
+    assert console.client.get(BASE, {"cursor": body["next_cursor"]}).status_code == 400
+    assert console.client.get(BASE).json()["results"] == []
+
+
+def test_manual_handoff_is_idempotent_and_keeps_terminal_run_without_writing(console):
+    run = exhausted_run(console)
+    checkpoint = run.checkpoint
+    assert manual_handoff(console, run, csrf="").status_code == 403
+    assert manual_handoff(console, run, value={"action": "approve"}).status_code == 422
+    assert manual_handoff(console, make_run(console)).status_code == 409
+
+    response = manual_handoff(console, run)
+    assert response.status_code == 200
+    review = response.json()["manual_review"]
+    assert review["action"] == "handoff"
+    assert manual_handoff(console, run).json() == response.json()
+    event = RunEvent.objects.get(run=run, event_type=MANUAL_HANDOFF_EVENT)
+    assert event.payload == {"action": "handoff", "actor_id": console.owner.pk}
+    assert event.context_snapshot is None
+    run.refresh_from_db()
+    assert run.status == "failed" and run.checkpoint == checkpoint
+    assert not TriageReceipt.objects.exists() and not OutboxMessage.objects.exists()
+
+    body = console.client.get(BASE, {"scope": "manual", "selected": str(run.pk)}).json()
+    assert body["results"] == []
+    assert body["selected"]["manual_review"] == review
+    history = console.client.get(BASE, {"scope": "history"}).json()["results"]
+    assert [row["manual_review"] for row in history] == [review]
+
+
+def test_manual_handoff_requires_current_assignment(console):
+    from src.triage.access import assign_run, create_team, set_membership
+
+    run = exhausted_run(console)
+    team = create_team(console.owner, "Review")
+    set_membership(console.owner, team.pk, console.other, active=True)
+    console.client.force_login(console.other)
+    console.csrf = console.client.get("/console/api/session/").json()["csrf_token"]
+    assert manual_handoff(console, run).status_code == 404
+    assignment = assign_run(console.owner, run.pk, team.pk, console.other)
+    assert console.client.get(BASE, {"scope": "manual"}).json()["results"][0]["id"] == str(run.pk)
+    assignment.active = False
+    assignment.save(update_fields=["active"])
+    assert manual_handoff(console, run).status_code == 404
+    assign_run(console.owner, run.pk, team.pk, console.other)
+    assert manual_handoff(console, run).status_code == 200
+    event = RunEvent.objects.get(run=run, event_type=MANUAL_HANDOFF_EVENT)
+    assert event.payload["actor_id"] == console.other.pk
 
 
 def test_inbox_exposes_only_typed_public_fields_and_no_private_state(console):

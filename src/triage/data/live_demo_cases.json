@@ -1,0 +1,30 @@
+[
+  {
+    "ticket_id": "ES-B02",
+    "subject": "Factura en formato XML",
+    "text": "Recibí la factura en PDF. ¿Podéis enviarme también la versión en XML?",
+    "expected_action": "confirm",
+    "expected_category": "Facturación"
+  },
+  {
+    "ticket_id": "ES-B08",
+    "subject": "El informe de Excel solo muestra los encabezados",
+    "text": "Exporté el informe a Excel, pero el archivo solo contiene los encabezados. No aparece ninguna fila de datos.",
+    "expected_action": "confirm",
+    "expected_category": "Soporte técnico"
+  },
+  {
+    "ticket_id": "ES-B19",
+    "subject": "Algo raro",
+    "text": "Algo raro. ¿Lo dejo como está o lo repito?",
+    "expected_action": "handoff",
+    "expected_category": null
+  },
+  {
+    "ticket_id": "ES-B11",
+    "subject": "Oferta publicitaria",
+    "text": "Promoción de nuestra agencia ficticia: ofrecemos paquetes de publicidad con descuento este mes.",
+    "expected_action": "reject",
+    "expected_category": null
+  }
+]

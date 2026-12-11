@@ -4,7 +4,9 @@ import uuid
 
 from django.conf import settings
 from django.core import signing
-from django.db.models import DateTimeField, F, OuterRef, Q, Subquery
+from django.core.exceptions import ObjectDoesNotExist
+from django.db import transaction
+from django.db.models import Case, DateTimeField, Exists, F, OuterRef, Q, Subquery, When
 from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_datetime
@@ -15,9 +17,10 @@ from rest_framework.response import Response
 
 from src.api.drf.viewsets import scope_run_queryset
 from src.runs.models import OutboxMessage, RunEvent, WorkflowRun
+from src.runs.schemas import EventType
 from src.runs.services import enqueue_resume
-from src.saas.access import resolve_workspace
-from src.triage.access import visible_run_ids
+from src.saas.access import authorize_run_actor, resolve_workspace, workspace_for_run
+from src.triage.access import MANUAL_HANDOFF_EVENT, record_manual_handoff, visible_run_ids
 from src.triage.models import TriageReceipt, TriageReviewDecision
 from src.triage.schemas import CATEGORIES, ConfirmedCategoryV1, TicketClassificationV1
 
@@ -63,11 +66,32 @@ def _decision_model(run):
 _CURSOR_SALT = "triage-inbox-v1"
 
 
+def _manual_review_state(query):
+    events = RunEvent.objects.filter(run_id=OuterRef("pk")).order_by("-sequence")
+    failure = events.filter(
+        event_type=EventType.OUTPUT_VALIDATION_FAILED,
+        payload__node_id="classify",
+        payload__will_retry=False,
+    ).values("created_at")[:1]
+    handoff = events.filter(event_type=MANUAL_HANDOFF_EVENT).values("created_at")[:1]
+    return query.annotate(
+        classification_failure_at=Case(
+            When(
+                status="failed",
+                output_schema_snapshots__classify__version=2,
+                then=Subquery(failure),
+            ),
+            output_field=DateTimeField(),
+        ),
+        manual_handoff_at=Subquery(handoff),
+    )
+
+
 def _page(request, query):
     workspace = resolve_workspace(request)
     workspace_id = str(workspace.pk) if workspace is not None else None
     scope = request.query_params.get("scope", "queue")
-    if scope not in {"queue", "history"}:
+    if scope not in {"queue", "history", "manual"}:
         raise ConsoleCommandError("invalid_scope")
     raw_limit = request.query_params.get("limit", "50")
     if (
@@ -89,6 +113,13 @@ def _page(request, query):
         query = query.filter(status="waiting_human").annotate(
             inbox_time=Coalesce(Subquery(event_time, output_field=DateTimeField()), "created_at")
         )
+        order = ("inbox_time", "pk")
+        comparison = "gt"
+    elif scope == "manual":
+        query = query.filter(
+            classification_failure_at__isnull=False, manual_handoff_at__isnull=True
+        ).exclude(Exists(TriageReceipt.objects.filter(run_id=OuterRef("pk"))))
+        query = query.annotate(inbox_time=F("classification_failure_at"))
         order = ("inbox_time", "pk")
         comparison = "gt"
     else:
@@ -225,7 +256,7 @@ def _row(run, pending, receipt, actor=None):
     if confirmation is None and run.pk in pending:
         confirmation = _validated(_decision_model(run), pending[run.pk])
     waiting = checkpoint.get("waiting", [])
-    return {
+    row = {
         "id": str(run.pk),
         "status": run.status,
         "schema_version": _schema_version(run),
@@ -250,11 +281,20 @@ def _row(run, pending, receipt, actor=None):
         "updated_at": run.updated_at.isoformat(),
         "receipt": receipt.as_receipt() if receipt is not None else None,
     }
+    if run.classification_failure_at is not None and classification is None and receipt is None:
+        # The console never receives malformed provider output or issue details.
+        row["classification_failure"] = "invalid_structured_output"
+        row["manual_review"] = (
+            {"action": "handoff", "submitted_at": run.manual_handoff_at.isoformat()}
+            if run.manual_handoff_at is not None
+            else None
+        )
+    return row
 
 
 class TriageRunsView(ConsoleAPIView):
     def get(self, request):
-        query = _runs(request)
+        query = _manual_review_state(_runs(request))
         enabled = bool(settings.DEMO_TRIAGE_ENABLED)
         body = {"enabled": enabled, "categories": list(CATEGORIES), "results": []}
         if not enabled:
@@ -317,3 +357,37 @@ class TriageConfirmView(ConsoleAPIView):
             idempotency_key=_idempotency(request),
         )
         return Response({"run_id": str(run.pk), "status": "queued"}, status=202)
+
+
+class TriageManualReviewView(ConsoleAPIView):
+    @transaction.atomic
+    def post(self, request, run_id):
+        if not settings.DEMO_TRIAGE_ENABLED:
+            raise NotFound()
+        run = get_object_or_404(
+            _manual_review_state(_runs(request)).select_for_update(of=("self",)), pk=run_id
+        )
+        workspace_for_run(run, for_update=True)
+        try:
+            authorize_run_actor(run, request.user, action="review")
+            if request.data != {}:
+                raise ConsoleCommandError("invalid_command", 422)
+            if (
+                getattr(run, "classification_failure_at", None) is None
+                or _classification(run) is not None
+                or TriageReceipt.objects.filter(run_id=run.pk).exists()
+            ):
+                raise ConsoleCommandError("command_rejected", 409)
+            review = record_manual_handoff(run, request.user)
+        except ObjectDoesNotExist:
+            raise NotFound() from None
+        return Response(
+            {
+                "run_id": str(run.pk),
+                "status": run.status,
+                "manual_review": {
+                    "action": "handoff",
+                    "submitted_at": review.created_at.isoformat(),
+                },
+            }
+        )

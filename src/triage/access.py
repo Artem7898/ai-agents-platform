@@ -19,6 +19,8 @@ from src.runs.models import RunEvent, WorkflowRun
 from .models import TriageAssignment, TriageMembership, TriageReviewDecision, TriageTeam
 from .schemas import StrictContract, TicketCategory
 
+MANUAL_HANDOFF_EVENT = "triage_manual_review_handed_off"
+
 
 class _LegacyOwnerRejectionV1(StrictContract):
     """Compatibility for a frozen V1 graph's false branch, never a confirmation."""
@@ -156,6 +158,15 @@ def record_decision(run, user, command, envelope):
     )
 
 
+def record_manual_handoff(run, user):
+    """Record a local disposition while the caller holds the failed run lock."""
+    require_review_access(run, user, lock=True)
+    existing = RunEvent.objects.filter(run=run, event_type=MANUAL_HANDOFF_EVENT).first()
+    if existing is not None:
+        return existing
+    return _review_event(run, MANUAL_HANDOFF_EVENT, {"actor_id": user.pk, "action": "handoff"})
+
+
 @sync_to_async(thread_sensitive=True)
 def authorize_queued_decision(run_id, payload):
     """A revoked queued decision is consumed without resuming or writing.
@@ -216,7 +227,9 @@ def _review_event(run, event_type, payload):
         .first()
         or 0
     ) + 1
-    RunEvent.objects.create(run=run, sequence=sequence, event_type=event_type, payload=payload)
+    return RunEvent.objects.create(
+        run=run, sequence=sequence, event_type=event_type, payload=payload
+    )
 
 
 def _owner(user):
