@@ -380,6 +380,51 @@ async def test_pending_llm_tool_call_is_recovered_without_repeating_provider_cal
 
 
 @pytest.mark.asyncio
+async def test_model_tool_timeout_records_safe_diagnostics_once() -> None:
+    agent_spec = AgentSpec(name="test", model_name="fake", system_prompt="test", tool_ids=[TOOL_ID])
+    spec = graph([{"id": "chat", "kind": "llm_call", "agent_id": str(agent_spec.id)}])
+    private_value = "synthetic private ticket content"
+    memory = MemoryPersistence(spec, {"prompt": private_value})
+    memory.run.agent_snapshots = {
+        str(agent_spec.id): {
+            "spec": agent_spec.model_dump(mode="json"),
+            "owner_id": None,
+            "status": "active",
+        }
+    }
+    class LLM:
+        async def generate_with_tools(self, **kwargs: Any) -> LLMResponse:
+            return LLMResponse(
+                tool_calls=[ToolCall(id="call_1", name="echo", arguments={"value": private_value})]
+            )
+
+    class TimingOutTool(Tools):
+        async def execute(self, name: str, arguments: dict[str, Any], **kwargs: Any) -> Any:
+            await super().execute(name, arguments, **kwargs)
+            raise TimeoutError(arguments["value"])
+
+    tools = TimingOutTool()
+    for _ in range(2):
+        await WorkflowExecutor(
+            memory.run.id, persistence=memory, tool_registry=tools, llm_service=LLM()
+        ).execute()
+
+    assert memory.run.status == "failed"
+    assert memory.run.checkpoint["error"] == "Node chat failed: Tool execution timed out"
+    (failure,) = [event for event in memory.events if event["type"] == "node_failed"]
+    assert failure["payload"] == {
+        "node_id": "chat",
+        "error": "Tool execution timed out",
+        "error_code": "tool_timeout",
+        "tool_name": "echo",
+        "duration_ms": failure["payload"]["duration_ms"],
+    }
+    assert type(failure["payload"]["duration_ms"]) is int
+    assert failure["payload"]["duration_ms"] >= 0
+    assert tools.calls == [{"value": private_value}]
+
+
+@pytest.mark.asyncio
 async def test_resume_redelivery_after_decision_checkpoint_continues_without_reapproval() -> None:
     spec = graph(
         [{"id": "approve", "kind": "hitl_approval"}, tool("next")],

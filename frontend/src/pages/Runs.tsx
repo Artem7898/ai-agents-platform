@@ -218,6 +218,70 @@ function JsonBlock({ value }: { value: unknown }) {
   );
 }
 
+function RunTimelineEvent({ event }: { event: RunEvent }) {
+  const { locale, t } = useI18n();
+  const payload =
+    event.payload && typeof event.payload === "object"
+      ? (event.payload as Record<string, unknown>)
+      : null;
+  const timeout =
+    event.type === "node_failed" && payload?.error_code === "tool_timeout"
+      ? payload
+      : null;
+  const title = t(
+    eventLabels[event.type] ??
+      event.type.replaceAll("_", " ").replaceAll(".", " · "),
+  );
+  const metadata = (
+    <span className="runs-event-meta">
+      #{event.sequence.toLocaleString(locale)} ·{" "}
+      {dateText(locale, event.timestamp)}
+      {typeof timeout?.node_id === "string" &&
+        /^[a-zA-Z0-9_-]{1,128}$/.test(timeout.node_id) &&
+        ` · ${t("Node {node}", { node: timeout.node_id })}`}
+    </span>
+  );
+  let reason = "";
+  if (timeout) {
+    const { tool_name, duration_ms } = timeout;
+    reason =
+      typeof tool_name === "string" &&
+      /^[a-z0-9_]+$/.test(tool_name) &&
+      typeof duration_ms === "number" &&
+      Number.isFinite(duration_ms) &&
+      duration_ms >= 0
+        ? t("Tool {tool} timed out after {duration}.", {
+            tool: tool_name,
+            duration: new Intl.NumberFormat(locale, {
+              style: "unit",
+              unit: "millisecond",
+              unitDisplay: "short",
+            }).format(duration_ms),
+          })
+        : t("The tool timed out.");
+  }
+  return (
+    <li className={/failed|denied/.test(event.type) ? "runs-event-error" : ""}>
+      <span className="runs-event-dot" />
+      {timeout ? (
+        <div className="runs-event-summary">
+          <span className="runs-event-title">{title}</span>
+          <span className="runs-event-reason">{reason}</span>
+          {metadata}
+        </div>
+      ) : (
+        <details>
+          <summary>
+            <span className="runs-event-title">{title}</span>
+            {metadata}
+          </summary>
+          <JsonBlock value={event.payload} />
+        </details>
+      )}
+    </li>
+  );
+}
+
 export default function Runs() {
   const params = useParams();
   const id = params.id ?? params.runId;
@@ -834,33 +898,7 @@ function RunDetail({ id }: { id: string }) {
               {events.length ? (
                 <ol className="runs-timeline">
                   {events.map((event) => (
-                    <li
-                      key={event.id}
-                      className={
-                        /failed|denied/.test(event.type)
-                          ? "runs-event-error"
-                          : ""
-                      }
-                    >
-                      <span className="runs-event-dot" />
-                      <details>
-                        <summary>
-                          <span className="runs-event-title">
-                            {t(
-                              eventLabels[event.type] ??
-                                event.type
-                                  .replaceAll("_", " ")
-                                  .replaceAll(".", " · "),
-                            )}
-                          </span>
-                          <span className="runs-event-meta">
-                            #{number.format(event.sequence)} ·{" "}
-                            {dateText(locale, event.timestamp)}
-                          </span>
-                        </summary>
-                        <JsonBlock value={event.payload} />
-                      </details>
-                    </li>
+                    <RunTimelineEvent key={event.id} event={event} />
                   ))}
                 </ol>
               ) : (

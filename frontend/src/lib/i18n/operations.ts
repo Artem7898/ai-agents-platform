@@ -224,6 +224,7 @@ export default {
   "Node / model": ["Nodo / modelo", "Узел / модель"],
   "Node failed": ["Fallo del nodo", "Ошибка узла"],
   "Node finished": ["Nodo finalizado", "Выполнение узла завершено"],
+  "Node {node}": ["Nodo {node}", "Узел {node}"],
   "Node skipped": ["Nodo omitido", "Узел пропущен"],
   "Node started": ["Nodo iniciado", "Выполнение узла начато"],
   "Not attached": ["Sin vincular", "Не привязан"],
@@ -419,6 +420,10 @@ export default {
       "La decisión deriva o rechaza la solicitud sin escritura externa.",
       "Заявка передана оператору или отклонена без записи во внешнюю систему.",
     ],
+  "The tool timed out.": [
+    "Se agotó el tiempo de espera de la herramienta.",
+    "Время ожидания инструмента истекло.",
+  ],
   "The worker will stop at a cancellation checkpoint or timeout. Completed external actions are not undone.":
     [
       "El proceso se detendrá en un punto de cancelación o al agotar el tiempo permitido. Las acciones externas ya completadas se mantienen.",
@@ -465,6 +470,10 @@ export default {
     "Токенов в резерве: {count}",
   ],
   "Tool call": ["Llamada a herramienta", "Вызов инструмента"],
+  "Tool {tool} timed out after {duration}.": [
+    "La herramienta {tool} agotó el tiempo de espera tras {duration}.",
+    "Время ожидания инструмента {tool} истекло через {duration}.",
+  ],
   "Tool validation failed": [
     "Error de validación de herramienta",
     "Ошибка проверки инструмента",

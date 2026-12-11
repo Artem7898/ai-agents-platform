@@ -306,14 +306,18 @@
   border-color: #f6d7dc;
 }
 
-.runs-timeline summary {
-  cursor: pointer;
+.runs-timeline summary,
+.runs-event-summary {
   display: flex;
   align-items: flex-start;
   flex-direction: column;
   gap: 4px;
   list-style: none;
   padding-right: 5px;
+}
+
+.runs-timeline summary {
+  cursor: pointer;
 }
 
 .runs-timeline summary::marker {
@@ -325,6 +329,13 @@
   color: #4c435f;
   font-weight: 550;
   line-height: 1.5;
+}
+
+.runs-event-reason {
+  color: #62596f;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .runs-event-meta {
