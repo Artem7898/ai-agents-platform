@@ -21,11 +21,16 @@ When `BILLING_ENABLED=true`, each new LLM attempt requires a paid period for the
 
 With billing disabled, existing usage accounting and quotas continue to work. Starting or renewing a subscription returns `503` with code `billing_disabled`; reading records, configuring plans, scheduling cancellation, setting a future overage limit, closing an existing period and recording verified payment evidence remain available. Turning the feature off does not erase reservations or prevent financial cleanup.
 
-`BILLING_MODE` is either `test` or `live`. Accounts, periods and payment evidence retain their environment. Ordinary users see their own records in the selected mode; staff can inspect both modes. A test payment cannot fund live-mode admission. Financial mutations reject records from a different current mode. Switching the setting is not a migration of balances or subscriptions.
+`BILLING_MODE` is either `test` or `live`. Accounts, periods and payment evidence retain their environment. Personal or workspace access returns records in the configured mode. Platform staff outside workspace context can inspect both modes. A test payment cannot fund live-mode admission. Financial mutations reject records from a different current mode. Switching the setting preserves the mode of existing balances and subscriptions.
 
 ## Plans and money
 
-All billing APIs require `Authorization: Token <key>`. Staff creates plans at `POST /api/v1/billing-plans/`. The values below illustrate the format, not a recommended product price:
+The token API uses `Authorization: Token <key>`. The console uses a session and
+CSRF protection. Owners and billing members manage subscriptions and consent
+within their workspace. Creation and administration of plans and payment
+attestation require an active platform staff account without workspace context.
+Platform staff creates plans at `POST /api/v1/billing-plans/`. These example
+values illustrate the format.
 
 ```json
 {
@@ -65,7 +70,9 @@ Use an actual plan UUID from `GET /api/v1/billing-plans/`. The response contains
 
 The base invoice must be paid before that period can admit LLM calls. A customer redirect, posted payment status or an `active` subscription label alone cannot establish this entitlement. Admission checks the paid period's actual start and end timestamps on every attempt, including queued and resumed workflows.
 
-In the provider-neutral workflow, staff verifies the full payment externally and records an attestation against that exact invoice:
+In the provider-neutral workflow, platform staff verifies the full payment
+externally and records an attestation against that exact invoice. Use a staff
+account without its own workspace and leave workspace context unset.
 
 ```sh
 curl --request POST "$PLATFORM_URL/api/v1/billing-invoices/22222222-2222-4222-8222-222222222222/record-payment/" \

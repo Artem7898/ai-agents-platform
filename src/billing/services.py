@@ -26,6 +26,7 @@ from .models import (
     PlanVersion,
     Subscription,
 )
+from .permissions import is_platform_finance_account
 
 _REFERENCE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$")
 
@@ -228,7 +229,9 @@ def record_payment(
     evidence_ref: str,
 ) -> PaymentReceipt:
     """Record a staff-confirmed exact payment once, in its immutable namespace."""
-    if not get_user_model().objects.filter(pk=actor_id, is_active=True, is_staff=True).exists():
+    # Enrollment and account revocation synchronize on the actor row.
+    actor = get_user_model().objects.select_for_update().filter(pk=actor_id).first()
+    if actor is None or not is_platform_finance_account(actor):
         raise BillingError("staff_required")
     amount = _minor(amount_minor)
     if amount == 0:

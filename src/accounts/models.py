@@ -8,6 +8,15 @@ from django.core.exceptions import ValidationError
 from django.db import models
 
 
+class AccountAccessRevocation(models.Model):
+    """Durable fence for credentials and authorizations issued before suspension."""
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="access_revocation"
+    )
+    revoked_at = models.DateTimeField()
+
+
 class Identity(models.Model):
     if TYPE_CHECKING:
         user_id: int
@@ -108,3 +117,28 @@ class LocalNotification(models.Model):
     token = models.OneToOneField(AccountToken, on_delete=models.PROTECT)
     encrypted_payload = models.TextField(editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
+
+
+class AccountDeletionRequest(models.Model):
+    """Durable request and timestamps for the explicitly scoped local erasure."""
+
+    if TYPE_CHECKING:
+        account_id: int
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    account = models.OneToOneField(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="deletion_request"
+    )
+    requested_at = models.DateTimeField(auto_now_add=True)
+    profile_erased_at = models.DateTimeField(null=True, editable=False)
+    local_completed_at = models.DateTimeField(null=True, editable=False)
+    processed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        editable=False,
+        on_delete=models.PROTECT,
+        related_name="processed_account_deletions",
+    )
+
+    class Meta:
+        permissions = [("process_account_deletion", "Can process account deletion requests")]

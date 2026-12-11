@@ -22,6 +22,10 @@ The existing `GET /api/v2/runs/{run_id}/events` stream also carries `llm.reserve
 
 ## Quota policies and windows
 
+Quota and rate changes and invocation reconciliation require platform staff
+outside a selected workspace. Workspace owners and billing members can
+inspect accounting within their workspace.
+
 Staff creates a policy using `POST /api/v1/llm-quotas/` and changes limits or enables/disables it using `PATCH /api/v1/llm-quotas/POLICY_ID/`:
 
 ```json

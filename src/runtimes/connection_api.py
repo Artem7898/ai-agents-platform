@@ -8,7 +8,7 @@ from datetime import timedelta
 from typing import Any, cast
 from urllib.parse import urlencode, urlsplit
 
-from asgiref.sync import async_to_sync
+from asgiref.sync import async_to_sync, sync_to_async
 from django.conf import settings
 from django.core.cache import cache
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
@@ -28,6 +28,7 @@ from rest_framework.parsers import JSONParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from src.accounts.revocation import AccountAccessRevoked, account_is_active, lock_active_accounts
 from src.saas.access import effective_owner_id, scope_queryset
 
 from .models import LLMRuntime, ProviderConnection, ProviderOAuthAttempt
@@ -317,11 +318,18 @@ def _reject_secret_metadata(values, key, headers):
             )
 
 
-def _create_connection(owner, values, *, auth_mode="byok", expires_at=None):
-    from django.contrib.auth import get_user_model
+def _require_provider_account(owner_id, *, issued_at=None, lock=False):
+    if lock:
+        lock_active_accounts(owner_id)
+    if not account_is_active(owner_id, issued_at=issued_at):
+        raise AccountAccessRevoked("The provider account authorization was revoked")
 
+
+def _create_connection(owner, values, *, auth_mode="byok", expires_at=None, issued_at=None):
     from .connection_secrets import connection_secret_alias, put_connection_secret
 
+    issued_at = issued_at or timezone.now()
+    _require_provider_account(owner.pk, issued_at=issued_at)
     provider, endpoint = _provider(values["provider_id"], values.get("base_url"))
     api_key = values.get("api_key")
     if provider.profile == "ollama" and api_key is None:
@@ -351,7 +359,7 @@ def _create_connection(owner, values, *, auth_mode="byok", expires_at=None):
         raise
     try:
         with transaction.atomic():
-            get_user_model().objects.select_for_update().get(pk=owner.pk, is_active=True)
+            _require_provider_account(owner.pk, issued_at=issued_at, lock=True)
             if ProviderConnection.objects.filter(owner=owner).count() >= _MAX_CONNECTIONS:
                 raise ConnectionAPIError(
                     "connection_limit", "At most 32 provider connections are allowed."
@@ -391,13 +399,22 @@ def _create_connection(owner, values, *, auth_mode="byok", expires_at=None):
 
 
 def _replace_credential(
-    connection, owner, key, headers, *, auth_mode="byok", expires_at=None, expected_revision=None
+    connection,
+    owner,
+    key,
+    headers,
+    *,
+    auth_mode="byok",
+    expires_at=None,
+    expected_revision=None,
+    issued_at=None,
 ):
     from .connection_secrets import put_connection_secret
 
     _reject_secret_metadata({"name": connection.name}, key, headers)
     operation = uuid.uuid4()
     with transaction.atomic():
+        _require_provider_account(owner.pk, issued_at=issued_at, lock=True)
         current = ProviderConnection.objects.select_for_update().get(pk=connection.pk, owner=owner)
         if current.operation_id:
             raise ConnectionAPIError("connection_busy", "The connection is being updated.", 409)
@@ -471,8 +488,16 @@ def _same_revision(current, previous, runtime=None):
         )
 
 
-def _safe_provider_error(connection, error):
+def _diagnostic_guard(connection, issued_at):
+    _require_provider_account(connection.owner_id, issued_at=issued_at)
+    _probe_entitlement(connection.owner_id)
+    current = ProviderConnection.objects.select_related("runtime").get(pk=connection.pk)
+    _same_revision(current, connection)
+
+
+def _safe_provider_error(connection, error, issued_at):
     with transaction.atomic():
+        _require_provider_account(connection.owner_id, issued_at=issued_at, lock=True)
         current = ProviderConnection.objects.select_for_update().get(pk=connection.pk)
         runtime = LLMRuntime.objects.select_for_update().get(pk=current.runtime_id)
         _same_revision(current, connection, runtime)
@@ -538,6 +563,7 @@ class ProviderConnectionViewSet(viewsets.GenericViewSet):
         )
 
     def initial(self, request, *args, **kwargs):
+        self.issued_at = timezone.now()
         super().initial(request, *args, **kwargs)
         owner_id = effective_owner_id(request, self._workspace_action())
         if self.action == "revoke" and owner_id != request.user.pk:
@@ -592,7 +618,7 @@ class ProviderConnectionViewSet(viewsets.GenericViewSet):
         _enabled()
         _network_limit(request.user.pk)
         values = _values(CreateConnectionInput, request)
-        connection = _create_connection(request.user, values)
+        connection = _create_connection(request.user, values, issued_at=self.issued_at)
         return Response(self.get_serializer(connection).data, status=status.HTTP_201_CREATED)
 
     def partial_update(self, request, pk=None):
@@ -600,6 +626,7 @@ class ProviderConnectionViewSet(viewsets.GenericViewSet):
         values = _values(UpdateConnectionInput, request)
         connection = self._connection()
         with transaction.atomic():
+            _require_provider_account(request.user.pk, issued_at=self.issued_at, lock=True)
             current = ProviderConnection.objects.select_for_update().get(pk=connection.pk)
             runtime = LLMRuntime.objects.select_for_update().get(pk=current.runtime_id)
             if runtime.owner_id != request.user.pk:
@@ -653,6 +680,8 @@ class ProviderConnectionViewSet(viewsets.GenericViewSet):
         _network_limit(request.user.pk)
         values = _values(TestConnectionInput, request)
         connection = self._connection()
+        issued_at = self.issued_at
+        _require_provider_account(connection.owner_id, issued_at=issued_at)
         _probe_entitlement(connection.owner_id)
         if connection.status == "revoked" or connection.operation_id:
             raise ConnectionAPIError(
@@ -667,17 +696,21 @@ class ProviderConnectionViewSet(viewsets.GenericViewSet):
                 values["model"],
                 extra_headers=headers,
                 requested_capabilities=values["capabilities"],
+                before_request=sync_to_async(
+                    lambda: _diagnostic_guard(connection, issued_at), thread_sensitive=True
+                ),
             )
             capabilities = RuntimeCapabilities.model_validate(result["capabilities"]).model_dump(
                 mode="json"
             )
         except ProviderRequestError as error:
-            _safe_provider_error(connection, error)
+            _safe_provider_error(connection, error, issued_at)
         except (ValueError, KeyError):
             raise ConnectionAPIError(
                 "invalid_probe_result", "The provider check could not be validated.", 502
             ) from None
         with transaction.atomic():
+            _require_provider_account(connection.owner_id, issued_at=issued_at, lock=True)
             current = ProviderConnection.objects.select_for_update().get(pk=connection.pk)
             runtime = LLMRuntime.objects.select_for_update().get(pk=current.runtime_id)
             _same_revision(current, connection, runtime)
@@ -721,6 +754,8 @@ class ProviderConnectionViewSet(viewsets.GenericViewSet):
         if request.data:
             raise ConnectionAPIError("invalid_request", "This action takes an empty JSON object.")
         connection = self._connection()
+        issued_at = self.issued_at
+        _require_provider_account(connection.owner_id, issued_at=issued_at)
         _probe_entitlement(connection.owner_id)
         if connection.status == "revoked" or connection.operation_id:
             raise ConnectionAPIError(
@@ -733,10 +768,14 @@ class ProviderConnectionViewSet(viewsets.GenericViewSet):
                 connection.runtime.base_url,
                 key.get_secret_value(),
                 extra_headers=headers,
+                before_request=sync_to_async(
+                    lambda: _diagnostic_guard(connection, issued_at), thread_sensitive=True
+                ),
             )
         except ProviderRequestError as error:
             raise ConnectionAPIError(error.code, error.message, 400) from None
         with transaction.atomic():
+            _require_provider_account(connection.owner_id, issued_at=issued_at, lock=True)
             current = ProviderConnection.objects.select_for_update().get(pk=connection.pk)
             _same_revision(current, connection)
             current.model_catalog = models
@@ -759,7 +798,9 @@ class ProviderConnectionViewSet(viewsets.GenericViewSet):
                 "invalid_credential", "The credential format is invalid."
             ) from None
         headers = _headers(get_provider(connection.provider_id), values["secret_headers"])
-        current = _replace_credential(connection, request.user, key, headers)
+        current = _replace_credential(
+            connection, request.user, key, headers, issued_at=self.issued_at
+        )
         return Response(self.get_serializer(current).data)
 
     @action(detail=True, methods=["post"])
@@ -769,6 +810,7 @@ class ProviderConnectionViewSet(viewsets.GenericViewSet):
         connection = self._connection()
         operation = uuid.uuid4()
         with transaction.atomic():
+            _require_provider_account(request.user.pk, issued_at=self.issued_at, lock=True)
             current = ProviderConnection.objects.select_for_update().get(pk=connection.pk)
             if current.operation_id:
                 raise ConnectionAPIError("connection_busy", "The connection is being updated.", 409)
@@ -818,8 +860,6 @@ class ProviderConnectionViewSet(viewsets.GenericViewSet):
         url_path="oauth/(?P<provider_id>openrouter|huggingface)/start",
     )
     def oauth_start(self, request, provider_id=None):
-        from django.contrib.auth import get_user_model
-
         from .connection_secrets import put_connection_secret
         from .oauth_cleanup import cleanup_oauth_attempts
         from .provider_oauth import (
@@ -870,7 +910,7 @@ class ProviderConnectionViewSet(viewsets.GenericViewSet):
             ) from None
         cleanup_oauth_attempts(owner_id=request.user.pk, limit=20, apply=True)
         with transaction.atomic():
-            get_user_model().objects.select_for_update().get(pk=request.user.pk, is_active=True)
+            _require_provider_account(request.user.pk, issued_at=self.issued_at, lock=True)
             pending = ProviderOAuthAttempt.objects.filter(
                 owner=request.user, verifier_deleted_at__isnull=True
             )
@@ -1006,6 +1046,10 @@ def _account_callback(request, provider_id):
         return _oauth_redirect(error="invalid_account_callback")
     state_digest = hashlib.sha256(state_value.encode()).hexdigest()
     with transaction.atomic():
+        try:
+            _require_provider_account(request.user.pk, lock=True)
+        except AccountAccessRevoked:
+            return _oauth_redirect(error="authentication_required")
         attempt = (
             ProviderOAuthAttempt.objects.select_for_update()
             .filter(
@@ -1023,6 +1067,7 @@ def _account_callback(request, provider_id):
         attempt.save(update_fields=["used_at"])
     try:
         secret = async_to_sync(read_connection_secret)(attempt.verifier_ref)
+        _require_provider_account(request.user.pk, issued_at=attempt.created_at)
         if provider_id == "huggingface":
             token = async_to_sync(exchange_huggingface_code)(code, secret.api_key)
             api_key, expires_at = token.access_token, token.expires_at
@@ -1049,6 +1094,7 @@ def _account_callback(request, provider_id):
                 auth_mode="account",
                 expires_at=expires_at,
                 expected_revision=attempt.connection_revision,
+                issued_at=attempt.created_at,
             )
         else:
             connection = _create_connection(
@@ -1061,8 +1107,9 @@ def _account_callback(request, provider_id):
                 },
                 auth_mode="account",
                 expires_at=expires_at,
+                issued_at=attempt.created_at,
             )
-    except (RuntimeConfigurationError, ConnectionAPIError, ValueError):
+    except (AccountAccessRevoked, RuntimeConfigurationError, ConnectionAPIError, ValueError):
         return _oauth_redirect(error="account_auth_failed")
     finally:
         _cleanup_attempt(attempt)

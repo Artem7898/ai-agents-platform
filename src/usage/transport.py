@@ -17,6 +17,7 @@ from uuid import UUID
 import httpx
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
 
+from src.core.privacy import minimize_model_parameters
 from src.usage.contracts import InvocationContext, Reservation
 
 T = TypeVar("T")
@@ -189,6 +190,18 @@ async def _mark_with_deadline(
         await mark_dispatched(invocation_id, execution_token, credential_expires_at=deadline)
 
 
+async def _check_pilot_dispatch(
+    context: InvocationContext,
+    parameters: dict[str, Any],
+    client: AsyncOpenAI,
+    runtime_id: UUID | None,
+) -> None:
+    if _setting("TRIAGE_COMMERCIAL_PILOT_ENABLED", False):
+        from src.triage.qualification import verify_pilot_dispatch
+
+        await verify_pilot_dispatch(context, parameters, client, runtime_id=runtime_id)
+
+
 async def finalize(invocation_id: UUID, **kwargs: Any) -> None:
     from src.usage import services
 
@@ -238,6 +251,7 @@ async def metered_completion(
     max_output_tokens: int,
     operation: str,
 ) -> MeteredCompletion:
+    parameters = minimize_model_parameters(parameters, required=context.mask_contacts)
     credential_deadline = getattr(client, "_platform_credential_expires_at", None)
     client = client.with_options(max_retries=0)
     retries = min(2, max(0, int(_setting("LLM_TRANSPORT_MAX_RETRIES", 2))))
@@ -254,6 +268,7 @@ async def metered_completion(
         )
         dispatched = False
         try:
+            await _check_pilot_dispatch(context, parameters, client, runtime_id)
             await _mark_with_deadline(reservation.id, context.execution_token, credential_deadline)
             dispatched = True
             response = await client.chat.completions.create(**parameters)
@@ -299,6 +314,7 @@ async def metered_stream(
     provider: str,
     max_output_tokens: int,
 ) -> AsyncGenerator[Any, None]:
+    parameters = minimize_model_parameters(parameters, required=context.mask_contacts)
     credential_deadline = getattr(client, "_platform_credential_expires_at", None)
     client = client.with_options(max_retries=0)
     retries = min(2, max(0, int(_setting("LLM_TRANSPORT_MAX_RETRIES", 2))))
@@ -318,6 +334,7 @@ async def metered_stream(
         usage = None
         response = None
         try:
+            await _check_pilot_dispatch(context, parameters, client, runtime_id)
             await _mark_with_deadline(reservation.id, context.execution_token, credential_deadline)
             dispatched = True
             stream = await client.chat.completions.create(**parameters)

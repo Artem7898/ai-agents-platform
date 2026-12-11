@@ -10,6 +10,8 @@ class InvocationContext:
     node_id: str
     logical_call: int
     execution_token: UUID | None = None
+    # The worker derives this from authorized workspace access and the frozen workflow.
+    mask_contacts: bool = False
 
 
 @dataclass(frozen=True)

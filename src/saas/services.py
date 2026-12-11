@@ -49,6 +49,11 @@ def create_workspace(owner, name, enrollment_mode="managed", *, allow_inactive_o
     return workspace
 
 
+def require_billing_membership_owner(workspace, actor, *roles):
+    if Membership.Role.BILLING in roles and actor.pk != workspace.owner_id:
+        raise PermissionDenied("Only the workspace owner can manage billing membership")
+
+
 @transaction.atomic
 def set_membership(actor, workspace, user, *, role=None, active=True):
     workspace = Workspace.objects.select_for_update().select_related("owner").get(pk=workspace.pk)
@@ -67,6 +72,9 @@ def set_membership(actor, workspace, user, *, role=None, active=True):
         Membership.Role.BILLING,
     }:
         raise ValueError("Choose admin, operator or billing")
+    require_billing_membership_owner(
+        workspace, actor, target_role, existing.role if existing else None
+    )
     if active and (existing is None or not existing.active):
         if workspace.enrollment_mode == Workspace.Mode.MANAGED:
             from src.trials.contracts import TrialPolicyHold

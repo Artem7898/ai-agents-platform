@@ -51,12 +51,11 @@ class TrialResumeView(TrialView):
         from src.runs.models import WorkflowRun
 
         workspace = resolve_workspace(request)
+        owner_id = workspace.owner_id if workspace is not None else request.user.pk
+        runs = WorkflowRun.objects.filter(pk=run_id, workflow__owner_id=owner_id)
         if workspace is None:
-            return Response({"code": "managed_workspace_required"}, status=409)
-        # A selected tenant must never authorize a UUID belonging to another.
-        if not WorkflowRun.objects.filter(
-            pk=run_id, workflow__owner_id=workspace.owner_id
-        ).exists():
+            runs = runs.filter(workflow__owner__saas_workspace__isnull=True)
+        if not runs.exists():
             return Response({"code": "run_not_found"}, status=404)
         key = request.headers.get("Idempotency-Key")
         if key is not None and not 1 <= len(key) <= 128:

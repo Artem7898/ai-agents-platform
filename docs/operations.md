@@ -35,21 +35,23 @@ The tracing implementation supports application spans, but exporters, a metrics 
 
 ## PostgreSQL backup and restore
 
-Use your managed PostgreSQL provider's backup and point-in-time recovery where available. A simple logical backup for a small installation is:
+Use your managed PostgreSQL provider's backup and point-in-time recovery where available. For a small installation, use a protected libpq service file and a fresh output path in an encrypted backup location.
 
 ```sh
-pg_dump --format=custom --file=agents.dump "$DATABASE_URL"
+umask 077
+pg_dump --dbname='service=agents-backup' --format=custom --file=/protected/backups/agents-new.dump
 ```
 
-Avoid exposing database URLs in shared terminals or logs; a PostgreSQL service file or protected credentials file is preferable. Encrypt the backup and keep it away from the application container.
+Keep the archive outside the application container and restrict access to credentials and backup contents. Define a backup expiry in the approved retention policy, typically 30–90 days.
 
-Restore into a separate database, with web and workers pointed away from it:
+Restore into a newly provisioned private database, with web, worker and integrations disconnected. Configure the restore service to connect as the target migration role. Review ownership and grants before using this procedure for any existing installation.
 
 ```sh
-pg_restore --no-owner --dbname="$RESTORE_DATABASE_URL" agents.dump
+pg_restore --dbname='service=agents-restore' --no-owner --no-privileges --single-transaction \
+  --exit-on-error /protected/backups/agents-new.dump
 ```
 
-Verify schema migrations, ownership/access controls, recent runs, checkpoints, event order and queue state. Restoring a database can replay old outbox commands: reconcile external side effects before enabling its workers. Validate the restore process regularly and record recovery time and acceptable data loss. Never test recovery by overwriting the only live database.
+Verify schema migrations, ownership and access, recent runs, checkpoints, event order, receipts and queue state. Reapply recorded deletions and retention to the recovered copy before exposing it. Reconcile external side effects before enabling workers because older outbox commands can replay. Exercise encrypted-backup access, point-in-time restore, actual recovery time and acceptable data loss in the target environment. The local synthetic round trip is available separately. [Production Compose and restore rehearsal](https://github.com/Artem7898/ai-agents-platform/blob/main/deploy/production/README.md)
 
 ## Rollback and incidents
 

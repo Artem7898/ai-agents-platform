@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import dj_database_url
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, StrictFloat, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -69,6 +69,7 @@ class EnvSettings(BaseSettings):
     LLM_TRANSPORT_MAX_RETRIES: int = Field(default=2, ge=0, le=2)
     LLM_RETRY_BASE_SECONDS: float = Field(default=0.25, ge=0, le=10)
     LLM_RESERVATION_OVERHEAD_TOKENS: int = Field(default=512, ge=0, le=8192)
+    LLM_MASK_CONTACTS_FOR_ALL_CALLS: bool = False
     BILLING_ENABLED: bool = False
     BILLING_MODE: Literal["test", "live"] = "test"
     # Local SaaS rehearsal only; managed account access remains fail-closed when disabled.
@@ -89,6 +90,11 @@ class EnvSettings(BaseSettings):
     DEMO_TRIAGE_SINK_TOKEN: SecretStr | None = None
     DEMO_TRIAGE_COMMIT_BARRIER_SECONDS: float = Field(default=0, ge=0, le=60)
     DEMO_TRIAGE_COMMIT_BARRIER_RUN_ID: str = Field(default="", max_length=36)
+    TRIAGE_COMMERCIAL_PILOT_ENABLED: bool = False
+    TRIAGE_COMMERCIAL_PILOT_MODEL: str = "qwen2.5:7b"
+    TRIAGE_COMMERCIAL_PILOT_QUALIFICATION_FILE: str = ""
+    TRIAGE_COMMERCIAL_PILOT_QUALIFICATION_SHA256: str = ""
+    TRIAGE_COMMERCIAL_PILOT_THRESHOLDS: dict[str, StrictFloat] = {}
     # Separate, opt-in external-operation lifecycle; legacy workflow delivery is unchanged.
     SIDE_EFFECTS_ENABLED: bool = False
     SIDE_EFFECTS_POLICY: Literal["strict", "provider_idempotent"] = "strict"
@@ -152,6 +158,7 @@ OUTBOX_MAX_ATTEMPTS = env.OUTBOX_MAX_ATTEMPTS
 LLM_TRANSPORT_MAX_RETRIES = env.LLM_TRANSPORT_MAX_RETRIES
 LLM_RETRY_BASE_SECONDS = env.LLM_RETRY_BASE_SECONDS
 LLM_RESERVATION_OVERHEAD_TOKENS = env.LLM_RESERVATION_OVERHEAD_TOKENS
+LLM_MASK_CONTACTS_FOR_ALL_CALLS = env.LLM_MASK_CONTACTS_FOR_ALL_CALLS
 BILLING_ENABLED = env.BILLING_ENABLED
 BILLING_MODE = env.BILLING_MODE
 LOCAL_SAAS_ENABLED = env.LOCAL_SAAS_ENABLED
@@ -173,6 +180,11 @@ DEMO_TRIAGE_SINK_TOKEN = (
 )
 DEMO_TRIAGE_COMMIT_BARRIER_SECONDS = env.DEMO_TRIAGE_COMMIT_BARRIER_SECONDS
 DEMO_TRIAGE_COMMIT_BARRIER_RUN_ID = env.DEMO_TRIAGE_COMMIT_BARRIER_RUN_ID
+TRIAGE_COMMERCIAL_PILOT_ENABLED = env.TRIAGE_COMMERCIAL_PILOT_ENABLED
+TRIAGE_COMMERCIAL_PILOT_MODEL = env.TRIAGE_COMMERCIAL_PILOT_MODEL
+TRIAGE_COMMERCIAL_PILOT_QUALIFICATION_FILE = env.TRIAGE_COMMERCIAL_PILOT_QUALIFICATION_FILE
+TRIAGE_COMMERCIAL_PILOT_QUALIFICATION_SHA256 = env.TRIAGE_COMMERCIAL_PILOT_QUALIFICATION_SHA256
+TRIAGE_COMMERCIAL_PILOT_THRESHOLDS = env.TRIAGE_COMMERCIAL_PILOT_THRESHOLDS
 SIDE_EFFECTS_ENABLED = env.SIDE_EFFECTS_ENABLED
 SIDE_EFFECTS_POLICY = env.SIDE_EFFECTS_POLICY
 SIDE_EFFECTS_DEMO_PROVIDER_URL = env.SIDE_EFFECTS_DEMO_PROVIDER_URL
@@ -226,6 +238,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "src.accounts.sessions.AccountSessionRevocationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]

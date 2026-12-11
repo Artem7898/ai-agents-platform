@@ -144,6 +144,7 @@ class WorkflowExecutor:
         self.registry = tool_registry
         self.run: Any = None
         self.workflow: WorkflowSpec | None = None
+        self._mask_model_contacts = False
         self.checkpoint = RunCheckpoint()
         self.context: dict[str, Any] = {}
         self.log = log.bind(run_id=str(run_id))
@@ -225,6 +226,10 @@ class WorkflowExecutor:
         snapshot.setdefault("limits", {}).setdefault("max_tool_repairs", 0)
         snapshot["limits"].setdefault("max_output_repairs", 0)
         self.workflow = WorkflowSpec.model_validate(snapshot)
+        self._mask_model_contacts = any(
+            node.output_schema is not None and node.output_schema.id == "ticket_classification"
+            for node in self.workflow.nodes
+        )
         if self.workflow.id != self.run.workflow_id:
             raise WorkflowExecutionError("Snapshot does not match the run workflow")
         if self.run.checkpoint:
@@ -460,6 +465,7 @@ class WorkflowExecutor:
                     node_id=node.id,
                     logical_call=state.get("rounds", 0),
                     execution_token=self.execution_token,
+                    mask_contacts=self._mask_model_contacts,
                 )
             if agent_spec.runtime_id is not None:
                 from src.runtimes.access import get_run_runtime
@@ -553,6 +559,7 @@ class WorkflowExecutor:
                     node_id=node.id,
                     logical_call=state.get("output_rounds", 0),
                     execution_token=self.execution_token,
+                    mask_contacts=self._mask_model_contacts,
                 )
             if agent_spec.runtime_id is not None:
                 from src.runtimes.access import get_run_runtime
@@ -821,7 +828,8 @@ class WorkflowExecutor:
         if self._metered:
             from src.trials.services import authorize_execution
 
-            await authorize_execution(self.run_id)
+            access = await authorize_execution(self.run_id)
+            self._mask_model_contacts |= access.workspace is not None
 
     async def _hold_access(self, error: TrialPolicyHold) -> None:
         if self._metered:

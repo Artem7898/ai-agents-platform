@@ -75,7 +75,7 @@ export async function api<T = unknown>(
           ? { "X-CSRFToken": csrfToken }
           : {}),
         ...(workspaceId &&
-        !/^(session\/|login\/|logout\/|accounts\/(?:register\/|verify\/|verification\/|reset\/|invitations\/accept\/)|workspaces\/)/.test(
+        !/^(session\/|login\/|logout\/|accounts\/(?:register\/|verify\/|verification\/|reset\/|invitations\/accept\/|deletion-request\/)|workspaces\/)/.test(
           path,
         )
           ? { "X-Workspace-ID": workspaceId }

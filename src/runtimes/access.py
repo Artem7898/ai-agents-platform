@@ -191,6 +191,16 @@ def authorize_invocation_runtime(run: Any, node_id: str, runtime_id: Any, model_
     matches = [node for node in nodes if isinstance(node, dict) and node.get("id") == node_id]
     if len(matches) != 1 or matches[0].get("kind") != "llm_call":
         raise ValueError("LLM destination does not match an executable frozen node")
+    schema = matches[0].get("output_schema")
+    if isinstance(schema, dict) and schema.get("id") == "ticket_classification":
+        from django.conf import settings
+
+        from src.triage.qualification import PilotQualificationError, persisted_pilot_commands
+
+        if not getattr(settings, "TRIAGE_COMMERCIAL_PILOT_ENABLED", False) and (
+            persisted_pilot_commands().filter(run_id=run.pk).exists()
+        ):
+            raise PilotQualificationError()
     frozen_agent = run.agent_snapshots.get(str(matches[0].get("agent_id")), {})
     agent = AgentSpec.model_validate(frozen_agent.get("spec"))
     primary = get_run_runtime_sync(run, agent)

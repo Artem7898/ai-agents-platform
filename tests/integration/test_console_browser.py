@@ -111,6 +111,9 @@ def console_browser_workspace(transactional_db, settings, tmp_path, monkeypatch)
     empty_user = get_user_model().objects.create_user(
         username="console-browser-empty", password=password
     )
+    deletion_user = get_user_model().objects.create_user(
+        username="console-browser-deletion", password=password
+    )
     other_agent = Agent.objects.create(
         owner=other,
         name="Other owner's private agent",
@@ -245,6 +248,7 @@ def console_browser_workspace(transactional_db, settings, tmp_path, monkeypatch)
         "safe_workflow_id": str(safe.pk),
         "waiting_run_id": waiting_run_id,
         "empty_username": empty_user.username,
+        "deletion_username": deletion_user.username,
     }
 
 
@@ -265,6 +269,7 @@ def test_console_with_real_browser(console_browser_server):
             "CONSOLE_E2E_SAFE_WORKFLOW_ID": workspace["safe_workflow_id"],
             "CONSOLE_E2E_WAITING_RUN_ID": workspace["waiting_run_id"],
             "CONSOLE_E2E_EMPTY_USERNAME": workspace["empty_username"],
+            "CONSOLE_E2E_DELETION_USERNAME": workspace["deletion_username"],
         }
     )
     if not environment.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"):

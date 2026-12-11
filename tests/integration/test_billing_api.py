@@ -4,6 +4,7 @@ import uuid
 from datetime import timedelta
 
 import pytest
+from cryptography.fernet import Fernet
 from django.contrib.auth import get_user_model
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
@@ -11,6 +12,11 @@ from rest_framework.test import APIClient
 from src.billing import services
 from src.billing.contracts import MAX_MINOR
 from src.billing.models import BillingPeriod, Invoice, PaymentReceipt, PlanVersion, Subscription
+from src.runs.models import WorkflowRun
+from src.saas.models import Membership
+from src.saas.services import create_workspace
+from src.usage.models import LLMInvocation
+from src.workflows.models import Workflow
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -80,6 +86,14 @@ def pay(client, invoice_id, **values):
         evidence(**values),
         format="json",
     )
+
+
+def browser_client(user):
+    client = APIClient(enforce_csrf_checks=True)
+    client.force_login(user)
+    csrf = client.get("/console/api/session/").json()["csrf_token"]
+    client.credentials(HTTP_X_CSRFTOKEN=csrf)
+    return client
 
 
 def test_billing_endpoints_require_token(identities):
@@ -195,6 +209,132 @@ def test_only_staff_can_attest_exact_payment_and_owner_receipt_hides_evidence(id
     assert bob.get(f"/api/v1/billing-payments/{receipt_id}/").status_code == 404
     assert bob.get("/api/v1/billing-payments/").json()["count"] == 0
     assert staff.delete(f"/api/v1/billing-payments/{receipt_id}/").status_code == 405
+
+
+@pytest.mark.parametrize("base", ["/api/v1/", "/console/api/"])
+def test_platform_finance_requires_platform_context(identities, plan, settings, base):
+    settings.DEBUG = True
+    settings.LOCAL_SAAS_ENABLED = True
+    owner, owner_client = identities["alice"]
+    operator, staff_token = identities["staff"]
+    workspace = create_workspace(owner, "Billing workspace")
+    Membership.objects.create(workspace=workspace, user=operator, role="billing")
+    client = staff_token if base == "/api/v1/" else browser_client(operator)
+    scoped = {"HTTP_X_WORKSPACE_ID": str(workspace.pk)}
+    invoice_id = start(owner_client, plan)["invoices"][0]["id"]
+    invoice_path = f"{base}billing-invoices/{invoice_id}/"
+
+    workflow = Workflow.objects.create(
+        owner=owner,
+        name="Billing read scope",
+        nodes=[{"id": "approval", "kind": "hitl_approval"}],
+        edges=[],
+    )
+    run = WorkflowRun.objects.create(workflow=workflow, billing_owner=owner)
+    invocation = LLMInvocation.objects.create(
+        owner=owner,
+        run=run,
+        node_id="classification",
+        logical_call=1,
+        attempt=1,
+        model_name="fixture",
+        provider="ollama",
+        operation="complete",
+        status="unknown",
+        reserved_tokens=100,
+        max_output_tokens=50,
+    )
+    detail = f"{base}llm-calls/{invocation.pk}/"
+
+    # Billing delegates retain customer finance reads and actions, even if
+    # their personal account also has platform staff authority.
+    assert client.get(invoice_path, **scoped).status_code == 200
+    assert client.get(detail, **scoped).status_code == 200
+    plan_change = client.patch(
+        f"{base}billing-plans/{plan.pk}/", {"enabled": False}, format="json", **scoped
+    )
+    assert plan_change.status_code == 403
+    for path, body in (
+        (invoice_path + "record-payment/", evidence()),
+        (detail + "reconcile/", {"total_tokens": 10}),
+        (f"{base}llm-quotas/", {"owner": owner.pk, "token_limit": 100}),
+        (f"{base}llm-rates/", {}),
+    ):
+        assert client.post(path, body, format="json", **scoped).status_code == 403
+
+    assert PaymentReceipt.objects.count() == 0
+    assert Invoice.objects.get(pk=invoice_id).status == "open"
+    assert PlanVersion.objects.get(pk=plan.pk).enabled
+
+    paid = client.post(invoice_path + "record-payment/", evidence(), format="json")
+    assert paid.status_code == 200
+    payment_path = f"{base}billing-payments/{paid.data['id']}/"
+    assert client.get(payment_path).json()["evidence_ref"] == "statement:2026-11:line-1"
+    customer_view = client.get(payment_path, **scoped).json()
+    assert customer_view["amount_minor"] == 1000
+    assert {
+        "evidence_ref",
+        "provider",
+        "merchant_account",
+        "external_payment_id",
+        "recorded_by",
+    }.isdisjoint(customer_view)
+
+    create_workspace(operator, "Personal staff workspace")
+    assert (
+        client.post(invoice_path + "record-payment/", evidence(), format="json").status_code == 403
+    )
+    if base == "/console/api/":
+        assert client.get("/console/api/session/").json()["billing"]["can_attest_payments"] is False
+
+
+def test_only_the_workspace_owner_grants_and_changes_billing_membership(identities, settings):
+    settings.DEBUG = True
+    settings.LOCAL_SAAS_ENABLED = True
+    settings.LOCAL_SAAS_MAX_MEMBERS = 5
+    settings.LOCAL_ACCOUNT_OUTBOX_KEYS = [Fernet.generate_key().decode()]
+    owner, _ = identities["alice"]
+    admin, admin_client = identities["bob"]
+    workspace = create_workspace(owner, "Protected billing role")
+    membership = Membership.objects.create(workspace=workspace, user=admin, role="admin")
+    controller = browser_client(owner)
+    path = f"/console/api/workspaces/{workspace.pk}/members/{membership.pk}/"
+    scoped = {"HTTP_X_WORKSPACE_ID": str(workspace.pk)}
+    invitation = {"email": "billing@example.invalid", "role": "billing"}
+
+    denied = admin_client.patch(path, {"role": "billing"}, format="json", **scoped)
+    assert denied.status_code == 403
+    assert Membership.objects.get(pk=membership.pk).role == "admin"
+    invite_path = "/console/api/accounts/invitations/"
+    assert (
+        browser_client(admin).post(invite_path, invitation, format="json", **scoped).status_code
+        == 403
+    )
+    assert controller.post(invite_path, invitation, format="json", **scoped).status_code == 202
+    assert controller.patch(path, {"role": "billing"}, format="json").status_code == 200
+    assert Membership.objects.get(pk=membership.pk).role == "billing"
+
+
+def test_trial_status_keeps_operational_counts_and_redacts_cost(identities, settings):
+    settings.DEBUG = True
+    settings.LOCAL_SAAS_ENABLED = True
+    owner, _ = identities["alice"]
+    admin, _ = identities["bob"]
+    finance, _ = identities["staff"]
+    workspace = create_workspace(owner, "Trial cost scope")
+    Membership.objects.create(workspace=workspace, user=admin, role="admin")
+    Membership.objects.create(workspace=workspace, user=finance, role="billing")
+    scoped = {"HTTP_X_WORKSPACE_ID": str(workspace.pk)}
+    path = "/console/api/trial/"
+    for user in (owner, finance):
+        payload = browser_client(user).get(path, **scoped).json()
+        assert payload["limits"]["platform_cost_minor"] == settings.TRIAL_PLATFORM_COST_LIMIT_MINOR
+        assert payload["usage"]["platform_cost_minor"] == 0
+        assert payload["usage"]["reserved_platform_cost_minor"] == 0
+    restricted = browser_client(admin).get(path, **scoped).json()
+    assert restricted["state"] == "not_started" and restricted["usage"]["runs"] == 0
+    assert "platform_cost_minor" not in restricted["limits"]
+    assert {"platform_cost_minor", "reserved_platform_cost_minor"}.isdisjoint(restricted["usage"])
 
 
 def test_payment_replay_is_idempotent_and_cannot_be_reused_for_another_invoice(identities, plan):

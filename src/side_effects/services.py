@@ -175,27 +175,40 @@ def _claim(operation: ExternalOperation, attempt_id=None) -> OperationClaim:
     )
 
 
-def _locked_operation(operation_id):
-    """Use run → workspace → operation order, matching workflow tool admission."""
+def _locked_operation(operation_id, *, reviewer_id=None):
+    """Lock the run, optional reviewer, workspace, then operation."""
+    from src.accounts.revocation import AccountAccessRevoked, lock_active_accounts
     from src.saas.access import workspace_for_owner
 
     reference = ExternalOperation.objects.only("run_id", "owner_id").get(pk=operation_id)
     run = (
         WorkflowRun.objects.select_for_update().select_related("workflow").get(pk=reference.run_id)
     )
+    if reviewer_id is not None:
+        try:
+            lock_active_accounts(reviewer_id)
+        except AccountAccessRevoked:
+            raise PermissionDenied("External operation reviewer permission is required") from None
     workspace = workspace_for_owner(reference.owner_id, for_update=True)
     operation = ExternalOperation.objects.select_for_update().get(pk=operation_id)
     return operation, run, workspace
 
 
-def _dispatch_access_denial(operation, run, workspace):
+def _dispatch_access_denial(operation, run, workspace, *, authorization_time=None):
     """New effects need live access; observations and settlement never call this."""
     from django.core.exceptions import PermissionDenied as WorkspacePermissionDenied
 
+    from src.accounts.revocation import account_was_revoked
     from src.saas.access import authorize_command_live, workspace_for_run
     from src.trials.contracts import TrialPolicyHold
     from src.trials.services import assert_owner_entitlement
 
+    decision = operation.pending_decision
+    issued_at = authorization_time or (
+        decision.created_at if decision and decision.decision == "retry" else operation.created_at
+    )
+    if account_was_revoked(operation.owner_id, issued_at=issued_at):
+        return "account_access_revoked"
     if workspace is None:
         return None
     if not workspace.active or workspace.closed_at is not None:
@@ -213,8 +226,8 @@ def _dispatch_access_denial(operation, run, workspace):
             return "workspace_operation_authority_missing"
         authorize_command_live(authority.command)
         assert_owner_entitlement(workspace.owner_id)
-    except WorkspacePermissionDenied:
-        return "workspace_execution_revoked"
+    except WorkspacePermissionDenied as error:
+        return getattr(error, "code", "workspace_execution_revoked")
     except TrialPolicyHold as error:
         return error.code
     return None
@@ -831,11 +844,17 @@ def _owner_current(operation: ExternalOperation) -> bool:
 
 
 def _reviewer_current(operation: ExternalOperation, request: HumanDecision) -> bool:
+    from src.accounts.revocation import account_was_revoked
+
     reviewer: Any = get_user_model().objects.filter(pk=request.reviewer_id, is_active=True).first()
     if (
         reviewer is None
         or not reviewer.has_perm("side_effects.review_externaloperation")
         or operation.owner_id != request.reviewer_id
+        or (
+            request.decision == "retry"
+            and account_was_revoked(reviewer.pk, issued_at=request.created_at)
+        )
     ):
         return False
     return _owner_current(operation)
@@ -914,7 +933,7 @@ def queue_decision(
         raise SideEffectError("Review requires a valid decision, reason and state version")
     conflict = False
     with transaction.atomic():
-        operation, run, workspace = _locked_operation(operation_id)
+        operation, run, workspace = _locked_operation(operation_id, reviewer_id=reviewer_id)
         if (
             operation.owner_id != reviewer_id
             or run.workflow.owner_id != reviewer_id
@@ -922,7 +941,9 @@ def queue_decision(
         ):
             raise PermissionDenied("Review requires the owned workflow operation")
         access_denial = (
-            _dispatch_access_denial(operation, run, workspace) if decision == "retry" else None
+            _dispatch_access_denial(operation, run, workspace, authorization_time=timezone.now())
+            if decision == "retry"
+            else None
         )
         if operation.state_version != expected_state_version:
             result = "stale"

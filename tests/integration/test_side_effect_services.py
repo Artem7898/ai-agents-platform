@@ -685,6 +685,26 @@ def test_initial_dispatch_checks_owner_still_active_before_claim(setup):
     assert operation.state == "held" and operation.attempt_count == 0
 
 
+def test_suspension_fences_unstarted_effects_and_preserves_reconciliation(setup):
+    from src.accounts.revocation import suspend_account
+
+    owner, run, _ = setup
+    sent = create(setup)
+    claim = services.claim_dispatch(sent.pk)
+    services.complete_attempt(sent.pk, claim.token, unknown())
+    new_run = WorkflowRun.objects.create(
+        workflow=run.workflow, billing_owner=owner, workflow_snapshot=run.workflow_snapshot
+    )
+    pending = create(setup, run_id=new_run.pk, intent_key=f"{new_run.pk}:email:tool")
+    suspend_account(owner.pk)
+    assert services.claim_reconciliation(sent.pk) is not None
+    get_user_model().objects.filter(pk=owner.pk).update(is_active=True)
+    assert services.claim_dispatch(pending.pk) is None
+    pending.refresh_from_db()
+    assert pending.state == "held" and pending.attempt_count == 0
+    assert pending.access_hold_reason == "account_access_revoked"
+
+
 def test_initial_dispatch_checks_ownership_again_at_final_guard(setup):
     _, run, _ = setup
     operation = create(setup)

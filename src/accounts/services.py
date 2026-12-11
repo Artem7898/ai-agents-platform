@@ -290,14 +290,16 @@ def confirm_reset(raw, password):
 def invite(*, actor, workspace, email, role):
     require_local_accounts()
     _cipher()
+    from src.saas.access import require_workspace_role
     from src.saas.models import Membership, Workspace
-    from src.saas.services import require_workspace_role
+    from src.saas.services import require_billing_membership_owner
 
     workspace = Workspace.objects.select_for_update().get(pk=workspace.pk)
     require_workspace_role(workspace, actor, "members_manage")
     email = normalize_email(email)
     if role not in {"admin", "operator", "billing"}:
         raise ValidationError("The invitation role is invalid")
+    require_billing_membership_owner(workspace, actor, role)
     if Membership.objects.filter(
         workspace=workspace, active=True, user__local_identity__normalized_email=email
     ).exists():

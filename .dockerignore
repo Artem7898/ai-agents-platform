@@ -27,6 +27,9 @@ src/console/static/console
 # Operator data and generated evidence must never become application layers.
 deploy/triage/reports
 deploy/triage/meetings
+deploy/production/.env
+deploy/production/.env.*
+deploy/production/*.env
 deploy/windows/reports
 demo-evidence
 security-reports

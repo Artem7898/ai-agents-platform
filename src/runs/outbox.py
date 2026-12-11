@@ -81,7 +81,7 @@ def _claim(
             )
 
             try:
-                authorize_command_live(message)
+                authorize_command_live(message, defer_legacy_review=True)
                 if workspace_for_run(run) is not None:
                     assert_owner_entitlement(run.billing_owner_id)
                 if not command_capacity_available(run, message):

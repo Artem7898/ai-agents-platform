@@ -1,8 +1,9 @@
 from django.urls import path
 
-from . import api
+from . import api, deletion_api
 
 urlpatterns = [
+    path("deletion-request/", deletion_api.request_deletion, name="account-deletion-request"),
     path("register/", api.register, name="local-account-register"),
     path("verify/", api.verify, name="local-account-verify"),
     path(

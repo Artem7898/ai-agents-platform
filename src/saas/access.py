@@ -10,6 +10,8 @@ from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
 from rest_framework.exceptions import ValidationError
 
+from src.accounts.revocation import AccountAccessRevoked, account_is_active, account_was_revoked
+
 from .models import GrandfatherRun, Membership, SaasCommandAuthorization, SaasRunScope, Workspace
 
 ROLE_ACTIONS = {
@@ -76,9 +78,11 @@ def require_workspace_role(workspace, user, action, *, allow_inactive=False):
     # A disabled flag must never convert a managed workspace back to legacy.
     if action not in READ_ACTIONS:
         require_local_saas()
-    if not workspace.owner.is_active:
+    if not account_is_active(workspace.owner_id):
         raise PermissionDenied("The workspace owner is inactive")
-    membership = Membership.objects.filter(workspace=workspace, user=user, active=True).first()
+    membership = Membership.objects.filter(
+        workspace=workspace, user=user, active=True, user__is_active=True
+    ).first()
     if membership is None or action not in ROLE_ACTIONS.get(membership.role, set()):
         raise PermissionDenied("This workspace role does not allow this action")
     if (not workspace.active or workspace.closed_at is not None) and not allow_inactive:
@@ -209,17 +213,38 @@ def record_command_authorization(command, user, action="runs_execute"):
     return grant
 
 
-def authorize_command_live(command):
+def require_command_account_access(command, *, actor_id=None):
+    run = command.run
+    issued_at = command.authorization_issued_at or command.created_at
+    for user_id in {
+        run.workflow.owner_id,
+        run.billing_owner_id,
+        command.authorized_by_id,
+        actor_id,
+    } - {None}:
+        if not account_is_active(user_id, issued_at=issued_at):
+            raise AccountAccessRevoked("The command's account authorization was revoked")
+
+
+def authorize_command_live(command, *, defer_legacy_review=False):
     _require_run_workspace_open(command.run)
     workspace = workspace_for_run(command.run)
     if workspace is None:
+        from src.triage.access import is_triage_run
+
+        # The legacy triage handler records revoked human decisions and keeps the
+        # approval open. It verifies the same account fence before applying them.
+        legacy_decision = command.topic == "resume_workflow" and is_triage_run(command.run)
+        if not defer_legacy_review or not legacy_decision:
+            require_command_account_access(command)
         return True
     try:
         grant = SaasCommandAuthorization.objects.select_related("actor").get(command=command)
     except SaasCommandAuthorization.DoesNotExist:
         raise PermissionDenied("A managed command is missing its actor authorization") from None
-    if grant.workspace_id != workspace.pk:
+    if grant.workspace_id != workspace.pk or command.authorized_by_id not in (None, grant.actor_id):
         raise PermissionDenied("The command workspace no longer matches its run")
+    require_command_account_access(command, actor_id=grant.actor_id)
     authorize_run_actor(command.run, grant.actor, grant.action)
     return True
 
@@ -227,12 +252,16 @@ def authorize_command_live(command):
 def assert_run_execution_actor(run, *, command=None):
     _require_run_workspace_open(run)
     workspace = workspace_for_run(run)
-    if workspace is None:
-        return None
-    if command is None:
-        if run.execution_token is None:
-            raise PermissionDenied("A managed execution requires a current command")
+    if command is None and workspace is not None and run.execution_token is None:
+        raise PermissionDenied("A managed execution requires a current command")
+    if command is None and run.execution_token is not None:
         command = run.commands.filter(execution_token=run.execution_token).first()
+    if command is None and workspace is None:
+        if account_was_revoked(
+            run.workflow.owner_id, run.billing_owner_id, issued_at=run.created_at
+        ):
+            raise AccountAccessRevoked("The run's account authorization was revoked")
+        return None
     if command is None or command.run_id != run.pk:
         raise PermissionDenied("A managed execution requires a matching command")
     authorize_command_live(command)

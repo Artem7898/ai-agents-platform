@@ -18,7 +18,11 @@ export interface Session {
   user: User | null;
   environment: "development" | "production";
   timezone: string;
-  billing: { enabled: boolean; mode: "test" | "live" };
+  billing: {
+    enabled: boolean;
+    mode: "test" | "live";
+    can_attest_payments?: boolean;
+  };
   capabilities: {
     knowledge_search_configured: boolean;
     side_effects_enabled?: boolean;

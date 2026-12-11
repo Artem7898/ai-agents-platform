@@ -22,9 +22,14 @@ from src.runs.services import enqueue_resume
 from src.saas.access import authorize_run_actor, resolve_workspace, workspace_for_run
 from src.triage.access import MANUAL_HANDOFF_EVENT, record_manual_handoff, visible_run_ids
 from src.triage.models import TriageReceipt, TriageReviewDecision
+from src.triage.qualification import pilot_creation_commands
 from src.triage.schemas import CATEGORIES, ConfirmedCategoryV1, TicketClassificationV1
 
 from .api import ConsoleAPIView, ConsoleCommandError, _command, _idempotency
+
+
+def _triage_enabled():
+    return settings.DEMO_TRIAGE_ENABLED or settings.TRIAGE_COMMERCIAL_PILOT_ENABLED
 
 
 def _runs(request):
@@ -36,6 +41,11 @@ def _runs(request):
         output_schema_snapshots__classify__id="ticket_classification",
         output_schema_snapshots__classify__version__in=[1, 2],
     )
+    if settings.TRIAGE_COMMERCIAL_PILOT_ENABLED and not settings.DEMO_TRIAGE_ENABLED:
+        queryset = queryset.filter(
+            pk__in=pilot_creation_commands().values("run_id"),
+            output_schema_snapshots__classify__version=2,
+        )
     if workspace is not None:
         return scope_run_queryset(queryset, request)
     # Preserve existing unenrolled reviewer inboxes. Shared enrolled runs require
@@ -295,7 +305,7 @@ def _row(run, pending, receipt, actor=None):
 class TriageRunsView(ConsoleAPIView):
     def get(self, request):
         query = _manual_review_state(_runs(request))
-        enabled = bool(settings.DEMO_TRIAGE_ENABLED)
+        enabled = bool(_triage_enabled())
         body = {"enabled": enabled, "categories": list(CATEGORIES), "results": []}
         if not enabled:
             return Response(body)
@@ -338,7 +348,7 @@ class TriageRunsView(ConsoleAPIView):
 class TriageConfirmView(ConsoleAPIView):
     def post(self, request, run_id):
         query = _runs(request)
-        if not settings.DEMO_TRIAGE_ENABLED:
+        if not _triage_enabled():
             raise NotFound()
         run = get_object_or_404(query, pk=run_id)
         try:
@@ -362,7 +372,7 @@ class TriageConfirmView(ConsoleAPIView):
 class TriageManualReviewView(ConsoleAPIView):
     @transaction.atomic
     def post(self, request, run_id):
-        if not settings.DEMO_TRIAGE_ENABLED:
+        if not _triage_enabled():
             raise NotFound()
         run = get_object_or_404(
             _manual_review_state(_runs(request)).select_for_update(of=("self",)), pk=run_id

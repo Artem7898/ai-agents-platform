@@ -30,6 +30,7 @@ nav:
       - Security roadmap audit: audits/security-roadmap-2026-12-09.md
       - Dependency and image checks: security-dependency-checks.md
       - Production security operations: security-operations.md
+      - Commercial pilot security report: commercial-pilot-security.md
       - SQL query safety: sql-query-safety.md
       - Knowledge access: knowledge-security.md
       - Data retention: data-retention.md
@@ -46,6 +47,7 @@ nav:
       - Subscriptions and overage: subscriptions-billing.md
       - Commercial plan audit: audits/local-commercial-plan-2026-12-10.md
   - Triage and external operations:
+      - Supervised commercial pilot: commercial-pilot.md
       - Triage demo: triage-demo.md
       - Operator queue and team grants: triage-operator-queue.md
       - Triage V2 and evaluation: triage-v2-evaluation.md
@@ -70,6 +72,7 @@ nav:
           - Аудит плана безопасности: audits/security-roadmap-2026-12-09-ru.md
           - Проверка зависимостей и образа: security-dependency-checks-ru.md
           - Безопасность production-стенда: security-operations-ru.md
+          - Отчёт по безопасности коммерческого пилота: commercial-pilot-security-ru.md
           - Безопасность SQL: sql-query-safety-ru.md
           - Доступ к базе знаний: knowledge-security-ru.md
           - Хранение данных: data-retention-ru.md
@@ -86,6 +89,7 @@ nav:
           - Подписки и доплата: subscriptions-billing-ru.md
           - Аудит коммерческого плана: audits/local-commercial-plan-2026-12-10-ru.md
       - Триаж и внешние операции:
+          - Коммерческий пилот с контролем оператора: commercial-pilot-ru.md
           - Демонстрация триажа: triage-demo-ru.md
           - Очередь операторов и права команды: triage-operator-queue-ru.md
           - Triage V2 и оценка: triage-v2-evaluation-ru.md

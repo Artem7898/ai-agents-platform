@@ -23,7 +23,7 @@ export interface TrialStatus {
     members: number;
     workflows?: number;
     concurrent_commands: number;
-    platform_cost_minor: number;
+    platform_cost_minor?: number;
   };
   usage: {
     runs: number;
@@ -31,8 +31,8 @@ export interface TrialStatus {
     reserved_calls: number;
     tokens: number;
     reserved_tokens: number;
-    platform_cost_minor: number;
-    reserved_platform_cost_minor: number;
+    platform_cost_minor?: number;
+    reserved_platform_cost_minor?: number;
     members?: number;
     workflows?: number;
   };

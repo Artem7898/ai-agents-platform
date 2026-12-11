@@ -300,6 +300,7 @@ async def test_executor_fallback_freezes_model_and_records_actual_target(
         "backup": SecretStr("test-backup"),
     }
     settings.LLM_TRANSPORT_MAX_RETRIES = 0
+    settings.LLM_MASK_CONTACTS_FOR_ALL_CALLS = True
     settings.BILLING_ENABLED = False
     owner = await get_user_model().objects.acreate(username=f"fallback-{uuid4().hex}")
     backup = await LLMRuntime.objects.acreate(
@@ -327,7 +328,9 @@ async def test_executor_fallback_freezes_model_and_records_actual_target(
         nodes=[{"id": "answer", "kind": "llm_call", "agent_id": str(agent.pk)}],
         edges=[],
     )
-    run = await create_run(workflow.pk, {"prompt": "Classify a fictional ticket"}, owner)
+    run = await create_run(
+        workflow.pk, {"prompt": "Classify the ticket from persona@example.test"}, owner
+    )
     # A later edit cannot silently replace the frozen backup model.
     backup.allowed_models = ["backup-model", "new-model"]
     await backup.asave()
@@ -335,7 +338,7 @@ async def test_executor_fallback_freezes_model_and_records_actual_target(
 
     def reply(request):
         body = json.loads(request.content)
-        observed.append((request.url.host, body["model"]))
+        observed.append((request.url.host, body["model"], body["messages"][-1]["content"]))
         if request.url.host == "primary.example":
             return httpx.Response(503, json={"error": {"message": "test failure"}})
         return httpx.Response(
@@ -370,8 +373,8 @@ async def test_executor_fallback_freezes_model_and_records_actual_target(
         await run.arefresh_from_db()
         assert run.status == "completed"
         assert observed == [
-            ("primary.example", "primary-model"),
-            ("backup.example", "backup-model"),
+            ("primary.example", "primary-model", "Classify the ticket from [email]"),
+            ("backup.example", "backup-model", "Classify the ticket from [email]"),
         ]
         records = [
             record async for record in LLMInvocation.objects.filter(run=run).order_by("attempt")

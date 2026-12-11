@@ -138,6 +138,39 @@ test("an empty workspace provides honest onboarding", async ({ page }) => {
   ).toBeVisible();
 });
 
+test("account deletion requires password confirmation and signs out the requester", async ({
+  page,
+}) => {
+  const deletionUser = env.CONSOLE_E2E_DELETION_USERNAME;
+  if (!deletionUser)
+    throw new Error("The deletion test requires its own disposable user.");
+  await signIn(page, deletionUser);
+  await page.goto(url("/console/settings"));
+  await page.getByRole("tab", { name: "Security" }).click();
+  await page.getByRole("button", { name: "Request account deletion" }).click();
+  const dialog = page.getByRole("dialog", { name: "Confirm account deletion" });
+  const confirm = dialog.getByRole("button", {
+    name: "Confirm deletion request",
+  });
+  await expect(confirm).toBeDisabled();
+  await dialog
+    .getByLabel("Current password")
+    .fill("incorrect browser test password");
+  await confirm.click();
+  await expect(dialog.getByRole("alert")).toContainText("Check your password");
+  await expect(dialog.getByLabel("Current password")).toHaveValue("");
+  await dialog.getByLabel("Current password").fill(password!);
+  await confirm.click();
+  const receipt = page.getByRole("dialog", { name: "Deletion requested" });
+  await expect(receipt.locator("code")).toHaveText(/^[0-9a-f-]{36}$/);
+  await receipt.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Sign in", exact: true }),
+  ).toBeVisible();
+  const session = await page.request.get(url("/console/api/session/"));
+  expect((await session.json()).authenticated).toBe(false);
+});
+
 test("a dashboard outage offers a working retry", async ({ page }) => {
   let recovering = false;
   await page.route("**/console/api/dashboard/", async (route) => {

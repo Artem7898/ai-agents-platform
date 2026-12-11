@@ -43,7 +43,13 @@ export function TrialPanel() {
       setBusy(false);
     }
   };
-  const quotas = status
+  const quotas: {
+    label: string;
+    used: number;
+    reserved: number;
+    limit: number;
+    money?: boolean;
+  }[] = status
     ? [
         {
           label: "Ejecuciones aceptadas",
@@ -63,15 +69,20 @@ export function TrialPanel() {
           reserved: status.usage.reserved_tokens,
           limit: status.limits.tokens,
         },
-        {
-          label: "Presupuesto de modelos de la plataforma",
-          used: status.usage.platform_cost_minor,
-          reserved: status.usage.reserved_platform_cost_minor,
-          limit: status.limits.platform_cost_minor,
-          money: true,
-        },
       ]
     : [];
+  if (
+    status?.limits.platform_cost_minor !== undefined &&
+    status.usage.platform_cost_minor !== undefined &&
+    status.usage.reserved_platform_cost_minor !== undefined
+  )
+    quotas.push({
+      label: "Presupuesto de modelos de la plataforma",
+      used: status.usage.platform_cost_minor,
+      reserved: status.usage.reserved_platform_cost_minor,
+      limit: status.limits.platform_cost_minor,
+      money: true,
+    });
   return (
     <Card className="saas-card">
       <div className="saas-card-header">
