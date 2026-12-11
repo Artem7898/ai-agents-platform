@@ -10,12 +10,14 @@ from asgiref.sync import async_to_sync
 from django.contrib.auth import get_user_model
 from pydantic import ValidationError
 
+from src.agents.models import Agent
 from src.agents.tool_context import ToolExecutionContext
 from src.agents.tool_registry import ToolRegistry
 from src.runs.executor import WorkflowExecutor
 from src.runs.services import create_run
 from src.triage.models import TriageReceipt
-from src.triage.scenario import create_demo_workflow
+from src.triage.prompts import get_pilot_prompt
+from src.triage.scenario import create_demo_workflow, load_demo_scenario
 from src.triage.schemas import (
     ConfirmedCategoryV1,
     SinkSubmissionV2,
@@ -155,6 +157,41 @@ def test_v2_explicit_confirmation_retains_original_handoff_recommendation(settin
     assert forwarded["confirmation"] == decision
 
 
+def test_revised_prompt_preserves_waiting_legacy_v2_run(settings):
+    settings.DEMO_TRIAGE_ENABLED = True
+    owner, old_workflow, run, _ = paused_run(2)
+    frozen_agent = copy.deepcopy(run.agent_snapshots)
+    frozen_graph = copy.deepcopy(run.workflow_snapshot)
+    legacy = get_pilot_prompt()
+    old_agent_id = str(old_workflow.nodes[0]["agent_id"])
+    assert frozen_agent[old_agent_id]["spec"]["system_prompt"] == legacy.system
+
+    revised = get_pilot_prompt("revised")
+    updated = create_demo_workflow(owner, None, "fixture", schema_version=2, prompt=revised)
+    new_run = async_to_sync(create_run)(updated.pk, run.input_data, owner)
+    new_agent_id = str(updated.nodes[0]["agent_id"])
+    assert updated.version == old_workflow.version + 1
+    assert new_run.output_schema_snapshots == run.output_schema_snapshots
+    assert new_run.agent_snapshots[new_agent_id]["spec"]["system_prompt"] == revised.system
+    assert (
+        new_run.workflow_snapshot["nodes"][0]["config"]["prompt_template"] == revised.user_template
+    )
+
+    decision = {
+        "action": "handoff",
+        "approved": False,
+        "category": None,
+        "note": "Necesita revisión.",
+    }
+    with respx.mock as router:
+        async_to_sync(WorkflowExecutor(run.pk).resume)({"node_id": "approval", "input": decision})
+    run.refresh_from_db()
+    assert run.status == "completed"
+    assert run.agent_snapshots == frozen_agent
+    assert run.workflow_snapshot == frozen_graph
+    assert not router.calls and not TriageReceipt.objects.exists()
+
+
 @pytest.mark.parametrize("action", ["handoff", "reject"])
 def test_v2_sink_and_tool_reject_nonwrite_decision_before_network(settings, client, action):
     settings.DEMO_TRIAGE_ENABLED = True
@@ -205,7 +242,10 @@ def test_v2_sink_and_tool_reject_nonwrite_decision_before_network(settings, clie
     assert TriageReceipt.objects.count() == 0
 
 
-def test_seed_probes_the_exact_v2_contract_before_enabling_runtime(settings, tmp_path):
+@pytest.mark.parametrize("prompt_revision", [None, "revised"])
+def test_seed_probes_the_exact_v2_contract_before_enabling_runtime(
+    settings, tmp_path, prompt_revision
+):
     from django.core.management import call_command
 
     from src.runtimes.models import LLMRuntime
@@ -214,6 +254,8 @@ def test_seed_probes_the_exact_v2_contract_before_enabling_runtime(settings, tmp
     settings.DEMO_TRIAGE_ENABLED = True
     endpoint = "http://127.0.0.1:11435/v1"
     settings.LLM_ALLOWED_BASE_URLS = [endpoint]
+    prompt = get_pilot_prompt(prompt_revision or "legacy")
+    prompt_args = ["--prompt-revision", prompt_revision] if prompt_revision is not None else []
     with respx.mock as router:
         router.get("http://127.0.0.1:11435/api/version").respond(
             200, json={"version": "protocol-fixture"}
@@ -255,6 +297,7 @@ def test_seed_probes_the_exact_v2_contract_before_enabling_runtime(settings, tmp
             "fixture:2",
             "--schema-version",
             "2",
+            *prompt_args,
             "--mock-provider",
             "--output",
             str(tmp_path / "seed-v2"),
@@ -263,8 +306,17 @@ def test_seed_probes_the_exact_v2_contract_before_enabling_runtime(settings, tmp
     schema = sent["response_format"]["json_schema"]
     assert schema["name"] == "TicketClassificationV2"
     assert set(schema["schema"]["properties"]) == {"outcome", "category", "reason"}
-    scenario = json.loads((tmp_path / "seed-v2/scenario.json").read_text())
+    assert sent["messages"][0] == {"role": "system", "content": prompt.system}
+    scenario_path = tmp_path / "seed-v2/scenario.json"
+    scenario, workflow = load_demo_scenario(scenario_path, owner)
     assert scenario["schema_version"] == 2
+    assert scenario["prompt_revision"] == prompt.revision
+    assert scenario["prompt_sha256"] == prompt.sha256
     assert scenario["probe"]["provider"] == "mock_ollama_protocol"
     assert scenario["probe"]["validated_output"]["outcome"] == "handoff"
+    assert Agent.objects.get(pk=workflow.nodes[0]["agent_id"]).system_prompt == prompt.system
     assert LLMRuntime.objects.get(pk=scenario["runtime_id"]).enabled is True
+    if prompt_revision is None:
+        del scenario["prompt_revision"], scenario["prompt_sha256"]
+        scenario_path.write_text(json.dumps(scenario))
+        assert load_demo_scenario(scenario_path, owner)[1] == workflow

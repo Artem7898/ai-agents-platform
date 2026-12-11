@@ -27,7 +27,7 @@ EXPECTED = {
 
 
 @pytest.fixture
-def meeting_ollama(settings):
+def meeting_ollama(settings, advertising_recommendation):
     requests = []
     fixture_path = Path(settings.BASE_DIR) / "src/triage/data/live_demo_cases.json"
     fixtures = json.loads(fixture_path.read_text(encoding="utf-8"))
@@ -59,14 +59,21 @@ def meeting_ollama(settings):
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append(request)
             prompt = request["messages"][-1]["content"]
-            action = next(
+            ticket_id = next(
                 (
-                    EXPECTED[case["ticket_id"]][0]
+                    case["ticket_id"]
                     for case in fixtures
                     if prompt.startswith(f"Asunto: {case['subject']}\n")
                 ),
-                "confirm",
+                None,
             )
+            if ticket_id == "ES-B11":
+                outcome, category = advertising_recommendation
+            else:
+                action = EXPECTED[ticket_id][0] if ticket_id else "confirm"
+                outcome, category = (
+                    ("classify", "Facturación") if action == "confirm" else (action, None)
+                )
             self.respond(
                 {
                     "id": "chatcmpl-fixture-" + uuid.uuid4().hex,
@@ -81,8 +88,8 @@ def meeting_ollama(settings):
                                 "role": "assistant",
                                 "content": json.dumps(
                                     {
-                                        "outcome": "classify" if action == "confirm" else action,
-                                        "category": "Facturación" if action == "confirm" else None,
+                                        "outcome": outcome,
+                                        "category": category,
                                         "reason": "Recomendación simulada para la prueba.",
                                     }
                                 ),
@@ -110,7 +117,14 @@ def command_json(command, *arguments):
     return json.loads(output.getvalue())
 
 
-def test_meeting_load_review_and_report_are_repeatable(settings, live_server, tmp_path, meeting_ollama):
+@pytest.mark.parametrize(
+    "advertising_recommendation",
+    [("reject", None), ("classify", "Otros")],
+    ids=["model-rejects-advertising", "model-misclassifies-advertising"],
+)
+def test_meeting_load_review_and_report_are_repeatable(
+    settings, live_server, tmp_path, meeting_ollama, advertising_recommendation
+):
     if connection.vendor != "postgresql":
         pytest.skip("The live meeting uses PostgreSQL")
 
@@ -157,7 +171,9 @@ def test_meeting_load_review_and_report_are_repeatable(settings, live_server, tm
         for ticket_id, case in cases.items()
     } == EXPECTED
     repeated = command_json("load_triage_demo", *load)
-    assert {case["run_id"] for case in repeated["runs"]} == {case["run_id"] for case in cases.values()}
+    assert {case["run_id"] for case in repeated["runs"]} == {
+        case["run_id"] for case in cases.values()
+    }
     assert WorkflowRun.objects.count() == 4
     assert OutboxMessage.objects.count() == 4
 
@@ -168,12 +184,17 @@ def test_meeting_load_review_and_report_are_repeatable(settings, live_server, tm
     queue = client.get("/console/api/triage/runs/").json()["results"]
     assert {row["id"] for row in queue} == {case["run_id"] for case in cases.values()}
     assert all(row["waiting_for_approval"] and row["receipt"] is None for row in queue)
-    assert {row["ticket_id"]: row["classification"]["category"] for row in queue} == {
-        "ES-B02": "Facturación",
-        "ES-B08": "Facturación",
-        "ES-B19": None,
-        "ES-B11": None,
+    recommendations = {
+        "ES-B02": ("classify", "Facturación"),
+        "ES-B08": ("classify", "Facturación"),
+        "ES-B19": ("handoff", None),
+        "ES-B11": advertising_recommendation,
     }
+    assert {
+        row["ticket_id"]: (row["classification"]["outcome"], row["classification"]["category"])
+        for row in queue
+    } == recommendations
+    assert not TriageSinkAttempt.objects.exists()
 
     def confirm(case):
         action = case["expected_action"]
@@ -208,9 +229,7 @@ def test_meeting_load_review_and_report_are_repeatable(settings, live_server, tm
     for ticket_id, case in cases.items():
         row = rows[ticket_id]
         assert row["status"] == "completed"
-        assert row["model_category"] == (
-            "Facturación" if case["expected_action"] == "confirm" else None
-        )
+        assert (row["model_outcome"], row["model_category"]) == recommendations[ticket_id]
         assert row["operator_action"] == case["expected_action"]
         assert row["final_category"] == case["expected_category"]
         receipts = TriageReceipt.objects.filter(run_id=case["run_id"])
@@ -221,7 +240,10 @@ def test_meeting_load_review_and_report_are_repeatable(settings, live_server, tm
             assert row["receipt_id"] is None
             assert not receipts.exists()
     assert rows["ES-B08"]["final_category"] == "Soporte técnico"
+    rejected = WorkflowRun.objects.get(pk=cases["ES-B11"]["run_id"])
+    assert rejected.checkpoint["skipped"] == ["save_ticket"]
     assert TriageReceipt.objects.count() == 2
+    assert TriageSinkAttempt.objects.count() == 2
     reloaded = command_json("load_triage_demo", *load)
     assert [(case["run_id"], case["status"]) for case in reloaded["runs"]] == [
         (case["run_id"], "completed") for case in meeting["runs"]

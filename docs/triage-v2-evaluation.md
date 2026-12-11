@@ -51,6 +51,36 @@ input/history is not rewritten. This masking is a limited aid, not a complete PI
 classification or customer consent mechanism. The existing process-kill proof
 command remains explicitly V1-only; it does not claim a V2 inference proof.
 
+## Revised prompt decision policy
+
+The revised V2 prompt keeps the same outcomes, categories and output schema.
+It prioritizes the action the requester actually needs. Read the subject, body
+and object of the request together. A broad subject or a keyword alone cannot
+settle the category. If the body clearly identifies the affected action, use it.
+If the title, body or object imply incompatible actions and the intended action
+is still unclear, hand the ticket off. A support request can be classified when
+its destination is clear even if the operator still needs details to resolve it.
+
+Classify a legitimate support request even when it contains promotional language.
+Reject advertising, bulk solicitation or other content with no valid support
+request. For `handoff`, name the missing or conflicting detail and what the
+reviewer needs to confirm. A brief, actionable reason is enough. Avoid inferring
+missing identifiers, account facts or requested actions. The reason is written in
+Spanish and omits personal data.
+
+Use `Facturación` when the affected action concerns a payment, charge, refund,
+invoice or financial reconciliation. Classify a financial or tax document by
+its function, regardless of who made the payment. A broken application or
+audit-log export can be `Soporte técnico` when its affected action is technical,
+even when the subject mentions billing. A blocked sign-in or credential action
+belongs to `Acceso`. When the evidence cannot resolve the boundary, hand the
+ticket off. The operator checks every proposed decision.
+
+Select the revised recipe with `--prompt-revision revised` in
+`collect_triage_predictions` or in `triage_demo seed --schema-version 2`. The
+original `legacy` recipe remains the default. Score collected predictions with
+the exact matching `--prompt-file`, either `prompt.json` or `prompt-revised.json`.
+
 ## Offline evaluation
 
 `evaluate_triage` scores supplied predictions. It makes no LLM, helpdesk or email
@@ -123,9 +153,11 @@ operator measurements remain external work.
 
 ## Commercial pilot model qualification
 
-`qwen2.5:7b` is the candidate for the supervised pilot. The benchmark describes
-120 fictional scenarios rendered in Spanish, English and Russian. The three
-translations of one scenario share a thread ID. Each language has 20 examples
+### Original synthetic comparator
+
+`qwen2.5:7b` is the candidate for the supervised pilot. The original benchmark
+describes 120 fictional scenarios rendered in Spanish, English and Russian. The
+three translations of one scenario share a thread ID. Each language has 20 examples
 per decision, including handoff and rejection. The original 12-ticket
 fixture can serve as a disjoint development comparator. Keep the held-out cases and labels out of prompts,
 tuning, and development examples. The 360 rows exercise a synthetic benchmark
@@ -162,11 +194,68 @@ per case. Invalid or truncated answers count as output failures without retainin
 the malformed text. A transport failure, malformed response envelope or identity
 change aborts collection. Unknown costs stay unknown.
 
+### Independent paired regression check
+
+Build the independent synthetic holdout in a fresh directory. The command writes
+`inputs.json`, `labels.json` and `manifest.json` without model calls. It excludes
+the 36 previously observed TR-07 threads and all their translations. The output
+contains 252 untouched rows from the original benchmark and 84 new scenarios
+(48 Russian, 18 Spanish and 18 English), with 56 labels per decision across 336
+rows. Keep the manifest with the reports to preserve exclusions, cohort counts
+and input digests. Keep all holdout inputs and labels out of prompt tuning.
+
+Collect fresh legacy and revised observations on the same held-out inputs, then
+score both against the same labels and development comparator. Use the same
+pinned Ollama installation for this prompt-only comparison.
+
+```sh
+mkdir -p deploy/triage/reports
+holdout=deploy/triage/reports/independent-holdout
+uv run --frozen python manage.py prepare_triage_holdout --output-dir "$holdout"
+
+uv run --frozen python manage.py collect_triage_predictions \
+  --base-url "$PILOT_OLLAMA_URL" --model-version "$PILOT_OLLAMA_VERSION" \
+  --model-digest "$PILOT_MODEL_DIGEST" --prompt-revision legacy \
+  --inputs "$holdout/inputs.json" --output "$holdout/legacy-collected.json"
+uv run --frozen python manage.py evaluate_triage \
+  --inputs "$holdout/inputs.json" --labels "$holdout/labels.json" \
+  --collected "$holdout/legacy-collected.json" \
+  --development-inputs src/triage/data/evaluation/inputs.json \
+  --prompt-file src/triage/data/evaluation/prompt.json \
+  --output "$holdout/legacy-report.json"
+
+uv run --frozen python manage.py collect_triage_predictions \
+  --base-url "$PILOT_OLLAMA_URL" --model-version "$PILOT_OLLAMA_VERSION" \
+  --model-digest "$PILOT_MODEL_DIGEST" --prompt-revision revised \
+  --inputs "$holdout/inputs.json" --output "$holdout/revised-collected.json"
+uv run --frozen python manage.py evaluate_triage \
+  --inputs "$holdout/inputs.json" --labels "$holdout/labels.json" \
+  --collected "$holdout/revised-collected.json" \
+  --development-inputs src/triage/data/evaluation/inputs.json \
+  --prompt-file src/triage/data/evaluation/prompt-revised.json \
+  --baseline-report "$holdout/legacy-report.json" \
+  --commercial-pilot --output "$holdout/revised-report.json"
+```
+
+`--baseline-report` adds `baseline_comparison` to the candidate report. It checks
+matching input, label and development file hashes, dataset kind, scoring scope and
+format, V2 schema and fingerprint, critical category, support and held-out checks.
+Both reports need model provenance. The comparison records each model, prompt and
+inference recipe.
+The candidate must preserve or improve macro-F1, critical recall, handoff F1 and
+reject F1 and must keep the invalid-output rate at or below baseline. A decline
+fails the comparison. Incompatible evidence is rejected. The synthetic comparison
+is diagnostic and provides no authorization to use customer data.
+
+### Deployment admission and rollback
+
 For approved, anonymized customer data, use the agreed disjoint development sample
-and pass `--dataset-kind customer_approved` to the collector. Independently
+and pass `--dataset-kind customer_approved` to both collectors. Independently
 collected predictions still work via `--predictions` and `--metadata`. Supply
 `model_version` and `inputs_sha256` in metadata for commercial qualification,
-and include every attempt, retry and repair in your totals. [V2 prompt](https://github.com/Artem7898/ai-agents-platform/blob/main/src/triage/data/evaluation/prompt.json)
+and include every attempt, retry and repair in your totals. Collect or verify a
+separate reviewed baseline on the same held-out corpus and score the candidate
+with `--commercial-pilot --baseline-report PATH`.
 
 The qualification report checks a 300–500 ticket held-out set with at least
 30 labels for each decision, including Facturación as the critical category.
@@ -176,26 +265,47 @@ reject F1 0.85 and an invalid-output rate of at most 0.02. Override individual t
 `critical_recall`, `handoff_f1`, `reject_f1` and `invalid_output_rate`. Configure the same thresholds
 for evaluation and the deployment. Perfect synthetic results and contract
 fixtures cannot authorize commercial admission. Review the approved dataset
-and the recorded observations before pinning the report.
+and the recorded observations before pinning both reports. New provisioning
+and admission require both the absolute checks and the paired regression check
+to pass, including when using the legacy prompt. A commercial report shows the
+combined result as top-level `ready_for_new_admission`. The original command
+without `--baseline-report` still measures the absolute checks. Its readiness
+verdict is `false`, as it is for synthetic evidence.
 
 To enable the guard, set `TRIAGE_COMMERCIAL_PILOT_ENABLED=true` in both web and
 worker environments and supply the reviewed report path and exact byte hash in
 `TRIAGE_COMMERCIAL_PILOT_QUALIFICATION_FILE` and
-`TRIAGE_COMMERCIAL_PILOT_QUALIFICATION_SHA256`. The guard checks the frozen V2
-graph, exact prompt, output schema, qualified runtime and model at admission.
-The creation command stores the reviewed report hash. A replacement report
-does not authorize dispatch or further writes for runs pinned to the old report.
+`TRIAGE_COMMERCIAL_PILOT_QUALIFICATION_SHA256`. Supply the independently trusted
+baseline using `TRIAGE_COMMERCIAL_PILOT_BASELINE_FILE` and
+`TRIAGE_COMMERCIAL_PILOT_BASELINE_SHA256`. The guard recomputes the comparison
+against the trusted, hash-pinned baseline and checks the frozen V2 graph, prompt,
+output schema, runtime and model. The creation command stores the qualification
+report hash. [Production overlay](https://github.com/Artem7898/ai-agents-platform/tree/main/deploy/production#qualify-a-commercial-triage-pilot)
+
 Before each physical Ollama call, including transport retries and structured
 response repairs, it rechecks the report and the allowlisted server's version
-and tag digest. Use an operator-controlled Ollama installation and keep model
-updates out of service until a new qualification is reviewed. An identity
-lookup observes the provider's declarations. Continue to require a recorded
-human confirmation before any destination write.
+and tag digest. Use an operator-controlled Ollama installation. Requalify after
+any change to the qualified prompt, model or digest, Ollama version, decoding,
+schema, workflow, runtime configuration or acceptance policy before admitting
+new work. An identity lookup observes the provider's declarations. Continue
+to require a recorded human confirmation before any destination write.
+
+Pause new intake and drain eligible work before switching qualification pins.
+A replacement pin cannot dispatch or write for a run created under a different
+report. During rollback, keep new intake paused and restore the prior qualified
+workflow, model, report pins and matching policy in both web and worker. Keep the
+admission guard active and preserve run snapshots and creation commands.
+Already-authorized legacy runs can continue under their exact original valid
+qualification even when that historical report predates regression comparison.
+A failed or malformed comparison cannot confer authority. A run can continue only
+when its original pin and authorization validate again. Never rebind an existing
+run to another report.
 
 On the trusted deployment host, create the owned V2 workflow, dedicated runtime
 and agent for an existing active owner and staff operator. The command checks
 the pinned report and the installed model identity before writing these records.
-In the deployed image use `python manage.py` directly.
+It selects the known prompt revision declared by the qualified report's prompt
+digest. In the deployed image use `python manage.py` directly.
 
 ```sh
 python manage.py provision_triage_pilot --owner "$PILOT_OWNER_USERNAME" \

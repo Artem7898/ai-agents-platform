@@ -354,6 +354,42 @@ test("workflow builder saves a real graph and rejects a cycle", async ({
   await expect(page.getByRole("alert")).toContainText(/acyclic/i);
 });
 
+test("a new workflow draft survives the initial library selection", async ({
+  page,
+}) => {
+  await signIn(page);
+  await page.route(
+    url("/console/api/workflows/?limit=100"),
+    async (route) => {
+      await page
+        .getByRole("button", { name: "New workflow", exact: true })
+        .evaluate((button: HTMLButtonElement) => {
+          // Click as the loaded list enters the DOM, before passive effects run.
+          const library = document.querySelector(".wf-library")!;
+          const observer = new MutationObserver(() => {
+            if (!library.querySelector(".wf-library-item")) return;
+            observer.disconnect();
+            button.click();
+          });
+          observer.observe(library, { childList: true, subtree: true });
+        });
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  await page.goto(url("/console/workflows"));
+  await page
+    .getByRole("dialog", { name: "Add a workflow node" })
+    .getByRole("button", { name: /^Condition/ })
+    .click();
+  await expect(page.getByLabel("Workflow name", { exact: true })).toHaveValue(
+    "Untitled workflow",
+  );
+  await expect(
+    page.getByText("New definition · Unsaved changes"),
+  ).toBeVisible();
+});
+
 test("workflow navigation protects an unsaved draft", async ({ page }) => {
   await signIn(page);
   await page.goto(url("/console/workflows"));

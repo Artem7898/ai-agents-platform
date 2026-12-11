@@ -1,0 +1,590 @@
+[
+  {
+    "ticket_id": "QP-SUP-001-RU",
+    "thread_id": "QP-SUP-THREAD-001",
+    "language": "ru",
+    "subject": "Оплата годового плана",
+    "text": "В выписке вижу оплату годового плана, но в кабинете эта операция отнесена к разовому пакету. Можно перенести её на правильный тариф?"
+  },
+  {
+    "ticket_id": "QP-SUP-002-RU",
+    "thread_id": "QP-SUP-THREAD-002",
+    "language": "ru",
+    "subject": "Не учтён аванс",
+    "text": "При закрытии расчётного периода аванс вычли не полностью. Как сверить оставшийся платёж и скорректировать итог?"
+  },
+  {
+    "ticket_id": "QP-SUP-003-RU",
+    "thread_id": "QP-SUP-THREAD-003",
+    "language": "ru",
+    "subject": "Стоимость дополнительного места",
+    "text": "К счёту добавили целый месяц за дополнительное место. Его подключили на один день. Прошу проверить сумму к оплате."
+  },
+  {
+    "ticket_id": "QP-SUP-004-RU",
+    "thread_id": "QP-SUP-THREAD-004",
+    "language": "ru",
+    "subject": "Две строки налога",
+    "text": "В расчёте указали сбор дважды, сначала в цене услуги, потом отдельной строкой. Подскажите, какой итог нужно оплатить."
+  },
+  {
+    "ticket_id": "QP-SUP-005-RU",
+    "thread_id": "QP-SUP-THREAD-005",
+    "language": "ru",
+    "subject": "Корректировка тарифа",
+    "text": "Промокод на следующий расчётный период применили к прошлому уже закрытому периоду. Можно выпустить корректировку?"
+  },
+  {
+    "ticket_id": "QP-SUP-006-RU",
+    "thread_id": "QP-SUP-THREAD-006",
+    "language": "ru",
+    "subject": "Комиссия в квитанции",
+    "text": "В квитанции за возврат удержали комиссию, которой нет в условиях покупки. Как подать запрос на пересчёт?"
+  },
+  {
+    "ticket_id": "QP-SUP-007-RU",
+    "thread_id": "QP-SUP-THREAD-007",
+    "language": "ru",
+    "subject": "Разбивка частичного платежа",
+    "text": "Внесли часть суммы за две услуги. В личном кабинете всё отнесено к одной строке начислений. Прошу пересчитать остаток по каждой услуге."
+  },
+  {
+    "ticket_id": "QP-SUP-008-RU",
+    "thread_id": "QP-SUP-THREAD-008",
+    "language": "ru",
+    "subject": "Списание после заморозки",
+    "text": "План был заморожен на весь следующий месяц, но списание по нему прошло. Хотим вернуть только эту сумму, действующий план менять не нужно."
+  },
+  {
+    "ticket_id": "QP-SUP-009-ES",
+    "thread_id": "QP-SUP-THREAD-009",
+    "language": "es",
+    "subject": "Retención temporal",
+    "text": "Al validar la tarjeta se retuvo un importe pequeño. La retención sigue en el extracto. ¿Cuándo se libera?"
+  },
+  {
+    "ticket_id": "QP-SUP-010-ES",
+    "thread_id": "QP-SUP-THREAD-010",
+    "language": "es",
+    "subject": "Exención pendiente",
+    "text": "El total al pagar incluye un impuesto que figuraba exento en nuestra orden. ¿Pueden revisar el importe?"
+  },
+  {
+    "ticket_id": "QP-SUP-011-ES",
+    "thread_id": "QP-SUP-THREAD-011",
+    "language": "es",
+    "subject": "Crédito en el saldo",
+    "text": "Canjeé un cupón de saldo y el sistema cobró por separado el exceso de consumo. ¿Puede aplicarse el crédito a ese cargo?"
+  },
+  {
+    "ticket_id": "QP-SUP-012-EN",
+    "thread_id": "QP-SUP-THREAD-012",
+    "language": "en",
+    "subject": "Credit note allocation",
+    "text": "A credit note was applied to a contract that ended last quarter. How do I apply the amount to the current balance?"
+  },
+  {
+    "ticket_id": "QP-SUP-013-EN",
+    "thread_id": "QP-SUP-THREAD-013",
+    "language": "en",
+    "subject": "Late payment charge",
+    "text": "Our scheduled debit reached the bank before the due date, but the statement includes a late charge. Can the charge be reviewed against the debit date?"
+  },
+  {
+    "ticket_id": "QP-SUP-014-EN",
+    "thread_id": "QP-SUP-THREAD-014",
+    "language": "en",
+    "subject": "Installment schedule",
+    "text": "We can pay the first installment this week. Can the remaining due dates be updated on the issued statement?"
+  },
+  {
+    "ticket_id": "QP-SUP-015-RU",
+    "thread_id": "QP-SUP-THREAD-015",
+    "language": "ru",
+    "subject": "Резервный вход",
+    "text": "После замены аппаратного ключа вход по резервному способу заблокирован. Как восстановить этот способ подтверждения?"
+  },
+  {
+    "ticket_id": "QP-SUP-016-RU",
+    "thread_id": "QP-SUP-THREAD-016",
+    "language": "ru",
+    "subject": "Домен входа",
+    "text": "После перехода на домен новой организации корпоративный вход сообщает, что домен не разрешён. Как обновить привязку?"
+  },
+  {
+    "ticket_id": "QP-SUP-017-RU",
+    "thread_id": "QP-SUP-THREAD-017",
+    "language": "ru",
+    "subject": "Доступ для сменного оператора",
+    "text": "Открываю консоль как оператор, но вкладка просмотра общих заявок недоступна. Как владелец может дать мне право на эту вкладку?"
+  },
+  {
+    "ticket_id": "QP-SUP-018-RU",
+    "thread_id": "QP-SUP-THREAD-018",
+    "language": "ru",
+    "subject": "Раздельные профили",
+    "text": "Я подключил второй способ входа, и он открывает отдельный пустой профиль. Можно связать оба способа с моей текущей учётной записью?"
+  },
+  {
+    "ticket_id": "QP-SUP-019-RU",
+    "thread_id": "QP-SUP-THREAD-019",
+    "language": "ru",
+    "subject": "Разрешение на просмотр",
+    "text": "Гость в проекте всё ещё видит раздел, из которого его исключили. Подскажите, где отозвать оставшееся разрешение."
+  },
+  {
+    "ticket_id": "QP-SUP-020-RU",
+    "thread_id": "QP-SUP-THREAD-020",
+    "language": "ru",
+    "subject": "Учётная запись закрыта для входа",
+    "text": "При входе после смены роли вижу сообщение, что профиль отключён. Кто может заново разрешить вход?"
+  },
+  {
+    "ticket_id": "QP-SUP-021-RU",
+    "thread_id": "QP-SUP-THREAD-021",
+    "language": "ru",
+    "subject": "Доступ к папке",
+    "text": "Ссылка на папку открывается только владельцу. Нужно дать нашей роли просмотр этой папки без права редактирования."
+  },
+  {
+    "ticket_id": "QP-SUP-022-RU",
+    "thread_id": "QP-SUP-THREAD-022",
+    "language": "ru",
+    "subject": "Второй фактор",
+    "text": "В настройках профиля выбран вход с сертификатом, но форма всё равно требует код приложения. Как изменить метод подтверждения входа?"
+  },
+  {
+    "ticket_id": "QP-SUP-023-ES",
+    "thread_id": "QP-SUP-THREAD-023",
+    "language": "es",
+    "subject": "Permiso de lectura",
+    "text": "Puedo iniciar sesión, pero la colección aparece bloqueada para mi rol. ¿Cómo me concede el propietario acceso de lectura?"
+  },
+  {
+    "ticket_id": "QP-SUP-024-ES",
+    "thread_id": "QP-SUP-THREAD-024",
+    "language": "es",
+    "subject": "Bloqueo por intentos",
+    "text": "La pantalla de inicio indica que alcanzamos el máximo de intentos de acceso. ¿Puede un administrador desbloquear la cuenta para volver a entrar?"
+  },
+  {
+    "ticket_id": "QP-SUP-025-ES",
+    "thread_id": "QP-SUP-THREAD-025",
+    "language": "es",
+    "subject": "Ventana de acceso temporal",
+    "text": "Una cuenta invitada puede entrar fuera del horario permitido. ¿Dónde puede el propietario limitarla a la ventana de mantenimiento?"
+  },
+  {
+    "ticket_id": "QP-SUP-026-EN",
+    "thread_id": "QP-SUP-THREAD-026",
+    "language": "en",
+    "subject": "Guest permission",
+    "text": "A former collaborator can still open a restricted folder. How do we remove the inherited permission?"
+  },
+  {
+    "ticket_id": "QP-SUP-027-EN",
+    "thread_id": "QP-SUP-THREAD-027",
+    "language": "en",
+    "subject": "Trusted identity provider",
+    "text": "The team migrated to a new directory last month. Our workspace still sends us to the old identity provider for login. How can an owner change the sign-in binding?"
+  },
+  {
+    "ticket_id": "QP-SUP-028-EN",
+    "thread_id": "QP-SUP-THREAD-028",
+    "language": "en",
+    "subject": "Resend organization link",
+    "text": "The invited reviewer can sign in to their own workspace, but cannot join ours. Where can I resend their membership invitation?"
+  },
+  {
+    "ticket_id": "QP-SUP-029-RU",
+    "thread_id": "QP-SUP-THREAD-029",
+    "language": "ru",
+    "subject": "Таблица открывается со сдвигом столбцов",
+    "text": "После закрепления двух столбцов строки в режиме просмотра съезжают на одну ячейку. Повторяется в новом пустом проекте."
+  },
+  {
+    "ticket_id": "QP-SUP-030-RU",
+    "thread_id": "QP-SUP-THREAD-030",
+    "language": "ru",
+    "subject": "Съезжают минуты в отчёте",
+    "text": "После переключения часового пояса график за вчера показывает смещение на один час. Сами исходные события записаны правильно."
+  },
+  {
+    "ticket_id": "QP-SUP-031-RU",
+    "thread_id": "QP-SUP-THREAD-031",
+    "language": "ru",
+    "subject": "Сортировка по числам",
+    "text": "В представлении «по объёму» строка со значением девять идёт после строки со значением двадцать. Как исправить порядок сортировки?"
+  },
+  {
+    "ticket_id": "QP-SUP-032-RU",
+    "thread_id": "QP-SUP-THREAD-032",
+    "language": "ru",
+    "subject": "Обработка остановилась на середине",
+    "text": "Пакет из двадцати пустых черновиков обрабатывается до десятого элемента. Статус остаётся «в работе» больше часа даже после обновления страницы."
+  },
+  {
+    "ticket_id": "QP-SUP-033-RU",
+    "thread_id": "QP-SUP-THREAD-033",
+    "language": "ru",
+    "subject": "Дубли строк на второй странице",
+    "text": "При открытии второй страницы карточки с конца первой страницы повторяются, хотя фильтры и порядок не менялись."
+  },
+  {
+    "ticket_id": "QP-SUP-034-RU",
+    "thread_id": "QP-SUP-THREAD-034",
+    "language": "ru",
+    "subject": "График пропадает при печати",
+    "text": "В браузере диаграмма видна, но в предварительном просмотре печати остаются только оси. Повторяется в альбомной ориентации."
+  },
+  {
+    "ticket_id": "QP-SUP-035-RU",
+    "thread_id": "QP-SUP-THREAD-035",
+    "language": "ru",
+    "subject": "Файл не сохраняет разделитель",
+    "text": "В настройке CSV выбираю точку с запятой. Загруженный файл по-прежнему использует запятые, из-за чего значения попадают в соседние колонки."
+  },
+  {
+    "ticket_id": "QP-SUP-036-RU",
+    "thread_id": "QP-SUP-THREAD-036",
+    "language": "ru",
+    "subject": "Форма не сохраняет пустое значение",
+    "text": "При очистке даты завершения кнопка сохранения активна. После повторного открытия формы старая дата возвращается."
+  },
+  {
+    "ticket_id": "QP-SUP-037-ES",
+    "thread_id": "QP-SUP-THREAD-037",
+    "language": "es",
+    "subject": "Acentos en nombres de vistas",
+    "text": "Al guardar una vista con diéresis en el título, la siguiente carga cambia esos caracteres por signos de interrogación."
+  },
+  {
+    "ticket_id": "QP-SUP-038-ES",
+    "thread_id": "QP-SUP-THREAD-038",
+    "language": "es",
+    "subject": "Leyenda de la serie",
+    "text": "El color de la segunda serie del gráfico no coincide con su leyenda. El color incorrecto sigue visible tras actualizar la página."
+  },
+  {
+    "ticket_id": "QP-SUP-039-ES",
+    "thread_id": "QP-SUP-THREAD-039",
+    "language": "es",
+    "subject": "Dos adjuntos a la vez",
+    "text": "Al arrastrar dos adjuntos, la interfaz muestra el primero dos veces. Si los subo de uno en uno, se guardan los dos archivos correctos."
+  },
+  {
+    "ticket_id": "QP-SUP-040-EN",
+    "thread_id": "QP-SUP-THREAD-040",
+    "language": "en",
+    "subject": "Keyboard focus disappears",
+    "text": "Closing the date picker with Escape moves keyboard focus behind the open dialog. Pressing Tab no longer returns to the form."
+  },
+  {
+    "ticket_id": "QP-SUP-041-EN",
+    "thread_id": "QP-SUP-THREAD-041",
+    "language": "en",
+    "subject": "Decimals dropped",
+    "text": "A saved value of 2.75 appears as 2 after reopening the editor. The list view still shows the original value."
+  },
+  {
+    "ticket_id": "QP-SUP-042-EN",
+    "thread_id": "QP-SUP-THREAD-042",
+    "language": "en",
+    "subject": "Draft overwritten",
+    "text": "After renaming the first draft in a batch, the next draft inherits its content as well as its name."
+  },
+  {
+    "ticket_id": "QP-SUP-043-RU",
+    "thread_id": "QP-SUP-THREAD-043",
+    "language": "ru",
+    "subject": "История названий",
+    "text": "Где посмотреть, почему для разделов проекта выбрали такие названия? Готовлю обзор для внутреннего клуба."
+  },
+  {
+    "ticket_id": "QP-SUP-044-RU",
+    "thread_id": "QP-SUP-THREAD-044",
+    "language": "ru",
+    "subject": "Замечание к переводу",
+    "text": "В глоссарии один и тот же термин переведён по-разному. Кому лучше передать предложение выровнять формулировки?"
+  },
+  {
+    "ticket_id": "QP-SUP-045-RU",
+    "thread_id": "QP-SUP-THREAD-045",
+    "language": "ru",
+    "subject": "Доклад сообщества",
+    "text": "Хотим рассказать о нашем опыте на открытой встрече. Как подать тему организаторам встречи?"
+  },
+  {
+    "ticket_id": "QP-SUP-046-RU",
+    "thread_id": "QP-SUP-THREAD-046",
+    "language": "ru",
+    "subject": "Пример регламента",
+    "text": "Можно ли получить пустой шаблон регламента согласования заявок для учебного проекта?"
+  },
+  {
+    "ticket_id": "QP-SUP-047-RU",
+    "thread_id": "QP-SUP-THREAD-047",
+    "language": "ru",
+    "subject": "Описание методики",
+    "text": "Подскажите, где описано, как команда формулирует критерии удобства интерфейса. Нужна ссылка для заметки."
+  },
+  {
+    "ticket_id": "QP-SUP-048-RU",
+    "thread_id": "QP-SUP-THREAD-048",
+    "language": "ru",
+    "subject": "Запрос на демонстрацию",
+    "text": "Проводите ли вы вводные показы для школ? Мы хотим понять формат встречи, прежде чем обсуждать запуск."
+  },
+  {
+    "ticket_id": "QP-SUP-049-RU",
+    "thread_id": "QP-SUP-THREAD-049",
+    "language": "ru",
+    "subject": "Формат ссылок",
+    "text": "Готовлю учебную статью. Где приведён рекомендуемый формат цитирования материалов проекта?"
+  },
+  {
+    "ticket_id": "QP-SUP-050-RU",
+    "thread_id": "QP-SUP-THREAD-050",
+    "language": "ru",
+    "subject": "Расписание консультаций",
+    "text": "В какие дни проходит открытая консультация по общим вопросам? Хотим выбрать дату участия команды."
+  },
+  {
+    "ticket_id": "QP-SUP-051-ES",
+    "thread_id": "QP-SUP-THREAD-051",
+    "language": "es",
+    "subject": "Encuesta del proyecto",
+    "text": "¿Cuándo se publicará el resumen de la última encuesta a la comunidad? Queremos comentarlo en nuestra reunión."
+  },
+  {
+    "ticket_id": "QP-SUP-052-ES",
+    "thread_id": "QP-SUP-THREAD-052",
+    "language": "es",
+    "subject": "Colaboración con un museo",
+    "text": "Queremos proponer una actividad con un museo escolar. ¿A través de qué canal se presentan propuestas de colaboración?"
+  },
+  {
+    "ticket_id": "QP-SUP-053-ES",
+    "thread_id": "QP-SUP-THREAD-053",
+    "language": "es",
+    "subject": "Manual de ejemplos",
+    "text": "Busco un ejemplo público de agenda para un taller escolar. ¿Cuál recomiendan para una primera sesión?"
+  },
+  {
+    "ticket_id": "QP-SUP-054-EN",
+    "thread_id": "QP-SUP-THREAD-054",
+    "language": "en",
+    "subject": "Project icon attribution",
+    "text": "Can we reuse the public project icon on a printed study handout? Which attribution should accompany it?"
+  },
+  {
+    "ticket_id": "QP-SUP-055-EN",
+    "thread_id": "QP-SUP-THREAD-055",
+    "language": "en",
+    "subject": "Community forum topics",
+    "text": "Which topics are welcome in the public project forum? I need to point a workshop group to the guidelines."
+  },
+  {
+    "ticket_id": "QP-SUP-056-EN",
+    "thread_id": "QP-SUP-THREAD-056",
+    "language": "en",
+    "subject": "Teaching workshop materials",
+    "text": "Do you publish reusable slides for introducing the workflow concept to students?"
+  },
+  {
+    "ticket_id": "QP-SUP-057-RU",
+    "thread_id": "QP-SUP-THREAD-057",
+    "language": "ru",
+    "subject": "Заявка на уточнение",
+    "text": "Просьба помочь закончить начатое вчера. Ссылка на прежнее обсуждение у нас не сохранилась, а какой именно раздел нужен, я ещё не уточнил."
+  },
+  {
+    "ticket_id": "QP-SUP-058-RU",
+    "thread_id": "QP-SUP-THREAD-058",
+    "language": "ru",
+    "subject": "Общее уведомление",
+    "text": "Получили уведомление с пометкой «действие требуется». Его содержимое переслать не могу. Подскажите, какие сведения нужны, чтобы разобраться."
+  },
+  {
+    "ticket_id": "QP-SUP-059-RU",
+    "thread_id": "QP-SUP-THREAD-059",
+    "language": "ru",
+    "subject": "Две проблемы одновременно",
+    "text": "После перевода команды указанный итог изменился, а открывать старую страницу у меня больше не получается. Не понял, какой из вопросов сейчас нужно решить."
+  },
+  {
+    "ticket_id": "QP-SUP-060-RU",
+    "thread_id": "QP-SUP-THREAD-060",
+    "language": "ru",
+    "subject": "Непонятное сообщение",
+    "text": "Появилась фраза «проверьте данные». Не запомнил, было это при заполнении профиля или на странице заказа. Помогите выяснить, где искать причину."
+  },
+  {
+    "ticket_id": "QP-SUP-061-RU",
+    "thread_id": "QP-SUP-THREAD-061",
+    "language": "ru",
+    "subject": "Куда перенести",
+    "text": "Нам сказали, что объект надо перенести. Назначение и тип объекта ещё не уточнили. Можно обсудить, что от нас требуется?"
+  },
+  {
+    "ticket_id": "QP-SUP-062-RU",
+    "thread_id": "QP-SUP-THREAD-062",
+    "language": "ru",
+    "subject": "Данные не совпадают",
+    "text": "В двух местах вижу разные значения. Что за показатели, уточню позже. Нужна помощь понять, какие сведения собрать для заявки."
+  },
+  {
+    "ticket_id": "QP-SUP-063-RU",
+    "thread_id": "QP-SUP-THREAD-063",
+    "language": "ru",
+    "subject": "Запрос без контекста",
+    "text": "Можно попросить проверить статус нашего запроса? Номер и тему не знаю, в общем канале переписка уже недоступна."
+  },
+  {
+    "ticket_id": "QP-SUP-064-RU",
+    "thread_id": "QP-SUP-THREAD-064",
+    "language": "ru",
+    "subject": "Вопрос по переходу",
+    "text": "Не понимаю, нужно ли подтверждать предложенный переход. Пока не могу уточнить, касается он плана, прав доступа или переноса данных. Поможете выяснить?"
+  },
+  {
+    "ticket_id": "QP-SUP-065-ES",
+    "thread_id": "QP-SUP-THREAD-065",
+    "language": "es",
+    "subject": "Pausa solicitada",
+    "text": "Me han pedido poner una incidencia en pausa. No sé si quieren interrumpir un procesamiento o posponer una operación de facturación. ¿Pueden orientarme?"
+  },
+  {
+    "ticket_id": "QP-SUP-066-ES",
+    "thread_id": "QP-SUP-THREAD-066",
+    "language": "es",
+    "subject": "Mensaje pendiente",
+    "text": "En una pantalla decía que faltaba confirmar algo. No recuerdo la pantalla ni qué se debía confirmar. ¿Qué información necesitan?"
+  },
+  {
+    "ticket_id": "QP-SUP-067-ES",
+    "thread_id": "QP-SUP-THREAD-067",
+    "language": "es",
+    "subject": "Dos avisos distintos",
+    "text": "Recibí un aviso sobre un importe y otro sobre el perfil. No sé cuál motivó esta consulta. Necesito ayuda para aclararlo."
+  },
+  {
+    "ticket_id": "QP-SUP-068-EN",
+    "thread_id": "QP-SUP-THREAD-068",
+    "language": "en",
+    "subject": "Unidentified form",
+    "text": "Our group was asked to submit a form but has neither the form name nor the reason it is needed. Can you help determine what information to request?"
+  },
+  {
+    "ticket_id": "QP-SUP-069-EN",
+    "thread_id": "QP-SUP-THREAD-069",
+    "language": "en",
+    "subject": "Unexpected information",
+    "text": "The team asked me to report a discrepancy without saying whether it concerned permissions or a total. Can someone help narrow it down?"
+  },
+  {
+    "ticket_id": "QP-SUP-070-EN",
+    "thread_id": "QP-SUP-THREAD-070",
+    "language": "en",
+    "subject": "Countdown changed",
+    "text": "A countdown reset after I took over from another team. I do not know whether it was for a plan, a session, or a scheduled task. What details are needed to investigate?"
+  },
+  {
+    "ticket_id": "QP-SUP-071-RU",
+    "thread_id": "QP-SUP-THREAD-071",
+    "language": "ru",
+    "subject": "Новость редакции",
+    "text": "Вышел новый сборник рассказов нашего вымышленного издательства. Предзаказ открыт до конца месяца."
+  },
+  {
+    "ticket_id": "QP-SUP-072-RU",
+    "thread_id": "QP-SUP-THREAD-072",
+    "language": "ru",
+    "subject": "Проверка шаблона",
+    "text": "Строка для проверки отступов. Блок первый. Блок второй. Весь текст внесён для демонстрации форматирования."
+  },
+  {
+    "ticket_id": "QP-SUP-073-RU",
+    "thread_id": "QP-SUP-THREAD-073",
+    "language": "ru",
+    "subject": "Служебная отметка",
+    "text": "Тестовый режим включён. В журнале учебной группы оставляю эту отметку для записи занятия."
+  },
+  {
+    "ticket_id": "QP-SUP-074-RU",
+    "thread_id": "QP-SUP-THREAD-074",
+    "language": "ru",
+    "subject": "Анонс выставки",
+    "text": "Картонные модели нашего клуба собраны в экспозицию. Выставка откроется в субботу в вымышленном павильоне."
+  },
+  {
+    "ticket_id": "QP-SUP-075-RU",
+    "thread_id": "QP-SUP-THREAD-075",
+    "language": "ru",
+    "subject": "Тренировочная фраза",
+    "text": "«Снег выпал тихо, затем в окнах зажёгся свет». Это подпись к иллюстрации."
+  },
+  {
+    "ticket_id": "QP-SUP-076-RU",
+    "thread_id": "QP-SUP-THREAD-076",
+    "language": "ru",
+    "subject": "Фрагмент списка",
+    "text": "Карандаш, лист, ластик. Заголовок списка для проверки поля ввода."
+  },
+  {
+    "ticket_id": "QP-SUP-077-RU",
+    "thread_id": "QP-SUP-THREAD-077",
+    "language": "ru",
+    "subject": "Благодарность",
+    "text": "Спасибо за вчерашнюю демонстрацию. Тему закрыли, материалы получили."
+  },
+  {
+    "ticket_id": "QP-SUP-078-RU",
+    "thread_id": "QP-SUP-THREAD-078",
+    "language": "ru",
+    "subject": "Объявление об уроке",
+    "text": "Открытая лекция нашего придуманного кружка состоится в четверг. Программа включает два рассказа о звёздах."
+  },
+  {
+    "ticket_id": "QP-SUP-079-ES",
+    "thread_id": "QP-SUP-THREAD-079",
+    "language": "es",
+    "subject": "Aviso del tablón",
+    "text": "Mañana interrumpiremos la programación del tablón del club ficticio durante diez minutos. Es un comunicado para el tablón de anuncios."
+  },
+  {
+    "ticket_id": "QP-SUP-080-ES",
+    "thread_id": "QP-SUP-THREAD-080",
+    "language": "es",
+    "subject": "Ejemplo de imprenta",
+    "text": "Primera línea de una prueba de tipografía. Segunda línea del mismo ejercicio."
+  },
+  {
+    "ticket_id": "QP-SUP-081-ES",
+    "thread_id": "QP-SUP-THREAD-081",
+    "language": "es",
+    "subject": "Prueba de micrófono",
+    "text": "Uno, dos, tres. El nivel de sonido es suficiente para la lectura ensayada."
+  },
+  {
+    "ticket_id": "QP-SUP-082-EN",
+    "thread_id": "QP-SUP-THREAD-082",
+    "language": "en",
+    "subject": "Bulletin notice",
+    "text": "The fictional reading club has published this month's poem. The notice is for its display board."
+  },
+  {
+    "ticket_id": "QP-SUP-083-EN",
+    "thread_id": "QP-SUP-THREAD-083",
+    "language": "en",
+    "subject": "Training dialogue fragment",
+    "text": "Narrator: the boat has crossed the bay. Reader: the flag is green. End of the dialogue exercise."
+  },
+  {
+    "ticket_id": "QP-SUP-084-EN",
+    "thread_id": "QP-SUP-THREAD-084",
+    "language": "en",
+    "subject": "Course exercise record",
+    "text": "We placed three colored squares on the presentation slide. The fictional group completed the exercise at noon."
+  }
+]

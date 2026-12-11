@@ -24,14 +24,14 @@ from src.triage.evaluation import (
     read_json,
     write_report,
 )
+from src.triage.prompts import PILOT_PROMPT_REVISIONS, PilotPrompt, get_pilot_prompt
 from src.triage.qualification import (
     PILOT_MODEL,
-    canonical_prompt_sha256,
     ollama_json,
     pilot_response_format,
     require_live_ollama_identity,
 )
-from src.triage.scenario import PROMPT_TEMPLATE, SYSTEM_PROMPT_V2, TRIAGE_MAX_OUTPUT_TOKENS
+from src.triage.scenario import TRIAGE_MAX_OUTPUT_TOKENS
 from src.triage.schemas import TicketClassificationV2
 
 
@@ -59,7 +59,12 @@ def _prediction_output(choice):
 
 
 async def _collect(
-    inputs: list[EvaluationInput], endpoint: str, metadata: EvaluationMetadata, *, timeout: int
+    inputs: list[EvaluationInput],
+    endpoint: str,
+    metadata: EvaluationMetadata,
+    prompt: PilotPrompt,
+    *,
+    timeout: int,
 ) -> list[dict]:
     tickets = [minimize_ticket_input(row.model_dump()) for row in inputs]
     response_format = pilot_response_format()
@@ -80,10 +85,10 @@ async def _collect(
                 "max_tokens": metadata.max_output_tokens,
                 "response_format": response_format,
                 "messages": [
-                    {"role": "system", "content": SYSTEM_PROMPT_V2},
+                    {"role": "system", "content": prompt.system},
                     {
                         "role": "user",
-                        "content": PROMPT_TEMPLATE.format(input=SimpleNamespace(**ticket)),
+                        "content": prompt.user_template.format(input=SimpleNamespace(**ticket)),
                     },
                 ],
             }
@@ -125,6 +130,7 @@ class Command(BaseCommand):
         parser.add_argument(
             "--dataset-kind", choices=["synthetic", "customer_approved"], default="synthetic"
         )
+        parser.add_argument("--prompt-revision", choices=PILOT_PROMPT_REVISIONS, default="legacy")
         parser.add_argument("--timeout", type=int, default=90)
 
     def handle(self, *args, **options):
@@ -139,6 +145,7 @@ class Command(BaseCommand):
             inputs = evaluation_inputs(values)
             if len(inputs) > 500:
                 raise ValueError("The collector supports up to 500 tickets")
+            prompt = get_pilot_prompt(options["prompt_revision"])
             metadata = EvaluationMetadata(
                 dataset_kind=options["dataset_kind"],
                 model=getattr(settings, "TRIAGE_COMMERCIAL_PILOT_MODEL", PILOT_MODEL),
@@ -146,12 +153,12 @@ class Command(BaseCommand):
                 model_digest=options["model_digest"],
                 inputs_sha256=digest,
                 schema_version=2,
-                prompt_sha256=canonical_prompt_sha256(),
+                prompt_sha256=prompt.sha256,
                 temperature=0.0,
                 max_output_tokens=TRIAGE_MAX_OUTPUT_TOKENS,
             )
             predictions = async_to_sync(_collect)(
-                inputs, endpoint, metadata, timeout=options["timeout"]
+                inputs, endpoint, metadata, prompt, timeout=options["timeout"]
             )
             write_report(
                 output,

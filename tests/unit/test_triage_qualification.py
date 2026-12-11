@@ -25,9 +25,12 @@ from src.runs.services import create_run_sync
 from src.runtimes.models import LLMRuntime
 from src.triage.evaluation import DECISIONS, read_json, score_evaluation
 from src.triage.models import TriageReceipt
+from src.triage.prompts import get_pilot_prompt, pilot_prompt_by_digest
 from src.triage.qualification import (
     PILOT_MODEL,
+    PILOT_REPORT_PAYLOAD_FIELD,
     PilotQualificationError,
+    require_qualified_pilot_run,
     verify_pilot_dispatch,
 )
 from src.triage.scenario import TRIAGE_MAX_OUTPUT_TOKENS, create_demo_workflow
@@ -128,9 +131,20 @@ def test_handoff_and_rejection_precision_and_recall_are_distinct():
     assert result["confusion_matrix"]["reject"]["Facturación"] == 1
 
 
-def _write_report(tmp_path, *, dataset_kind, invalid_count=0):
+def _write_report(
+    tmp_path,
+    *,
+    dataset_kind,
+    invalid_count=0,
+    name="report",
+    baseline_report=None,
+    model_digest=DIGEST,
+    prompt_revision="legacy",
+):
     inputs, labels, development = _corpus()
     metadata = _metadata(dataset_kind=dataset_kind)
+    prompt = get_pilot_prompt(prompt_revision)
+    metadata.update(model_digest=model_digest, prompt_sha256=prompt.sha256)
     predictions = _test_predictions(inputs, labels)
     noncritical = [row for row in predictions if labels[row["ticket_id"]] == "Otros"]
     for row in noncritical[:invalid_count]:
@@ -139,7 +153,7 @@ def _write_report(tmp_path, *, dataset_kind, invalid_count=0):
         json.dumps(inputs, ensure_ascii=False).encode()
     ).hexdigest()
     arguments = []
-    for name, payload in (
+    for argument_name, payload in (
         ("inputs", inputs),
         ("labels", labels),
         ("predictions", predictions),
@@ -148,20 +162,75 @@ def _write_report(tmp_path, *, dataset_kind, invalid_count=0):
         ("metadata", metadata),
         ("development-inputs", development),
     ):
-        filename = tmp_path / f"{name}.json"
+        filename = tmp_path / f"{argument_name}.json"
         filename.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        arguments.extend(("--" + name, str(filename)))
-    report_path = tmp_path / "report.json"
+        arguments.extend(("--" + argument_name, str(filename)))
+    report_path = tmp_path / f"{name}.json"
+    if baseline_report is not None:
+        arguments.extend(("--baseline-report", str(baseline_report)))
     call_command(
         "evaluate_triage",
         *arguments,
         "--prompt-file",
-        str(DATA / "prompt.json"),
+        str(prompt.path),
         "--output",
         str(report_path),
         "--commercial-pilot",
     )
     return report_path
+
+
+@pytest.mark.parametrize(
+    ("baseline_invalid", "candidate_invalid", "passed"),
+    [(1, 0, True), (1, 1, True), (0, 1, False)],
+)
+def test_cli_compares_scored_reports_without_requiring_identical_model_identity(
+    tmp_path, baseline_invalid, candidate_invalid, passed
+):
+    baseline = _write_report(
+        tmp_path,
+        dataset_kind="synthetic",
+        invalid_count=baseline_invalid,
+        name="before",
+        model_digest="b" * 64,
+    )
+    report_path = _write_report(
+        tmp_path,
+        dataset_kind="synthetic",
+        invalid_count=candidate_invalid,
+        baseline_report=baseline,
+    )
+    report = json.loads(report_path.read_bytes())
+    comparison = report["baseline_comparison"]
+    assert comparison["baseline_report_sha256"] == hashlib.sha256(baseline.read_bytes()).hexdigest()
+    assert comparison["baseline_metadata"]["model_digest"] == "b" * 64
+    assert comparison["candidate_metadata"]["model_digest"] == DIGEST
+    assert set(comparison["metrics"]) == {
+        "macro_f1",
+        "critical_recall",
+        "handoff_f1",
+        "reject_f1",
+        "invalid_output_rate",
+    }
+    invalid_rate = comparison["metrics"]["invalid_output_rate"]
+    assert invalid_rate["baseline"] == baseline_invalid / 360
+    assert invalid_rate["candidate"] == candidate_invalid / 360
+    assert invalid_rate["no_regression"] is comparison["passed"] is passed
+    assert report["commercial_pilot"]["eligible_for_supervised_admission"] is False
+    assert report["ready_for_new_admission"] is False
+
+
+@pytest.mark.parametrize("file_key", ["inputs", "labels", "development_inputs"])
+def test_cli_refuses_comparing_a_different_cohort(tmp_path, file_key):
+    baseline = _write_report(tmp_path, dataset_kind="synthetic", name="other-corpus")
+    report = json.loads(baseline.read_bytes())
+    report["files_sha256"][file_key] = "b" * 64
+    if file_key == "inputs":
+        report["metadata"]["inputs_sha256"] = "b" * 64
+    baseline.write_text(json.dumps(report))
+    with pytest.raises(CommandError, match="Baseline comparison rejected"):
+        _write_report(tmp_path, dataset_kind="synthetic", baseline_report=baseline)
+    assert not (tmp_path / "report.json").exists()
 
 
 def test_synthetic_perfect_scores_never_qualify_customer_admission(tmp_path):
@@ -191,10 +260,11 @@ def test_invalid_noncritical_output_rate_is_an_independent_ceiling(
 
 
 @pytest.mark.parametrize(
-    ("valid_digest", "invalid_reply"), [(True, False), (False, False), (True, True)]
+    ("valid_digest", "invalid_reply", "prompt_revision"),
+    [(True, False, None), (False, False, None), (True, True, None), (True, False, "revised")],
 )
 def test_cli_collects_only_masked_input_from_the_pinned_runtime(
-    tmp_path, settings, monkeypatch, valid_digest, invalid_reply
+    tmp_path, settings, monkeypatch, valid_digest, invalid_reply, prompt_revision
 ):
     settings.LLM_ALLOWED_BASE_URLS = [ENDPOINT]
     settings.TRIAGE_COMMERCIAL_PILOT_MODEL = PILOT_MODEL
@@ -216,6 +286,7 @@ def test_cli_collects_only_masked_input_from_the_pinned_runtime(
     labels.write_text(json.dumps({"COL-001": "Acceso"}))
     bundle = tmp_path / "collected.json"
     report = tmp_path / "report.json"
+    prompt = get_pilot_prompt(prompt_revision or "legacy")
     calls = []
 
     def receive(request):
@@ -229,6 +300,7 @@ def test_cli_collects_only_masked_input_from_the_pinned_runtime(
             payload = json.loads(request.content)
             assert payload["model"] == PILOT_MODEL
             assert payload["response_format"] == _parameters()["response_format"]
+            assert payload["messages"][0] == {"role": "system", "content": prompt.system}
             assert "sandbox@example.test" not in payload["messages"][1]["content"]
             assert "COL-001" not in payload["messages"][1]["content"]
             result = {
@@ -272,6 +344,8 @@ def test_cli_collects_only_masked_input_from_the_pinned_runtime(
         "--output",
         str(bundle),
     ]
+    if prompt_revision is not None:
+        arguments += ["--prompt-revision", prompt_revision]
     if not valid_digest:
         with pytest.raises(CommandError, match="Prediction collection failed"):
             call_command(*arguments)
@@ -288,6 +362,7 @@ def test_cli_collects_only_masked_input_from_the_pinned_runtime(
         "/api/tags",
     ]
     assert "private invalid fixture" not in bundle.read_text()
+    assert json.loads(bundle.read_bytes())["metadata"]["prompt_sha256"] == prompt.sha256
     score = [
         "evaluate_triage",
         "--inputs",
@@ -299,7 +374,7 @@ def test_cli_collects_only_masked_input_from_the_pinned_runtime(
         "--development-inputs",
         str(DATA / "inputs.json"),
         "--prompt-file",
-        str(DATA / "prompt.json"),
+        str(prompt.path),
         "--commercial-pilot",
     ]
     call_command(*score, "--output", str(report))
@@ -317,13 +392,31 @@ def test_cli_collects_only_masked_input_from_the_pinned_runtime(
         call_command(*score, "--output", str(tmp_path / "changed.json"))
 
 
+def test_prompt_revisions_have_distinct_registered_digests_and_preserve_legacy():
+    legacy = get_pilot_prompt()
+    revised = get_pilot_prompt("revised")
+    assert legacy.sha256 == "a9b225b0f4377fd61cfb4768c25de97043ced1b3b5c8359e6f0b869af55f848f"
+    assert revised.sha256 != legacy.sha256
+    assert pilot_prompt_by_digest(legacy.sha256) == legacy
+    assert pilot_prompt_by_digest(revised.sha256) == revised
+    with pytest.raises(ValueError, match="Unknown V2 prompt digest"):
+        pilot_prompt_by_digest("0" * 64)
+
+
 @pytest.fixture
 def pilot(tmp_path, settings):
     settings.TRIAGE_COMMERCIAL_PILOT_ENABLED = True
     settings.TRIAGE_COMMERCIAL_PILOT_MODEL = PILOT_MODEL
     settings.LLM_ALLOWED_BASE_URLS = [ENDPOINT]
     settings.TRIAGE_COMMERCIAL_PILOT_THRESHOLDS = {}
-    report_path = _write_report(tmp_path, dataset_kind="customer_approved")
+    baseline = _write_report(tmp_path, dataset_kind="customer_approved", name="baseline")
+    settings.TRIAGE_COMMERCIAL_PILOT_BASELINE_FILE = str(baseline)
+    settings.TRIAGE_COMMERCIAL_PILOT_BASELINE_SHA256 = hashlib.sha256(
+        baseline.read_bytes()
+    ).hexdigest()
+    report_path = _write_report(
+        tmp_path, dataset_kind="customer_approved", baseline_report=baseline
+    )
     settings.TRIAGE_COMMERCIAL_PILOT_QUALIFICATION_FILE = str(report_path)
     settings.TRIAGE_COMMERCIAL_PILOT_QUALIFICATION_SHA256 = hashlib.sha256(
         report_path.read_bytes()
@@ -343,7 +436,10 @@ def pilot(tmp_path, settings):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("change", ["digest", "graph", "thresholds", "credentials"])
+@pytest.mark.parametrize(
+    "change",
+    ["digest", "graph", "thresholds", "credentials", "baseline_digest", "baseline_missing"],
+)
 def test_run_creation_refuses_invalid_qualification_without_writing(pilot, settings, change):
     owner, workflow, runtime = pilot
     if change == "digest":
@@ -354,9 +450,61 @@ def test_run_creation_refuses_invalid_qualification_without_writing(pilot, setti
         workflow.save(update_fields=["nodes"])
     elif change == "thresholds":
         settings.TRIAGE_COMMERCIAL_PILOT_THRESHOLDS = {"reject_f1": 0.99}
+    elif change == "baseline_digest":
+        settings.TRIAGE_COMMERCIAL_PILOT_BASELINE_SHA256 = "f" * 64
+    elif change == "baseline_missing":
+        settings.TRIAGE_COMMERCIAL_PILOT_BASELINE_FILE = ""
     else:
         runtime.capabilities = {"temperature": True}
         runtime.save(update_fields=["capabilities"])
+    with pytest.raises(PilotQualificationError):
+        create_run_sync(workflow.id, {}, owner)
+    assert not WorkflowRun.objects.exists()
+    assert not OutboxMessage.objects.exists()
+
+
+@pytest.mark.django_db
+def test_persisted_legacy_pin_can_continue_but_cannot_admit_a_new_run(pilot, settings, tmp_path):
+    owner, workflow, _ = pilot
+    run = create_run_sync(workflow.id, {}, owner)
+    legacy_report = _write_report(tmp_path, dataset_kind="customer_approved", name="legacy-report")
+    legacy_sha256 = hashlib.sha256(legacy_report.read_bytes()).hexdigest()
+    command = OutboxMessage.objects.get(run=run, topic="run_workflow")
+    command.payload[PILOT_REPORT_PAYLOAD_FIELD] = legacy_sha256
+    command.save(update_fields=["payload"])
+    settings.TRIAGE_COMMERCIAL_PILOT_QUALIFICATION_FILE = str(legacy_report)
+    settings.TRIAGE_COMMERCIAL_PILOT_QUALIFICATION_SHA256 = legacy_sha256
+    settings.TRIAGE_COMMERCIAL_PILOT_BASELINE_FILE = ""
+    settings.TRIAGE_COMMERCIAL_PILOT_BASELINE_SHA256 = ""
+
+    assert require_qualified_pilot_run(run)[0].model == PILOT_MODEL
+    with pytest.raises(PilotQualificationError):
+        create_run_sync(workflow.id, {}, owner)
+    assert WorkflowRun.objects.count() == 1
+    assert OutboxMessage.objects.count() == 1
+
+
+@pytest.mark.django_db
+def test_new_run_refuses_regression_even_above_absolute_quality_thresholds(
+    pilot, settings, tmp_path
+):
+    owner, workflow, _ = pilot
+    candidate = _write_report(
+        tmp_path,
+        dataset_kind="customer_approved",
+        name="regressed",
+        invalid_count=1,
+        baseline_report=settings.TRIAGE_COMMERCIAL_PILOT_BASELINE_FILE,
+    )
+    report = json.loads(candidate.read_bytes())
+    assert report["commercial_pilot"]["eligible_for_supervised_admission"] is True
+    assert report["baseline_comparison"]["passed"] is False
+    assert report["ready_for_new_admission"] is False
+    settings.TRIAGE_COMMERCIAL_PILOT_QUALIFICATION_FILE = str(candidate)
+    settings.TRIAGE_COMMERCIAL_PILOT_QUALIFICATION_SHA256 = hashlib.sha256(
+        candidate.read_bytes()
+    ).hexdigest()
+
     with pytest.raises(PilotQualificationError):
         create_run_sync(workflow.id, {}, owner)
     assert not WorkflowRun.objects.exists()
@@ -368,6 +516,10 @@ def _parameters():
         "model": PILOT_MODEL,
         "temperature": 0.0,
         "max_tokens": TRIAGE_MAX_OUTPUT_TOKENS,
+        "messages": [
+            {"role": "system", "content": get_pilot_prompt("legacy").system},
+            {"role": "user", "content": "Asunto: Soporte\nDescripción: No puedo iniciar sesión."},
+        ],
         "response_format": {
             "type": "json_schema",
             "json_schema": {
@@ -407,13 +559,59 @@ async def test_dispatch_rechecks_exact_live_ollama_identity(pilot, monkeypatch, 
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("switch_to_demo", [False, True])
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["extra_knob", "other_token_knob", "system_prompt"])
+async def test_dispatch_rejects_requests_outside_the_qualified_recipe(pilot, monkeypatch, change):
+    owner, workflow, runtime = pilot
+    run = await sync_to_async(create_run_sync, thread_sensitive=True)(workflow.id, {}, owner)
+    parameters = _parameters()
+    if change == "extra_knob":
+        parameters["top_p"] = 0.5
+    elif change == "other_token_knob":
+        parameters["max_completion_tokens"] = parameters.pop("max_tokens")
+    else:
+        parameters["messages"][0]["content"] = "Different system prompt"
+
+    async def unexpected_identity_check(endpoint, model):
+        pytest.fail("An unqualified request must fail before contacting Ollama")
+
+    monkeypatch.setattr("src.triage.qualification._live_identity", unexpected_identity_check)
+    client = cast(AsyncOpenAI, SimpleNamespace(base_url=ENDPOINT))
+    with pytest.raises(PilotQualificationError):
+        await verify_pilot_dispatch(
+            InvocationContext(run.id, "classify", 1), parameters, client, runtime_id=runtime.id
+        )
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("switch_to_demo", "prompt_revision"),
+    [(False, "legacy"), (True, "legacy"), (False, "revised")],
+)
 def test_commercial_console_review_creates_opaque_local_receipt_with_demo_off(
-    pilot, settings, monkeypatch, client, switch_to_demo
+    pilot, settings, monkeypatch, client, switch_to_demo, prompt_revision, tmp_path
 ):
     owner, workflow, _ = pilot
     settings.DEMO_TRIAGE_ENABLED = False
     ticket = {"ticket_id": "raw-ticket-reference", "subject": "Access", "text": "Can't sign in"}
+    if prompt_revision == "revised":
+        revised_report = _write_report(
+            tmp_path,
+            dataset_kind="customer_approved",
+            name="revised",
+            baseline_report=settings.TRIAGE_COMMERCIAL_PILOT_BASELINE_FILE,
+            prompt_revision=prompt_revision,
+        )
+        report = json.loads(revised_report.read_bytes())
+        assert report["ready_for_new_admission"] is True
+        assert (
+            report["baseline_comparison"]["baseline_metadata"]["prompt_sha256"]
+            != report["baseline_comparison"]["candidate_metadata"]["prompt_sha256"]
+        )
+        settings.TRIAGE_COMMERCIAL_PILOT_QUALIFICATION_FILE = str(revised_report)
+        settings.TRIAGE_COMMERCIAL_PILOT_QUALIFICATION_SHA256 = hashlib.sha256(
+            revised_report.read_bytes()
+        ).hexdigest()
 
     async def observed_identity(endpoint, model):
         assert (endpoint, model) == (ENDPOINT, PILOT_MODEL)
@@ -437,6 +635,10 @@ def test_commercial_console_review_creates_opaque_local_receipt_with_demo_off(
         legacy = create_run_sync(workflow.id, ticket, owner)
     OutboxMessage.objects.filter(run=legacy).update(status="completed")
     run = create_run_sync(workflow.id, ticket, owner)
+    assert (
+        run.agent_snapshots[str(workflow.to_spec().nodes[0].agent_id)]["spec"]["system_prompt"]
+        == get_pilot_prompt(prompt_revision).system
+    )
     with respx.mock as router:
         generation = router.post(ENDPOINT + "/chat/completions").respond(
             200,
@@ -462,7 +664,8 @@ def test_commercial_console_review_creates_opaque_local_receipt_with_demo_off(
             },
         )
         call_command("runworker", "--once")
-        assert generation.call_count == 1
+        run.refresh_from_db()
+        assert generation.call_count == 1, run.checkpoint.get("error")
     run.refresh_from_db()
     assert run.status == "waiting_human"
     assert not TriageReceipt.objects.exists()

@@ -504,7 +504,7 @@ export default function Workflows() {
   const [success, setSuccess] = useState("");
   const [search, setSearch] = useState("");
   const [loaded, setLoaded] = useState<WorkflowDefinition | null>(null);
-  const [draft, setDraft] = useState<Draft | null>(null);
+  const [draft, commitDraft] = useState<Draft | null>(null);
   const [baseline, setBaseline] = useState("");
   const [selected, setSelected] = useState(0);
   const [configDrafts, setConfigDrafts] = useState<Record<string, string>>({});
@@ -521,8 +521,12 @@ export default function Workflows() {
   const [edgePredicate, setEdgePredicate] = useState(
     '{"path":"input.approved","op":"eq","value":true}',
   );
-  const draftRef = useRef(draft);
-  draftRef.current = draft;
+  const draftRef = useRef<Draft | null>(null);
+  function setDraft(next: Draft | null) {
+    // Record the editor choice before a queued library-selection effect runs.
+    draftRef.current = next;
+    commitDraft(next);
+  }
   const dirty = Boolean(
     draft &&
     (pretty(draft) !== baseline ||
@@ -579,7 +583,7 @@ export default function Workflows() {
     return () => window.removeEventListener("beforeunload", guard);
   }, [dirty, busy]);
   useEffect(() => {
-    if (draft || !workflows.length) return;
+    if (draft || draftRef.current || !workflows.length) return;
     openWorkflow(workflows[0]);
   }, [workflows, draft]);
 
