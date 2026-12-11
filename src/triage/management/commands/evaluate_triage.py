@@ -29,6 +29,10 @@ class Command(BaseCommand):
         parser.add_argument("--collected", help="Bundle from collect_triage_predictions")
         parser.add_argument("--development-inputs")
         parser.add_argument("--operator-timings")
+        parser.add_argument(
+            "--baseline-report",
+            help="Compare against a prior evaluation of the same input, labels and development data",
+        )
         parser.add_argument("--critical-category", choices=CATEGORIES, default="Facturación")
         parser.add_argument(
             "--commercial-pilot",
@@ -123,6 +127,25 @@ class Command(BaseCommand):
                 from src.triage.qualification import assess_pilot_report
 
                 report["commercial_pilot"] = assess_pilot_report(report)
+            if options["baseline_report"]:
+                from src.triage.qualification import (
+                    compare_pilot_reports,
+                    read_pilot_evaluation_report,
+                )
+
+                try:
+                    baseline, digest = read_pilot_evaluation_report(options["baseline_report"])
+                    report["baseline_comparison"] = compare_pilot_reports(report, baseline, digest)
+                except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+                    raise CommandError(
+                        "Baseline comparison rejected: check scored report format, dataset hashes, "
+                        "critical category, schema fingerprint and recorded metrics"
+                    ) from None
+            if options["commercial_pilot"]:
+                report["ready_for_new_admission"] = (
+                    report["commercial_pilot"]["eligible_for_supervised_admission"]
+                    and report.get("baseline_comparison", {}).get("passed") is True
+                )
             write_report(options["output"], report)
         except (OSError, ValueError, TypeError, ValidationError):
             raise CommandError(

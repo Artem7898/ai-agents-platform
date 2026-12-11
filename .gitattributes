@@ -3,3 +3,4 @@
 docs/evidence/** text eol=lf
 src/triage/data/evaluation/*.json text eol=lf
 src/triage/data/evaluation/pilot/*.json text eol=lf
+src/triage/data/evaluation/supplement/*.json text eol=lf

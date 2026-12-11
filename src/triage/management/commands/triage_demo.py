@@ -30,6 +30,7 @@ from src.runs.services import create_run, enqueue_resume
 from src.runtimes.models import LLMRuntime
 from src.runtimes.policies import validate_runtime_endpoint
 from src.triage.models import TriageReceipt, TriageSinkAttempt
+from src.triage.prompts import PILOT_PROMPT_REVISIONS, PilotPrompt, get_pilot_prompt
 from src.triage.scenario import (
     PROMPT_TEMPLATE,
     SYSTEM_PROMPT,
@@ -230,11 +231,16 @@ def ollama_identity(base_url, model, *, timeout):
     }
 
 
-def probe_ollama(base_url, model, *, timeout, mocked=False, schema_version=1):
+def probe_ollama(
+    base_url, model, *, timeout, mocked=False, schema_version=1, prompt: PilotPrompt | None = None
+):
     """Probe the exact allowlisted endpoint before granting its capability in DB."""
     endpoint = validate_runtime_endpoint(base_url, "ollama")
     identity = ollama_identity(endpoint, model, timeout=timeout)
-    contract, system_prompt = classification_contract(schema_version)
+    if schema_version == 2 and prompt is None:
+        prompt = get_pilot_prompt()
+    contract, system_prompt = classification_contract(schema_version, prompt=prompt)
+    user_template = prompt.user_template if prompt else PROMPT_TEMPLATE
     schema = strict_json_schema(contract.model_json_schema())
     probe_input = SMOKE_INPUTS[0]
     request = {
@@ -246,7 +252,7 @@ def probe_ollama(base_url, model, *, timeout, mocked=False, schema_version=1):
             {"role": "system", "content": system_prompt},
             {
                 "role": "user",
-                "content": PROMPT_TEMPLATE.format(input=type("Ticket", (), probe_input)()),
+                "content": user_template.format(input=type("Ticket", (), probe_input)()),
             },
         ],
         "response_format": {
@@ -497,6 +503,9 @@ class Command(BaseCommand):
                     "--model", required=True, help="Exact already-pulled Ollama model tag"
                 )
                 item.add_argument("--schema-version", type=int, choices=(1, 2), default=1)
+                item.add_argument(
+                    "--prompt-revision", choices=PILOT_PROMPT_REVISIONS, default="legacy"
+                )
             if name == "start":
                 item.add_argument("--ticket", required=True)
                 item.add_argument("--queue-only", action="store_true")
@@ -547,6 +556,14 @@ class Command(BaseCommand):
     def seed(self, user, output, options):
         if not getattr(settings, "DEMO_TRIAGE_ENABLED", False):
             raise CommandError("Enable the explicitly local DEMO_TRIAGE_ENABLED setting first")
+        schema_version = options.get("schema_version", 1)
+        prompt_revision = options.get("prompt_revision", "legacy")
+        if schema_version != 2 and prompt_revision != "legacy":
+            raise CommandError("Selecting a revised prompt requires --schema-version 2")
+        try:
+            prompt = get_pilot_prompt(prompt_revision) if schema_version == 2 else None
+        except (OSError, ValueError):
+            raise CommandError("The selected V2 prompt is unavailable") from None
         runtime = LLMRuntime.objects.create(
             owner=user,
             name="Demo · Ollama ticket triage",
@@ -563,7 +580,8 @@ class Command(BaseCommand):
                 options["model"],
                 timeout=options["timeout"],
                 mocked=options["mock_provider"],
-                schema_version=options.get("schema_version", 1),
+                schema_version=schema_version,
+                prompt=prompt,
             )
         except Exception as exc:
             _json(
@@ -578,10 +596,10 @@ class Command(BaseCommand):
         runtime.enabled = True
         runtime.save(update_fields=["capabilities", "enabled"])
         workflow = create_demo_workflow(
-            user, runtime, options["model"], schema_version=options.get("schema_version", 1)
+            user, runtime, options["model"], schema_version=schema_version, prompt=prompt
         )
         scenario = {
-            "schema_version": options.get("schema_version", 1),
+            "schema_version": schema_version,
             "runtime_id": str(runtime.pk),
             "workflow_id": str(workflow.pk),
             "operator_id": user.pk,
@@ -591,6 +609,8 @@ class Command(BaseCommand):
             "probe": report,
             "runtime": runtime.to_spec().model_dump(mode="json"),
         }
+        if prompt is not None:
+            scenario.update(prompt_revision=prompt.revision, prompt_sha256=prompt.sha256)
         _json(output / "scenario.json", scenario)
         _json(output / "workflow.json", workflow.to_spec().model_dump(mode="json"))
         self.stdout.write(

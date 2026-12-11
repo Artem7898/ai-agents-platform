@@ -60,7 +60,7 @@ Verify the external HTTPS `/health/` and `/ready/` endpoints, then exercise a ha
 
 ## Qualify a commercial triage pilot
 
-The base deployment keeps the pilot off. After reviewing the target provider, validating the real model against the agreed thresholds and approving the evidence, add a deployment-specific Compose overlay. Mount the approved qualification report read-only for web and worker. Give the application user access to read the protected report and bind its SHA-256. Configure the approved exact model and runtime endpoint for the target deployment.
+The base deployment keeps the pilot off. After reviewing the target provider, validating the real model against the agreed thresholds and passing the paired regression check, add a deployment-specific Compose overlay. Mount the approved qualification report and its independently trusted baseline read-only for web and worker. Give the application user read access to both protected files and pin their exact byte SHA-256 values. Configure the approved model and runtime endpoint for the target deployment. [Evaluation and rollback procedure](../../docs/triage-v2-evaluation.md#deployment-admission-and-rollback)
 
 One possible overlay is shown below. Use it only when the report and the release have been accepted for the deployment.
 
@@ -71,9 +71,12 @@ x-approved-pilot: &approved-pilot
     TRIAGE_COMMERCIAL_PILOT_MODEL: qwen2.5:7b
     TRIAGE_COMMERCIAL_PILOT_QUALIFICATION_FILE: /run/pilot/qualification.json
     TRIAGE_COMMERCIAL_PILOT_QUALIFICATION_SHA256: ${PILOT_REPORT_SHA256:?}
+    TRIAGE_COMMERCIAL_PILOT_BASELINE_FILE: /run/pilot/baseline.json
+    TRIAGE_COMMERCIAL_PILOT_BASELINE_SHA256: ${PILOT_BASELINE_SHA256:?}
     TRIAGE_COMMERCIAL_PILOT_THRESHOLDS: ${PILOT_THRESHOLDS_JSON:?}
   volumes:
     - "${PILOT_REPORT_PATH:?}:/run/pilot/qualification.json:ro"
+    - "${PILOT_BASELINE_PATH:?}:/run/pilot/baseline.json:ro"
 services:
   web:
     <<: *approved-pilot
@@ -81,7 +84,7 @@ services:
     <<: *approved-pilot
 ```
 
-Add the overlay after the base Compose file and rerun the configuration and release checks. Keep the same report and thresholds in both processes. A failed or stale qualification requires fresh evidence or keeping the pilot disabled. Billing, local signup, helpdesk and external operations retain their baseline settings unless separately accepted and configured.
+Add the overlay after the base Compose file and rerun the configuration and release checks. Keep both report pins and the same thresholds in both processes. A failed or stale qualification requires fresh evidence before starting new pilot work. Billing, local signup, helpdesk and external operations retain their baseline settings unless separately accepted and configured.
 
 ## Rehearse backup and restore with synthetic data
 

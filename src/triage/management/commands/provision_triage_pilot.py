@@ -13,6 +13,7 @@ from django.db import transaction
 
 from src.runtimes.models import LLMRuntime
 from src.runtimes.policies import validate_runtime_endpoint
+from src.triage.prompts import pilot_prompt_by_digest
 from src.triage.qualification import (
     load_pinned_qualification,
     require_live_ollama_identity,
@@ -42,6 +43,7 @@ class Command(BaseCommand):
 
         try:
             qualification = load_pinned_qualification()
+            prompt = pilot_prompt_by_digest(qualification.prompt_sha256)
             endpoint = validate_runtime_endpoint(options["base_url"], "ollama")
             if urlsplit(endpoint).path != "/v1":
                 raise ValueError("Use the Ollama OpenAI-compatible base URL")
@@ -67,6 +69,7 @@ class Command(BaseCommand):
                     name="Commercial · Ticket triage",
                     agent_name="Commercial · Ticket classifier",
                     schema_version=2,
+                    prompt=prompt,
                 )
                 spec = workflow.to_spec()
                 from src.agents.models import Agent
@@ -97,6 +100,8 @@ class Command(BaseCommand):
                     "agent_id": str(agent.pk),
                     "runtime_id": str(runtime.pk),
                     "model": qualification.model,
+                    "prompt_revision": prompt.revision,
+                    "prompt_sha256": prompt.sha256,
                 }
             )
         )

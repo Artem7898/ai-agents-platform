@@ -1,11 +1,8 @@
 """Fail-closed, opt-in qualification for the supervised Ollama triage pilot."""
 
 import asyncio
-import hashlib
-import json
 import math
 import re
-from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -24,13 +21,9 @@ from src.usage.contracts import InvocationContext
 from src.workflows.output_schemas import OutputSchemaRegistry
 from src.workflows.schemas import WorkflowSpec
 
-from .evaluation import EvaluationMetadata, decode_json, read_json, read_regular_bytes
-from .scenario import (
-    PROMPT_TEMPLATE,
-    SYSTEM_PROMPT_V2,
-    TRIAGE_MAX_OUTPUT_TOKENS,
-    triage_workflow_spec,
-)
+from .evaluation import MAX_TICKETS, EvaluationMetadata, decode_json, read_json
+from .prompts import get_pilot_prompt, pilot_prompt_by_digest
+from .scenario import TRIAGE_MAX_OUTPUT_TOKENS, triage_workflow_spec
 from .schemas import CATEGORIES, TicketClassificationV2
 
 PILOT_MODEL = "qwen2.5:7b"
@@ -44,7 +37,6 @@ DEFAULT_THRESHOLDS = {
     "invalid_output_rate": 0.02,
 }
 _HASH = re.compile(r"^[a-f0-9]{64}$")
-_PROMPT = Path(__file__).parent / "data" / "evaluation" / "prompt.json"
 _MAX_REPORT_BYTES = 128_000
 _MAX_IDENTITY_BYTES = 1_000_000
 
@@ -66,6 +58,107 @@ def _support(value, *, minimum=30, maximum=500) -> bool:
     return type(value) is int and minimum <= value <= maximum
 
 
+def _metric_values(overall: dict) -> dict:
+    outcomes = overall["per_outcome"]
+    return {
+        "macro_f1": overall["macro_f1"],
+        "critical_recall": overall["critical_recall"],
+        "handoff_f1": outcomes["handoff"]["f1"],
+        "reject_f1": outcomes["reject"]["f1"],
+        "invalid_output_rate": overall["invalid_output_rate"],
+    }
+
+
+def _require_report_format(report: object) -> dict:
+    if (
+        not isinstance(report, dict)
+        or type(report.get("format_version")) is not int
+        or report["format_version"] != 1
+        or report.get("scope") != "offline_scoring_of_supplied_predictions"
+    ):
+        raise PilotQualificationError()
+    return report
+
+
+def read_pilot_evaluation_report(path) -> tuple[dict, str]:
+    report, digest = read_json(path, limit=_MAX_REPORT_BYTES)
+    return _require_report_format(report), digest
+
+
+def _comparison_identity(report: dict) -> tuple:
+    """Validate and bind evidence while allowing a deliberate recipe change."""
+    _require_report_format(report)
+    metadata = EvaluationMetadata.model_validate(report["metadata"])
+    files = report["files_sha256"]
+    contract = OutputSchemaRegistry.get(SCHEMA_REF)
+    overall = report["model"]["overall"]
+    held_out_check = report["held_out_thread_check"]
+    development = files.get("development_inputs")
+    development_checked = (
+        held_out_check == "checked"
+        and isinstance(development, str)
+        and bool(_HASH.fullmatch(development))
+    )
+    no_development = held_out_check == "not_supplied" and "development_inputs" not in files
+    if (
+        metadata.prediction_source != "model"
+        or metadata.model_version is None
+        or metadata.model_digest is None
+        or metadata.inputs_sha256 != files["inputs"]
+        or metadata.prompt_sha256 != files["prompt"]
+        or not all(
+            isinstance(files.get(name), str) and _HASH.fullmatch(files[name])
+            for name in ("inputs", "labels", "predictions", "metadata", "prompt")
+        )
+        or not (development_checked or no_development)
+        or report["schema"] != {**SCHEMA_REF, "fingerprint": contract.fingerprint}
+        or overall["critical_category"] not in CATEGORIES
+        or not _support(overall["count"], minimum=1, maximum=MAX_TICKETS)
+        or not _support(overall["critical_support"], minimum=1, maximum=overall["count"])
+    ):
+        raise PilotQualificationError()
+    corpus = (
+        files["inputs"],
+        files["labels"],
+        development,
+        metadata.dataset_kind,
+        held_out_check,
+        overall["critical_category"],
+        overall["count"],
+        overall["critical_support"],
+    )
+    return corpus, metadata.model_dump(mode="json"), overall
+
+
+def compare_pilot_reports(candidate: dict, baseline: dict, baseline_sha256: str) -> dict:
+    if not isinstance(baseline_sha256, str) or not _HASH.fullmatch(baseline_sha256):
+        raise PilotQualificationError()
+    candidate_corpus, candidate_metadata, candidate_overall = _comparison_identity(candidate)
+    baseline_corpus, baseline_metadata, baseline_overall = _comparison_identity(baseline)
+    if candidate_corpus != baseline_corpus:
+        raise PilotQualificationError()
+    current_metrics = _metric_values(candidate_overall)
+    baseline_metrics = _metric_values(baseline_overall)
+    results = {}
+    for name, candidate_value in current_metrics.items():
+        after = _score(candidate_value)
+        before = _score(baseline_metrics[name])
+        results[name] = {
+            "baseline": before,
+            "candidate": after,
+            "delta": after - before,
+            "no_regression": after <= before if name == "invalid_output_rate" else after >= before,
+        }
+    return {
+        "version": 1,
+        "baseline_report_sha256": baseline_sha256,
+        "baseline_metadata": baseline_metadata,
+        "candidate_metadata": candidate_metadata,
+        "metrics": results,
+        "passed": all(item["no_regression"] for item in results.values()),
+    }
+
+
 def _thresholds() -> dict[str, float]:
     configured = getattr(settings, "TRIAGE_COMMERCIAL_PILOT_THRESHOLDS", {})
     if not isinstance(configured, dict) or configured.keys() - DEFAULT_THRESHOLDS.keys():
@@ -77,11 +170,8 @@ def _candidate_model() -> str:
     return getattr(settings, "TRIAGE_COMMERCIAL_PILOT_MODEL", PILOT_MODEL)
 
 
-def canonical_prompt_sha256() -> str:
-    content = read_regular_bytes(_PROMPT, limit=64_000)
-    if json.loads(content) != {"system": SYSTEM_PROMPT_V2, "user_template": PROMPT_TEMPLATE}:
-        raise PilotQualificationError()
-    return hashlib.sha256(content).hexdigest()
+def canonical_prompt_sha256(revision: str = "legacy") -> str:
+    return get_pilot_prompt(revision).sha256
 
 
 def assess_pilot_report(report: dict) -> dict[str, Any]:
@@ -89,13 +179,7 @@ def assess_pilot_report(report: dict) -> dict[str, Any]:
     metadata = EvaluationMetadata.model_validate(report["metadata"])
     overall = report["model"]["overall"]
     outcomes = overall["per_outcome"]
-    stats = {
-        "macro_f1": overall["macro_f1"],
-        "critical_recall": overall["critical_recall"],
-        "handoff_f1": outcomes["handoff"]["f1"],
-        "reject_f1": outcomes["reject"]["f1"],
-        "invalid_output_rate": overall["invalid_output_rate"],
-    }
+    stats = _metric_values(overall)
     thresholds = _thresholds()
     targets = {
         name: value is not None
@@ -107,7 +191,10 @@ def assess_pilot_report(report: dict) -> dict[str, Any]:
         for name, value in stats.items()
     }
     contract = OutputSchemaRegistry.get(SCHEMA_REF)
-    expected_prompt = canonical_prompt_sha256()
+    try:
+        expected_prompt = pilot_prompt_by_digest(metadata.prompt_sha256).sha256
+    except ValueError:
+        expected_prompt = None
     files = report["files_sha256"]
     support = all(
         _support(overall["per_category"][category]["support"]) for category in CATEGORIES
@@ -156,33 +243,61 @@ def assess_pilot_report(report: dict) -> dict[str, Any]:
     }
 
 
-def load_pinned_qualification() -> EvaluationMetadata:
+def load_pinned_qualification(*, require_comparison: bool = True) -> EvaluationMetadata:
     path = getattr(settings, "TRIAGE_COMMERCIAL_PILOT_QUALIFICATION_FILE", "")
     digest = getattr(settings, "TRIAGE_COMMERCIAL_PILOT_QUALIFICATION_SHA256", "")
     if not path or not isinstance(digest, str) or not _HASH.fullmatch(digest):
         raise PilotQualificationError()
     try:
-        report, observed = read_json(path, limit=_MAX_REPORT_BYTES)
+        report, observed = read_pilot_evaluation_report(path)
         if (
             observed != digest
-            or not isinstance(report, dict)
-            or report.get("format_version") != 1
-            or report.get("scope") != "offline_scoring_of_supplied_predictions"
             or report.get("commercial_pilot") != assess_pilot_report(report)
             or report["commercial_pilot"]["eligible_for_supervised_admission"] is not True
         ):
             raise PilotQualificationError()
-        return EvaluationMetadata.model_validate(report["metadata"])
+        metadata = EvaluationMetadata.model_validate(report["metadata"])
+        if (
+            require_comparison
+            or "baseline_comparison" in report
+            or metadata.prompt_sha256 != get_pilot_prompt("legacy").sha256
+        ):
+            baseline_path = getattr(settings, "TRIAGE_COMMERCIAL_PILOT_BASELINE_FILE", "")
+            baseline_sha256 = getattr(settings, "TRIAGE_COMMERCIAL_PILOT_BASELINE_SHA256", "")
+            if not (
+                isinstance(report.get("baseline_comparison"), dict)
+                and baseline_path
+                and isinstance(baseline_sha256, str)
+                and _HASH.fullmatch(baseline_sha256)
+            ):
+                raise PilotQualificationError()
+            baseline, observed_baseline = read_pilot_evaluation_report(baseline_path)
+            if observed_baseline != baseline_sha256:
+                raise PilotQualificationError()
+            comparison = compare_pilot_reports(report, baseline, baseline_sha256)
+            if (
+                comparison != report.get("baseline_comparison")
+                or not comparison["passed"]
+                or report.get("ready_for_new_admission") is not True
+            ):
+                raise PilotQualificationError()
+        return metadata
     except (OSError, KeyError, TypeError, AttributeError, ValueError, RecursionError):
         raise PilotQualificationError() from None
 
 
 def _require_pilot_definition(
-    spec: WorkflowSpec, agents: dict, runtimes: dict
+    spec: WorkflowSpec, agents: dict, runtimes: dict, *, require_comparison: bool = True
 ) -> tuple[EvaluationMetadata, RuntimeSpec]:
+    qualification = load_pinned_qualification(require_comparison=require_comparison)
+    prompt = pilot_prompt_by_digest(qualification.prompt_sha256)
     first = spec.nodes[0]
     expected = triage_workflow_spec(
-        name=spec.name, version=spec.version, agent_id=first.agent_id, schema_version=2
+        name=spec.name,
+        version=spec.version,
+        agent_id=first.agent_id,
+        schema_version=2,
+        prompt=prompt,
     )
     if (
         first.id != "classify"
@@ -192,13 +307,12 @@ def _require_pilot_definition(
         or spec.output_node_id != expected.output_node_id
     ):
         raise PilotQualificationError()
-    qualification = load_pinned_qualification()
     agent = AgentSpec.model_validate(agents.get(str(first.agent_id), {}).get("spec"))
     runtime = RuntimeSpec.model_validate(runtimes.get(str(agent.runtime_id)))
     endpoint = validate_runtime_endpoint(runtime.base_url, runtime.profile)
     if (
         agent.model_name != qualification.model
-        or agent.system_prompt != SYSTEM_PROMPT_V2
+        or agent.system_prompt != prompt.system
         or agent.temperature != 0
         or agent.tool_ids
         or runtime.id != str(agent.runtime_id)
@@ -209,6 +323,7 @@ def _require_pilot_definition(
         or runtime.fallback_specs
         or not runtime.capabilities.structured_outputs
         or not runtime.capabilities.temperature
+        or runtime.capabilities.token_limit_parameter != "max_tokens"
         or urlsplit(endpoint).path != "/v1"
     ):
         raise PilotQualificationError()
@@ -253,7 +368,9 @@ def require_qualified_pilot_run(run) -> tuple[EvaluationMetadata, RuntimeSpec]:
         raise PilotQualificationError()
     spec = WorkflowSpec.model_validate(run.workflow_snapshot)
     OutputSchemaRegistry.resolve_snapshot(spec.nodes[0], run.output_schema_snapshots)
-    return _require_pilot_definition(spec, run.agent_snapshots, run.runtime_snapshots)
+    return _require_pilot_definition(
+        spec, run.agent_snapshots, run.runtime_snapshots, require_comparison=False
+    )
 
 
 @sync_to_async(thread_sensitive=True)
@@ -355,16 +472,29 @@ async def verify_pilot_dispatch(
             return
         qualified, runtime = selected
         endpoint = validate_runtime_endpoint(runtime.base_url, "ollama")
+        messages = parameters.get("messages")
+        prompt = pilot_prompt_by_digest(qualified.prompt_sha256)
         if (
             context.node_id != "classify"
             or str(runtime_id) != runtime.id
+            or parameters.keys()
+            != {"model", "temperature", "max_tokens", "messages", "response_format"}
             or parameters.get("model") != qualified.model
+            or type(parameters.get("temperature")) not in (float, int)
             or parameters.get("temperature") != qualified.temperature
-            or parameters.get(runtime.capabilities.token_limit_parameter)
-            != TRIAGE_MAX_OUTPUT_TOKENS
-            or parameters.get("tools")
-            or parameters.get("stream")
+            or type(parameters.get("max_tokens")) is not int
+            or parameters.get("max_tokens") != qualified.max_output_tokens
             or parameters.get("response_format") != pilot_response_format()
+            or not isinstance(messages, list)
+            or len(messages) < 2
+            or messages[0] != {"role": "system", "content": prompt.system}
+            or any(
+                not isinstance(message, dict)
+                or message.keys() != {"role", "content"}
+                or message["role"] != "user"
+                or not isinstance(message["content"], str)
+                for message in messages[1:]
+            )
             or canonicalize_endpoint(str(client.base_url)) != endpoint
         ):
             raise PilotQualificationError()
