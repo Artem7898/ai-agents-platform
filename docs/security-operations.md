@@ -1,110 +1,124 @@
-# Эксплуатационная приёмка перед клиентскими данными
+# Operational acceptance before processing customer data
 
-Это рабочая инструкция для целевого стенда, а не заявление о настройке TLS, MFA,
-шифрования, облачных аккаунтов или резервного копирования в текущем репозитории.
-Не передавайте клиентские данные до фиксации ответственных и результатов ниже.
+English · [Русский](security-operations-ru.md)
 
-## Карта данных и настройки
+Use this runbook for the target deployment. Verify TLS, MFA, encryption, cloud
+accounts, and backups on that deployment. Record the owners and results of the
+checks below before admitting customer data.
 
-Зафиксируйте организацию/владельца, входной канал, разрешённые поля, языки,
-модель/ревизию, место обработки, провайдера поиска и helpdesk. Отдельно перечислите
-PostgreSQL, run/checkpoint, модель, поисковый индекс, helpdesk, telemetry, cache,
-экспорты и backups. У каждой копии должны быть владелец, срок хранения и способ
-удаления. Тестовый HTTP-приёмник доказывает локальный контракт; он не доказывает
-гарантии настоящего helpdesk или почты.
+## Data inventory and configuration
 
-Для production:
+Record the organization and owner, ingress channel, allowed fields, languages,
+model and revision, processing location, search provider, and helpdesk. List
+PostgreSQL, runs and checkpoints, the model, search index, helpdesk, telemetry,
+cache, exports, and backups separately. Every copy needs an owner, a retention
+period, and a way to delete it. The test HTTP destination verifies the local
+contract. A real helpdesk and email service need their own acceptance checks.
 
-1. Используйте одинаковый immutable image для web и worker. Запишите image ID/
-   digest, Git SHA, `uv.lock` hash и фактическую версию Django в **обоих** процессах.
-   Миграции запускайте отдельно с миграционным секретом; long-lived процессы —
-   с [ограниченной ролью БД](../deploy/postgres/README.md).
-2. PostgreSQL/Redis разместите в частной сети. Требуйте TLS, ограничьте ingress,
-   проверьте шифрование volumes/backups и доступ к ключам через Secret Manager.
-3. Включите MFA у привилегированных аккаунтов на уровне выбранного IdP/доступа
-   к администрированию. Само наличие Django admin не даёт MFA. Проверьте отзыв
-   сессии и ключа на реальной учётной записи.
-4. Публикуйте web через TLS-прокси. `TRUST_PROXY_HEADERS` включайте только если
-   прокси перезаписывает заголовок и прямой доступ к web закрыт. Проверьте
-   ALLOWED_HOSTS, узкие CORS/CSRF origins, secure cookies, HTTPS redirect и HSTS.
-   HSTS preload согласуйте для конкретного домена/поддоменов до включения.
-5. Для нескольких процессов используйте общий Redis для лимитов. Проверьте
-   логин и API admission с нескольких web workers, лимит тела и токен-бюджета.
-   Отсутствие внешних ошибок не подтверждает работу распределённого ограничения.
+Prepare the production environment.
 
-Запустите с секретами целевого стенда, не выводя их:
+1. Use the same immutable image for web and worker. Record its ID or digest, Git
+   SHA, `uv.lock` hash, and actual Django version in **both** processes. Run
+   migrations separately with the migration credential. Give long-lived processes
+   the restricted database role. [PostgreSQL roles](https://github.com/Artem7898/ai-agents-platform/blob/main/deploy/postgres/README.md)
+2. Place PostgreSQL and Redis on a private network. Require TLS, restrict
+   ingress, and verify volume and backup encryption and Secret Manager key access.
+3. Enable MFA for privileged accounts at the chosen IdP or administrative
+   access layer. Django Admin alone supplies no MFA. Verify session and key
+   revocation on a real account.
+4. Expose web through a TLS proxy. Enable `TRUST_PROXY_HEADERS` only when the
+   proxy overwrites the header and direct access to web is blocked. Verify
+   ALLOWED_HOSTS, narrow CORS and CSRF origins, secure cookies, HTTPS redirection,
+   and HSTS. Agree on HSTS preload for the specific domain and subdomains before
+   enabling it.
+5. Use shared Redis for limits with multiple processes. Check login and API
+   admission from multiple web workers, the request body limit, and token
+   budgets. Verify the distributed limit directly even if requests show no errors.
+
+Run the commands with the target deployment's credentials and keep the secret
+values out of output.
 
 ```sh
 uv run --frozen python manage.py check --deploy --settings=config.settings.prod
 uv run --frozen python -m django --version
 uv run --frozen python manage.py deployment_security_report --process-label web --fail-on-unsafe-role
-# Повторить из runtime/образа worker с его application credential:
+# Repeat from the worker runtime or image using its application credential.
 uv run --frozen python manage.py deployment_security_report --process-label worker --fail-on-unsafe-role
 ```
 
-`deployment_security_report` выполняет только чтение: фактические версии,
-безопасные флаги конфигурации и права текущей роли PostgreSQL. Он не печатает URL
-БД, пароли, содержимое заявок и адрес Redis. `--fail-on-unsafe-role` отклоняет
-superuser, DDL/владение объектами, CREATE/TEMP и членство в привилегированной роли.
-`APP_RELEASE_SHA` можно задать из проверенного release manifest; это внешняя
-метка, не криптографическая аттестация. PID относится к самой команде, а
-`--process-label` задаётся оператором и не доказывает проверку другого процесса.
+The read-only `deployment_security_report` reports actual versions, safe
+configuration flags, and the privileges of the current PostgreSQL role. Database
+URLs, passwords, ticket contents, and the Redis address stay out of the report.
+`--fail-on-unsafe-role` rejects superuser privileges, DDL or object ownership,
+CREATE or TEMP privileges, and membership in privileged roles.
+`APP_RELEASE_SHA` can come from a verified release manifest and serves as an
+external label. Cryptographic attestation requires separate evidence. The PID
+belongs to the command itself. The operator sets `--process-label`, so use
+output from each actual runtime to verify each process.
 
-Каждое предупреждение имеет владельца, оценку применимости и срок устранения.
-Доступность уязвимого пути оценивается отдельно от наличия версии пакета.
+Assign every warning an owner, an applicability assessment, and a remediation
+deadline. Assess access to the vulnerable code path separately from verifying
+the installed package version.
 
-## Управляемое включение записи
+## Controlled rollout of external writes
 
-Начните с наблюдения без внешней записи. После подготовки sandbox выбранного
-helpdesk подтвердите его webhook signature, область ключа, account/tenant/region,
-TTL идемпотентности и способ сверки. Обработайте дубликат события и новую версию
-заявки; при потере ответа проверьте provider receipt или сохранение `unknown`.
-Отказ оператора должен давать ноль внешних записей. Смена payload/целевого
-объекта/версии после согласования требует нового решения.
+Start in observation mode with external writes disabled. Once the chosen
+helpdesk sandbox is ready, verify its webhook signature, key scope,
+account/tenant/region, idempotency TTL, and reconciliation method. Exercise a
+duplicate event and a new ticket revision. If the response is lost, verify
+the provider receipt or confirm the operation remains `unknown`. An operator's
+rejection must result in zero external writes. A change to the payload, target
+object, or version after approval requires a new decision.
 
-Подготовьте управляемое оператором отключение записи для затронутой организации.
-Не считайте закрытие UI-кнопки достаточным: после отзыва права/ключа проверьте
-нулевое число фактических вызовов на приёмнике. Общий feature flag не заменяет
-избирательный tenant kill switch. Для ещё не подключённого vendor-адаптера такой
-switch и его приёмка остаются условием допуска.
+Give the operator a way to suspend writes for the affected organization. After
+revoking the permission or key, verify zero calls at the actual destination.
+The UI and a shared feature flag provide no tenant-specific revocation
+guarantee on their own. A future vendor adapter needs selective tenant
+suspension and an acceptance test before it can go live.
 
-## Инцидент, восстановление и повторное применение удалений
+## Incident recovery and reapplying deletions
 
-Выполняйте учение на **изолированной копии**. Не восстанавливайте backup поверх
-единственной рабочей БД и не направляйте восстановленный worker на настоящий
-helpdesk до сверки.
+Run the drill on an **isolated copy**. Restore into a separate database and keep
+the restored worker disconnected from the real helpdesk until reconciliation
+is complete.
 
-1. Запишите время начала и причину инцидента; остановите допуск новой записи
-   для затронутой организации/коннектора. Отзовите его write secret; read-only
-   credential для сверки храните отдельно. Остановите только её исполнителей
-   согласованным механизмом, сохранив очереди/checkpoints.
-2. Восстановите backup/PITR в новую приватную БД. Используйте тот же release,
-   схемы, ключи шифрования и список разрешённых endpoints. Зафиксируйте точку
-   восстановления и известную потерю данных; backup без restore-теста не доказан.
-3. До подключения поиска/cache/экспортов примените согласованный журнал удалений
-   и retention-политику к восстановленным данным. Проверьте синтетическую метку
-   в БД, индексе, cache и экспортах. Ограничьте доступ к старым backup до истечения
-   их ротации. Локальная очистка БД не удаляет копию во внешней системе.
-4. Сверьте незавершённые внешние операции по исходному operation/idempotency key
-   и provider binding. Старый outbox может повториться после restore. Не меняйте
-   unknown на failed и не создавайте новый run для обхода неопределённости.
-5. Воспроизведите восстановление активного согласованного workflow с сохранённой
-   версией. Проверьте отклонённое решение, конкурирующие решения и отозванного
-   оператора. Выполните безопасный контрольный запрос из обоих процессов.
-6. Зафиксируйте фактические RTO/RPO, результат удаления/сверки и лицо, разрешившее
-   включение. Восстановите write credential/допуск после сверки, затем наблюдайте
-   фактические квитанции. Не объявляйте exactly-once по одному локальному прогону.
+1. Record when the incident started and its cause. Stop admitting new writes
+   for the affected organization or connector. Revoke its write secret and
+   keep a separate read-only credential for reconciliation. Use the agreed
+   mechanism to stop only the affected workers while preserving queues and
+   checkpoints.
+2. Restore the backup or use point-in-time recovery (PITR) in a new private
+   database. Use the same release, schema, encryption keys, and allowed
+   endpoints. Record the recovery point and known data loss. Confirm that the
+   backup can be restored with a restore test.
+3. Before reconnecting search, caches, or exports, apply the agreed erasure log
+   and retention policy to the restored data. Check for a synthetic marker in
+   the database, index, caches, and exports. Restrict access to old backups
+   until they rotate out. Delete external copies using their own procedures.
+4. Reconcile unfinished external operations using their original operation or
+   idempotency key and provider binding. An older outbox command can repeat
+   after restore. Keep `unknown` until reconciliation provides evidence. A
+   replacement run can create a second external write.
+5. Restore an approved active workflow using its saved version. Exercise a
+   rejected decision, competing decisions, and a revoked operator. Send a safe
+   control request from each process.
+6. Record the actual RTO and RPO, the results of erasure and reconciliation,
+   and who authorized reopening. Restore the write credential and admission
+   after reconciliation, then monitor actual receipts. An exactly-once claim
+   requires evidence beyond one local run.
 
-## Сигналы и качество
+## Signals and quality
 
-Настройте внешние каналы и дежурного для возраста старейшей ожидающей заявки,
-возраста unknown, истёкшего lease, отказов авторизации и превышения бюджета.
-`monitor_effects --format json|prometheus` предоставляет локальные read-only
-сигналы; он не отправляет уведомления. Порог просрочки не разрешает retry.
+Set up external alerts and an on-call owner for the age of the oldest waiting
+ticket, age of `unknown` operations, expired leases, authorization failures,
+and budget overruns. `monitor_effects --format json|prometheus` supplies local,
+read-only signals. Configure the notifications separately. Crossing the
+overdue threshold leaves retry authorization unchanged.
 
-До автоматизации клиентских решений согласуйте независимую выборку, baseline,
-macro-F1/critical recall по языкам, долю передачи человеку и стоимость с повторами.
-Время оператора измеряйте в его работе. Цели 0,85/0,95/25% из дорожной карты —
-критерии пилота, а не измеренные характеристики платформы. При слабой категории
-оставьте ручной режим. Критерий допуска подписывают backend, эксплуатация,
-владелец данных и руководитель поддержки.
+Before automating customer decisions, agree on an independent sample, a
+baseline, macro-F1 and critical recall by language, the human handoff rate,
+and cost including retries. Measure operator time during their work. The
+roadmap's 0.85, 0.95, and 25% targets are acceptance criteria for the pilot.
+Measure the platform against them. Keep a weak category in manual mode. The
+backend team, operations team, data owner, and support lead sign off on
+admission.

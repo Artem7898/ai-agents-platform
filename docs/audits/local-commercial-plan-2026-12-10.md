@@ -1,84 +1,86 @@
-# Аудит коммерческого плана: локальная реализация
+# Commercial launch plan audit and local implementation
 
-Дата: 10 декабря 2026 года. Основание — приложенные разделы **1–5** плана
-коммерческого запуска. Baseline — `main` на
+English · [Русский](local-commercial-plan-2026-12-10-ru.md)
+
+This audit is dated December 10, 2026, and covers sections **1–5** of the supplied
+commercial launch plan. The baseline is `main` at
 [`511890a643cf1d3d9b59896f3a9421ceb923e21b`](https://github.com/Artem7898/ai-agents-platform/commit/511890a643cf1d3d9b59896f3a9421ceb923e21b),
-включая merged PR #21. Старый SHA `ff181cf…` из исходного плана уже не отражает
-состояние проекта. Этот аудит описывает код и локальные контракты; реальное
-коммерческое развёртывание не выполнялось.
+including merged PR #21. The earlier SHA `ff181cf…` in the plan predates that
+baseline. The audit assesses the code and local contracts. It did not include
+a commercial deployment.
 
-## Что уже было реализовано
+## Existing implementation
 
-| Пункт плана | Состояние baseline | Решение |
+| Plan item | Baseline implementation | Decision |
 | --- | --- | --- |
-| Испаноязычная сортировка обращений с подтверждением человека | Есть triage V1/V2, специальные review-grants, fixtures, checkpoint и восстановление | Сохранить готовый сценарий и его независимые проверки |
-| Учёт retries/repairs и неизвестного расхода | Есть ledger физических LLM-попыток, owner quotas, резервы и reconciliation | Дополнить отдельной привязкой к trial; не заменять прежний ledger |
-| Подписки и ограниченное превышение | Есть PlanVersion, Subscription, BillingPeriod, Invoice и ручная PaymentReceipt | Сохранить версии тарифов, test/live и исторические записи |
-| Подключения моделей и BYOK | Есть 22 профиля, защищённые server-only ключи и masked metadata | Сохранить; добавить авторизацию выбранного workspace |
-| Каталог и account authorization | Есть модельные capability/price metadata и PKCE-пути OpenRouter/Hugging Face | Не реализовывать повторно и не подключать настоящие аккаунты |
-| Fallback и endpoint policy | Есть exact allowlist, frozen targets и live revocation | Сохранить текущие ограничения и учёт каждой попытки |
-| Локальный GGUF | Есть переносимая конфигурация llama.cpp и проверка digest | Сохранить; новый GPU и загрузка весов не требуются |
-| Базовая авторизация | Есть Django sessions, Token API, login/logout/change-password/profile | Добавить локальное самообслуживание поверх существующего контракта |
+| Spanish-language ticket triage with human confirmation | Triage V1/V2, dedicated review grants, fixtures, checkpoints, and recovery | Preserve the working scenario and its independent checks |
+| Accounting for retries, repairs, and unknown usage | Ledger of physical LLM attempts, owner quotas, reservations, and reconciliation | Add a separate trial association while keeping the existing ledger |
+| Subscriptions and capped overages | PlanVersion, Subscription, BillingPeriod, Invoice, and manual PaymentReceipt | Preserve versioned plans, test/live separation, and historical records |
+| Model connections and BYOK | 22 profiles, protected server-only keys, and masked metadata | Preserve the connections and add authorization for the selected workspace |
+| Model catalog and account authorization | Model capability and price metadata, plus OpenRouter and Hugging Face PKCE flows | Reuse the implementation and leave real accounts disconnected |
+| Fallback and endpoint policy | Exact allowlist, frozen targets, and live revocation | Preserve the current restrictions and per-attempt accounting |
+| Local GGUF | Portable llama.cpp configuration with digest verification | Preserve the existing setup. It requires neither new GPU hardware nor a weights download for this work |
+| Basic authentication | Django sessions, Token API, and login, logout, password change, and profile endpoints | Add local self-service on top of the existing contract |
 
-## Что добавляет локальный контур
+## What the local implementation adds
 
-| Недостающий пункт | Реализация | Граница гарантии |
+| Missing item | Implementation | Limits |
 | --- | --- | --- |
-| Клиентское рабочее пространство | Workspace, Membership, owner/admin/operator/billing; неизменяемый owner anchor | Один workspace на владельца; это не перенос всех старых FK в новую tenant-таблицу |
-| Tenant scope API | Проверка `X-Workspace-ID`, ресурсного владельца и разрешённого действия | `request.user` не подменяется; клиентский admin не получает staff |
-| Tenant scope worker | Неизменяемые SaasRunScope и SaasCommandAuthorization, live membership checks | Workspace membership не заменяет назначение triage review |
-| Совместимость старых runs | Явный список GrandfatherRun при opt-in; без автоматического backfill владельцев | Новый managed run без scope отклоняется; snapshots и финансовая история не переписываются |
-| Регистрация и локальное подтверждение | Отдельная identity, неактивный новый user до проверки токена | Источник подтверждения `local`; владение настоящим email не установлено |
-| Восстановление пароля | Ограниченные по времени одноразовые токены, password validators, отзыв прежних сессий/API-токенов | Нет SMTP и настоящей доставки |
-| Приглашения | Роль задаётся уполномоченным участником; принятие совпадающим подтверждённым аккаунтом | Токен не позволяет войти как чужой пользователь |
-| Защита account-команд | CSRF, строгий bounded JSON, ограничения частоты и generic accepted responses | Локальный shared-cache контракт не заменяет эксплуатационную защиту публичного signup |
-| Локальные сообщения | Зашифрованный outbox с отдельными Fernet keys; чтение только доверенной CLI-командой | Нет публичного inbox и токенов в API-ответах; encrypted payload хранится в БД |
-| Однократный trial | Отдельный TrialGrant; ровно 14×24 часа, неизменяемые UTC даты и версия политики | Уникальность workspace/email не доказывает уникальность компании |
-| Лимиты trial | Принятые runs, физические LLM-попытки, tokens, members, workflows, concurrency и platform cost | Политика по умолчанию — локальная проверка, не коммерческий тариф |
-| BYOK и trial | Ключ клиента не отменяет deadline и платформенные квоты | Расход BYOK у провайдера клиента отделён от себестоимости платформы |
-| Неизвестная стоимость | Для platform-funded cloud нужна известная USD rate; неизвестное usage удерживает резерв | Резерв приложения не гарантирует абсолютный предел счёта стороннего провайдера |
-| Допуск tool-only workflow | Проверки на создании, продолжении, claim и перед действием | `BILLING_ENABLED=false` не отключает trial-допуск |
-| Окончание доступа | `waiting_access` и явное продолжение того же run | Checkpoint и operation keys сохраняются; новый run для восстановления не нужен |
-| Отдельный worker внешних операций | Неизменяемая связь intent с исходной командой и проверка actor/допуска перед новой отправкой | Сверка уже отправленного результата не блокируется окончанием trial |
-| Поздний учёт | Settlement/reconciliation относятся к исходному TrialGrant | Нет переноса старого расхода в следующий paid period |
-| Закрытие workspace | Необратимое закрытие владельцем без удаления ledger/dedup/history | Это закрытие локального workspace, а не удаление всех внешних копий персональных данных |
-| Управляемый экспорт | Ограниченный metadata JSON с явным scope/truncation | Полный personal-data export не реализован |
-| Клиентский путь | Новые локальные формы, workspace/roles/trial UI и состояние held run | Новые испанские экраны не означают полной локализации всей прежней консоли |
+| Customer workspace | Workspace and Membership with owner, admin, operator, and billing roles and an immutable owner anchor | One workspace per owner. Existing foreign keys stay in their original tables |
+| API tenant scope | Checks for `X-Workspace-ID`, resource ownership, and action authorization | `request.user` retains the actual actor. A customer admin gains no staff privileges |
+| Worker tenant scope | Immutable SaasRunScope and SaasCommandAuthorization with live membership checks | Triage review still requires its own assignment |
+| Compatibility with existing runs | Explicit GrandfatherRun entries during opt-in, without automatic owner backfill | A new managed run requires scope. Snapshots and financial history stay intact |
+| Registration and local verification | Separate identity and a new user who stays inactive until token verification | The verification source is `local`. This does not verify ownership of a real mailbox |
+| Password recovery | Expiring single-use tokens, password validators, and revocation of prior sessions and API tokens | SMTP and email delivery are outside the local flow |
+| Invitations | An authorized member assigns the role. A matching verified account accepts | The invitation token grants no ability to sign in as another user |
+| Account command protections | CSRF, strict bounded JSON, rate limits, and generic accepted responses | The local shared-cache contract leaves public sign-up protection to the deployment |
+| Local messages | Encrypted outbox with separate Fernet keys and access through a trusted CLI command | No public inbox or tokens in API responses. Encrypted payloads are stored in the database |
+| One-time trial | Separate TrialGrant for exactly 14×24 hours, with immutable UTC dates and policy version | A unique workspace or email address does not establish that a company is unique |
+| Trial limits | Accepted runs, physical LLM attempts, tokens, members, workflows, concurrency, and platform cost | The default policy is for local verification. Commercial pricing is a separate decision |
+| BYOK and the trial | Customer keys remain subject to the deadline and platform quotas | BYOK usage charged by the customer's provider is accounted for separately from platform cost |
+| Unknown cost | Platform-funded cloud usage requires a known USD rate. Unknown usage keeps its reservation | Application reservations cannot guarantee an absolute cap on a third-party provider bill |
+| Admission of tool-only workflows | Checks on creation, resume, claim, and immediately before the action | Trial admission still applies with `BILLING_ENABLED=false` |
+| Access expiration | `waiting_access` and explicit resume of the same run | Checkpoints and operation keys are preserved, so recovery can continue the original run |
+| Worker for external operations | Immutable link from intent to the originating command, plus actor and admission checks before a new send | Reconciliation of an already sent operation remains available after trial expiration |
+| Late accounting | Settlement and reconciliation use the original TrialGrant | Past usage stays out of the next paid period |
+| Workspace closure | The owner can close the workspace irreversibly without deleting the ledger, deduplication records, or history | Other copies of personal data are outside the scope of local closure |
+| Managed export | Bounded metadata JSON with explicit scope and truncation | Full personal data export is pending |
+| Customer experience | Local forms, workspace, role and trial screens, and a held-run state | The new Spanish screens cover only part of the existing console |
 
-Технические инструкции: [RU](../local-saas-ru.md), [EN](../local-saas.md).
+Technical guides are available in [English](../local-saas.md) and [Russian](../local-saas-ru.md).
 
-## Что остаётся незавершённым
+## Open work
 
-Встроенная MFA и её recovery-коды, полная испанская локализация, полный
-персональный экспорт и защита от повторной регистрации одной компании остаются
-отдельными задачами. Локальное подтверждение письмом не обозначено как MFA.
-До их закрытия этот режим следует использовать только в изолированном локальном
-контуре, а не как разрешение на публичный SaaS.
+Built-in MFA and recovery codes, full Spanish localization, complete personal
+data export, and preventing duplicate sign-ups by the same company are separate
+tasks. The local email verification flow does not provide MFA. Use this mode
+only in an isolated local environment until those tasks are complete. A public
+SaaS deployment requires separate acceptance.
 
-Реальные аккаунты сервисов, выплаты, списания, доставка писем, проверка настоящего
-mailbox, инфраструктура, пилотные компании и юридическая приёмка не выполняются
-этим PR. Подробный план внешних подключений предоставляется отдельным файлом и
-не является содержимым этой ветки. Прежние уже существующие адаптеры проекта
-сохраняются; новые реальные интеграции здесь не добавляются.
+The PR did not cover real service accounts, payouts, charges, email delivery,
+verification of a real mailbox, infrastructure, pilot companies, or legal
+acceptance. The detailed external integration plan is in a separate file outside
+this branch. Existing project adapters are preserved. New live integrations are
+outside the scope of this work.
 
-## Три слабых места исходного плана
+## Three weaknesses in the original plan
 
-1. **Срок trial не ограничивает расходы.** Поэтому нужны отдельные квоты и
-   persistent holds, включая неизвестный исход, retries и BYOK. Цена «за месяц»
-   без измеренной себестоимости не даёт устойчивой экономики.
-2. **Название workspace не создаёт изоляцию.** Нужны collection/object checks,
-   проверка связанных ресурсов, реальный actor в командном журнале и отзыв
-   доступа до worker dispatch. Переписывание старого owner повредило бы историю.
-3. **Локальный успех не подтверждает рыночную готовность.** Mock не измеряет
-   качество реальных весов, локальный outbox не подтверждает доставку, а ручная
-   тестовая квитанция не является настоящим списанием. Эти доказательства имеют
-   отдельные критерии приёмки.
+1. **A trial deadline does not cap costs.** Separate quotas and persistent holds
+   cover unknown outcomes, retries, and BYOK. A monthly price needs measured
+   costs to establish sustainable economics.
+2. **A workspace name does not establish isolation.** Isolation requires checks
+   at collection and object level, validation of related resources, the actual
+   actor in the command journal, and revocation before worker dispatch.
+   Reassigning historical owners would corrupt the record.
+3. **Local success does not establish market readiness.** Mocks cannot measure
+   the quality of real model weights. A local outbox does not confirm delivery,
+   and a manually recorded test receipt does not establish that a charge was
+   made. These outcomes have separate acceptance criteria.
 
-## Проверка
+## Verification
 
-Новые тесты проверяют изоляцию workspace, роли, отзыв доступа, локальные токены и
-приглашения, сроки и квоты trial, блокировки PostgreSQL и сохранение учёта у
-исходного grant. Регрессионный прогон включает существующие recovery, triage,
-provider, usage, billing и browser-сценарии. Конкретные результаты прогона
-публикуются в описании PR и CI, без выдуманных доказательств реальной доставки
-или оплаты.
+New tests cover workspace isolation, roles, access revocation, local tokens and
+invitations, trial deadlines and quotas, PostgreSQL locks, and accounting against
+the original grant. Regression testing includes existing recovery, triage,
+provider, usage, billing, and browser scenarios. See the PR description and CI
+for exact test results. Real delivery and payment require separate evidence.

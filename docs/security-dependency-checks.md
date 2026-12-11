@@ -1,14 +1,16 @@
-# Проверка зависимостей и образа
+# Dependency and image security checks
 
-Проверено по официальным источникам 9 декабря 2026 года:
+English · [Русский](security-dependency-checks-ru.md)
 
-- [Django 5.2.20](https://github.com/django/django/blob/5.2.20/docs/releases/5.2.20.txt) исправляет CVE-2026-132092 и ещё шесть проблем безопасности. В приложении установлен диапазон `django>=5.2.20,<5.3`, в `uv.lock` закреплена `5.2.20`. Наличие старой зависимости было подтверждено; достижимость SQL-инъекции через API платформы не была установлена.
-- Реальный `pip-audit` дополнительно нашёл пять предупреждений для DRF `3.16.1`: `PYSEC-2026-3827`, `PYSEC-2026-3828`, `CVE-2026-114138`, `CVE-2026-114136`, `CVE-2026-114137`. Установлен диапазон `djangorestframework>=3.18.2,<3.19`, lock закрепляет `3.18.2`. [Официальные release notes](https://github.com/encode/django-rest-framework/blob/3.18.2/docs/community/release-notes.md) подтверждают исправления. Релиз требует Django 5.2 и меняет формат ошибок list serializer относительно 3.16: совместимость принимается регрессионным прогоном API.
-- Реальный `npm audit` нашёл транзитивный `ws` `8.22.1` с [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr). Только эта запись frontend lock обновлена до `8.23.1`; прямые зависимости не изменены.
+The following updates were verified against official sources on December 9, 2026.
 
-После исправлений локальный `pip-audit 2.10.1` сообщил **0 известных проблем для 101 registry pin**, а `npm audit` — **0 предупреждений**. Это результат баз данных на момент проверки; будущая проверка может найти новые предупреждения. `django-nova` остаётся зафиксированным Git-коммитом и явно указан как пробел покрытия PyPI, требующий проверки исходного кода. Локальный код приложения также не считается проверенным базой уязвимостей пакетов.
+- Django 5.2.20 fixes CVE-2026-132092 and six other security issues. The application uses `django>=5.2.20,<5.3`, and `uv.lock` pins `5.2.20`. The review confirmed the old dependency was installed. Reachability of SQL injection through the platform API remains unconfirmed. [Django 5.2.20 release notes](https://github.com/django/django/blob/5.2.20/docs/releases/5.2.20.txt)
+- `pip-audit` found five additional advisories for DRF `3.16.1` (`PYSEC-2026-3827`, `PYSEC-2026-3828`, `CVE-2026-114138`, `CVE-2026-114136`, and `CVE-2026-114137`). The application uses `djangorestframework>=3.18.2,<3.19`, and the lock pins `3.18.2`. That release requires Django 5.2 and changes the list serializer error format from 3.16. API regression tests verify compatibility. [DRF release notes](https://github.com/encode/django-rest-framework/blob/3.18.2/docs/community/release-notes.md)
+- `npm audit` found advisory GHSA-37g9-w4hg-h9qr in transitive dependency `ws` `8.22.1`. The sole frontend lock change pins that entry to `8.23.1`, preserving the direct dependency versions. [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)
 
-## Воспроизведение
+After the updates, local `pip-audit 2.10.1` reported **0 known issues across 101 registry pins**, and `npm audit` reported **0 advisories**. These findings reflect the databases on the scan date. Later scans can find new advisories. The inventory flags `django-nova` as a Git-pinned dependency that needs source review outside PyPI coverage. Application source also falls outside package vulnerability databases.
+
+## Reproduce the scans
 
 ```sh
 uv sync --frozen --all-extras
@@ -21,57 +23,57 @@ uvx --from pip-audit==2.10.1 pip-audit \
 npm --prefix frontend audit --package-lock-only --audit-level=high --json
 ```
 
-Inventory перечисляет **все** registry pins из lock, включая дополнительные зависимости и другие платформы. Хеши дистрибутивов сохраняются. Файл `python-coverage.json` фиксирует хеш lock и источники вне базы PyPI; URL с возможными учётными данными не экспортируются. `--disable-pip` запрещает сканеру устанавливать зависимости или пересобирать Git-пакеты.
+The inventory lists **every** registry pin in the lock, including extras and other platforms, and retains distribution hashes. `python-coverage.json` records the lock hash and sources outside the PyPI advisory database. The export omits URLs that could contain credentials. `--disable-pip` prevents the scanner from installing dependencies or rebuilding Git packages.
 
-## CI и порядок разбора предупреждений
+## CI and triage
 
-[CI](../.github/workflows/ci.yml) запускает функциональные проверки и три независимые задачи безопасности при push/PR, вручную и еженедельно:
+The workflow runs functional checks and three independent security jobs on push and PR events, on demand, and weekly. [CI workflow](https://github.com/Artem7898/ai-agents-platform/blob/main/.github/workflows/ci.yml)
 
-| Задача | Что проверяет | Условие отказа |
+| Job | Scope | Failure condition |
 | --- | --- | --- |
-| `security-dependencies` | Все Python registry pins через PyPI; frontend lock через npm | Любое известное предупреждение Python, high/critical npm, ошибка получения данных |
-| `security-secrets` | Текущее дерево исходников Trivy `0.77.0` | Найденный секрет или ошибка сканера |
-| `security-image` | Свежий Docker-образ, запуск web/worker, полный список пакетов и OS/library advisories | Неуспешный запуск, разные образы, high/critical предупреждение, включая неисправленные, ошибка сканера или неполный отчёт |
+| `security-dependencies` | All Python registry pins via PyPI and the frontend lock via npm | Any known Python advisory, high or critical npm advisory, or data retrieval error |
+| `security-secrets` | Current source tree via Trivy `0.77.0` | Secret detected or scanner error |
+| `security-image` | Fresh Docker image, running web and worker, full package inventory, and OS and library advisories | Startup failure, different images, high or critical advisory including unfixed issues, scanner error, or incomplete report |
 
-Все внешние Actions закреплены полными проверенными commit SHA. Вложенные Actions выбранного Trivy Action также закреплены SHA. Это ограничивает изменение action по передвижению тега; доступ к реестрам и доверие runner остаются отдельными условиями. Функциональные тесты, форматирование, анализ типов, миграции и wheel smoke сохраняются.
+All external Actions are pinned to full, verified commit SHAs, including nested Actions used by the selected Trivy Action. Pinning limits changes caused by a moving tag. Registry access and trusted runners remain prerequisites. CI still runs functional tests, formatting and type checks, migration checks, and wheel smoke tests.
 
-В основной задаче CI действует [AST-проверка SQL](sql-query-safety.md). Она проверяет синтаксические границы новых сырых запросов и не подменяет авторизацию объектов или человеческую рецензию.
+The main CI job checks the syntax boundaries of new raw SQL queries. Object authorization and human review remain separate checks. [SQL AST check](sql-query-safety.md)
 
-В CI публикуются отчёты со сроком хранения семь дней. Secret scan использует собственный шаблон: только путь, строка, rule ID и severity; найденное значение не выводится и не включается в artifact. Сканируется текущее дерево, **не вся история Git**. База уязвимостей нужна image scan; недоступная база не считается чистым результатом.
+CI retains reports for seven days. The secret scanner's custom template reports only the path, line, rule ID, and severity. Secret values stay out of output and artifacts. The scan covers the **current tree**. Review the Git history separately. The image scan requires a vulnerability database and treats an unavailable database as a failure.
 
-Артефакт `image-audit` включает `image-audit.json` со всеми уровнями серьёзности и полным списком пакетов, `image-sbom.cdx.json` с CycloneDX SBOM из этого же отчёта и `runtime.json` с результатом smoke. Отдельный шаг применяет порог HIGH/CRITICAL к полному отчёту. Артефакт загружается и при срабатывании порога.
+The `image-audit` artifact includes `image-audit.json` with all severities and the full package inventory, `image-sbom.cdx.json` with the CycloneDX SBOM generated from the same report, and `runtime.json` with smoke test results. A separate step applies the HIGH/CRITICAL threshold to the full report. The artifact is uploaded even when that threshold fails the job.
 
-Чувствительность шаблона проверена отрицательным контролем с временно созданными RSA PEM и OpenSSH Ed25519 ключами: сканер обнаруживает ключ, но отчёт не содержит его материала. Проверка эвристическая: встроенные правила и исключения Trivy, включая example/test paths, могут пропустить данные. Нулевой отчёт не доказывает отсутствие всех видов секретов; настоящие ключи нельзя помещать в fixtures или примеры.
+A control test used temporary RSA PEM and OpenSSH Ed25519 keys to verify that the scanner detects key material and omits it from the report. Detection is heuristic. Trivy's built-in rules and exclusions can miss data, including secrets in example and test paths. Keep real keys out of fixtures and examples even when the report is empty.
 
-Новый значимый finding блокирует соответствующую задачу. Сопровождающий репозитория `Artem7898` назначает конкретного владельца, сохраняет advisory ID, затронутую версию, применимость и срок устранения в защищённом журнале задач. Для доступного исправления обновляется lock и повторяется полный CI. Для неподтверждённой достижимости нельзя писать «не применимо» без проверки. Эта версия **не содержит исключений**, blanket ignore или автоматического принятия риска; принятие риска требует отдельного решения владельца эксплуатации. Чувствительные подробности передаются через приватный security report, а не публичный issue.
+A new significant finding blocks the corresponding job. The repository maintainer, `Artem7898`, assigns an owner and records the advisory ID, affected version, applicability, and remediation deadline in a protected issue tracker. Update the lock if a fix is available and rerun the full CI. An assessment of applicability requires checking reachability. This version uses **no exceptions**, blanket ignores, or automatic risk acceptance. The deployment owner must explicitly accept any risk. Submit sensitive details through a private security report and keep them out of public issues.
 
-## Один образ для web и worker
+## One image for web and worker
 
 ```sh
 docker build --pull --tag ai-agents-platform:security .
 ```
 
-Для изолированного PostgreSQL задать `DATABASE_URL` и `DJANGO_SETTINGS_MODULE=config.settings.dev_postgres`, затем выполнить:
+Set `DATABASE_URL` to an isolated PostgreSQL database and set `DJANGO_SETTINGS_MODULE=config.settings.dev_postgres`, then run the smoke test.
 
 ```sh
 python scripts/container_runtime_smoke.py \
   --image ai-agents-platform:security --output security-reports/runtime.json
 ```
 
-Проверка запускается на Linux с Docker host networking. Она разрешает только loopback PostgreSQL и явно тестовое имя БД (`image_smoke*`, `audit_*`, `security_*`, `test_*`). Миграции выполняются только в этой отдельной БД. Web проходит `/ready/`, worker действительно запускает цикл outbox. Оба процесса записывают версии Django/DRF/Python своим PID 1 перед запуском приложения. Отчёт сохраняет неизменяемый image ID обоих контейнеров; приватные параметры БД и логи приложения в него не входят. После проверки удаляются только контейнеры, созданные этой командой.
+The smoke test runs on Linux with Docker host networking. It allows only loopback PostgreSQL and requires an explicit test database name (`image_smoke*`, `audit_*`, `security_*`, or `test_*`). It runs migrations only in that database. Web passes `/ready/` and the worker starts its outbox loop. PID 1 in both containers records the Django, DRF, and Python versions before starting the application. The report records the immutable image IDs and omits private database settings and application logs. Cleanup removes only containers created by the command.
 
-Дополнительно smoke импортирует реальные grpc, GCP Secret Manager, AWS SDK, OTLP gRPC и psycopg, проверяет CRC32C по известному вектору. Затем настоящий HTTP API принимает безопасный workflow из одного condition-узла; отдельный worker завершает его с результатом `true`. Повтор того же API-ключа операции возвращает тот же `run_id`; проверяются события и ровно одна завершённая outbox-команда. Одноразовый API-токен существует только в отдельной тестовой БД и памяти проверяющего процесса, не в отчёте. Проверка не вызывает LLM или внешнюю доставку.
+The smoke test imports grpc, GCP Secret Manager, AWS SDK, OTLP gRPC, and psycopg and checks CRC32C against a known vector. The real HTTP API accepts a safe one-node condition workflow and a separate worker completes it with result `true`. Repeating the same idempotency key returns the same `run_id`. The test verifies the events and exactly one completed outbox command. Its disposable API token stays in the isolated test database and test process memory, outside the report. The test runs without LLM calls or external delivery.
 
-## Граница финального образа
+## Final image contents
 
-Первый фактический scan старого Debian 12.15 образа обнаружил **104 HIGH и 2 CRITICAL** OS-записи. Даже отдельная база Debian 13 имела **54 HIGH**. Эти результаты не были скрыты исключениями. Для финального runtime выбран официальный Python 3.12 / Alpine 3.25 с закреплённым OCI digest; Python остаётся в ветке 3.12. Фактически проверенный контейнер использует Python `3.12.16`, Django `5.2.20`, DRF `3.18.2`. На amd64 прошли native SDK imports и полный API→outbox→worker smoke; другие архитектуры требуют собственного приёмочного прогона.
+The first scan of the old Debian 12.15 image found **104 HIGH and 2 CRITICAL** OS advisories. A separate Debian 13 base had **54 HIGH**. Those scans used no exceptions to suppress the findings. The final runtime uses official Python 3.12 on Alpine 3.25, pinned to its OCI digest. The tested container ran Python `3.12.16`, Django `5.2.20`, and DRF `3.18.2`. Native SDK imports and the complete API → outbox → worker smoke passed on amd64. Other architectures require their own acceptance runs.
 
-Git остаётся только в Debian build stage. `uv --python-platform` выбирает зафиксированные musllinux wheels для amd64/arm64; финальный Alpine процесс проверяет их импорт. В runtime Git не установлен: разработческие `triage_demo proof`/Git provenance команды выполняются на host checkout, где установлен Git. Службы web/worker и обычные management commands сохраняются. База содержит CA; необходимые `libgcc` и `libstdc++` берутся из отдельного официального Node Alpine 3.25 image, также закреплённого OCI digest. В runtime переносятся только три файла библиотек и **точные upstream APK records**, включая восстановление исходного symlink; Node и npm не копируются. Это сохраняет видимость библиотек для OS scanner. Версии пакетов, исходный image digest, file hashes и symlink сохраняются в `/usr/local/share/ai-agents-platform/native-runtime-provenance.json` внутри образа.
+Git stays in the Debian build stage. `uv --python-platform` selects the pinned musllinux wheels for amd64 and arm64, and the final Alpine process checks their imports. Run developer commands such as `triage_demo proof` and Git provenance checks from a host checkout with Git installed. The image retains the web and worker services and regular management commands. Its base image includes CA certificates. The required `libgcc` and `libstdc++` libraries come from a separate official Node Alpine 3.25 image pinned to its OCI digest. Only three library files and their **exact upstream APK records** are copied into the runtime, with the original symlink restored. Node and npm stay in the donor image. The APK records keep the libraries visible to the OS scanner. Package versions, the source image digest, file hashes, and the symlink are recorded in `/usr/local/share/ai-agents-platform/native-runtime-provenance.json` inside the image.
 
-Финальный runtime также исключает `pip`, `ensurepip` и `uv`. Smoke проверяет отсутствие установщиков, отказ старта с неполной production-конфигурацией и штатный запуск в локальном режиме.
+The final runtime excludes `pip`, `ensurepip`, and `uv`. The smoke test checks the absence of installers, refusal to start with incomplete production settings, and successful startup in local mode.
 
-Независимый scan donor Node image обнаружил **22 HIGH** в его npm `tar`; эти пакеты не входят в runtime и не исполняются при копировании библиотек. У двух перенесённых OS-пакетов таких предупреждений не было. Build/donor images не заявляются чистыми и не разворачиваются как приложение. Проверка финального Alpine runtime дала **0 HIGH/CRITICAL**, включая проверку неисправленных advisory; финальный релиз повторяет scan для своего точного image ID и сохраняет полный package inventory. Ноль относится к обнаруженным advisory на дату базы, не ко всем возможным уязвимостям.
+An independent scan of the Node donor image found **22 HIGH** in its npm `tar` package. Library copying runs without those packages, and they stay outside the final runtime. The two copied OS packages had no such findings. Build and donor images stay out of application deployments and have no clean-scan claim. The final Alpine runtime scan found **0 HIGH/CRITICAL**, including unfixed advisories. A final release scans its exact image ID again and retains the full package inventory. A zero count describes findings on the database date.
 
-В Alpine `google-crc32c` использует корректную Python-реализацию: известный CRC32C вектор прошёл. Это функциональная совместимость, не обещание скорости C-extension. Пакетные APK downloads не нужны сборке: она использует официальные разрешённые container artifacts и PyPI/Git, не меняя сетевую политику Cloud.
+On Alpine, `google-crc32c` uses its Python implementation and passes a known CRC32C vector. This checks correctness. C-extension performance requires its own measurement. The build requires no APK downloads and uses approved official container artifacts, PyPI, and Git under the existing Cloud network policy.
 
-На настоящем стенде проверка образа дополняется production-настройками, TLS, правами БД и инфраструктурными проверками. Изолированный smoke не подтверждает готовность конкретного хостинга.
+The actual deployment also needs production settings, TLS, database privileges, and infrastructure checks. Verify these on the target host separately from the isolated smoke test.

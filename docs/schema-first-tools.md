@@ -1,5 +1,7 @@
 # Schema-first tools and bounded repairs
 
+English · [Русский](schema-first-tools-ru.md)
+
 Tool registration builds a strict Pydantic argument model from the function's annotated parameters. The same model defines the advertised tool schema and validates arguments before Python execution. Unknown fields, invalid types and non-finite numbers are rejected. JSON forms such as UUID and date strings are validated in JSON mode; validated nested Pydantic values retain their Python types when passed to the function.
 
 ## Validation before execution

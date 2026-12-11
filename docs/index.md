@@ -1,25 +1,62 @@
 # AI Agents Platform documentation
 
-Start with the repository [README](https://github.com/Artem7898/ai-agents-platform#readme) or [Russian setup guide](https://github.com/Artem7898/ai-agents-platform/blob/main/README_RU.md).
+English · [Русский](index-ru.md)
 
-- [Operations and recovery](operations.md): release, worker, backup and recovery procedures.
-- [Security roadmap audit](audits/security-roadmap-2026-12-09.md): uploaded plan, implemented controls, acceptance evidence and external prerequisites.
-- [Dependency and image checks](security-dependency-checks.md): fixed packages, scans, pinned Actions and coverage limits.
-- [SQL query safety](sql-query-safety.md): static gate and separate object-permission checks.
-- [Operator queue and team grants](triage-operator-queue.md): stable waiting queue, explicit grants and live revocation.
-- [Triage V2 and evaluation](triage-v2-evaluation.md): independent outcomes and held-out scoring without invented quality claims.
-- [Local helpdesk contract](local-helpdesk-contract.md): signed, atomic and deduplicated inbound events; real vendor deferred.
-- [Knowledge access](knowledge-security.md): owner-scoped search profiles and bounded responses.
-- [Data retention](data-retention.md): content-free diagnostics, minimization and explicit run-content erasure.
-- [Production security operations](security-operations.md): least-privilege roles, host checks and recovery rehearsal.
-- [Windows 11 installation](windows-11.md): native PowerShell setup, web/worker version binding and verification limits.
-- [External-operation recovery](side-effects.md): opt-in intent ledger, unknown outcomes, provider reconciliation and authorized review; fake-provider pilot only.
-- [External-outcome ADR](adr/side-effect-outcome-uncertainty.md): safety invariants, evidence semantics and compatibility boundaries.
-- [Recovery/evidence/UX audit](audits/recovery-evidence-ux.md): implemented items, remaining boundaries and regression references.
-- [Reproduce independent recovery evidence](recovery-evidence-demo.md): a fresh local proof and offline consistency verification.
-- [KumoMTA evidence research](research/kumomta-evidence-completeness.md): pinned-source findings and limits; no live MTA integration.
-- [AgentOps EN/RU video guide](agentops-video-guide.md): a silent 9:34 walkthrough of the customer and legacy administrator interfaces, workflow setup and saving after human review; synthetic LLM/provider replies, with a downloadable player and English/Russian subtitles.
-- Generated development API schemas: `/api/v2/docs`.
-- Domain contracts: `src/agents/schemas.py`, `src/workflows/schemas.py`, `src/runs/schemas.py`.
+English is the primary language. Each guide links to its Russian translation.
+See the [project README](https://github.com/Artem7898/ai-agents-platform#readme)
+for local setup and API examples.
 
-The application provides persisted workflow execution and inspection. External effects require idempotent tools. There is no arbitrary rollback API and no verified deployment-specific latency or availability guarantee.
+## Setup and operations
+
+- [Browser console](console.md) covers the UI, permissions and local development.
+- [Video tutorial](agentops-video-guide.md) walks through the customer and administrator interfaces with English and Russian subtitles.
+- [Windows 11 installation](windows-11.md) covers native PowerShell setup and web/worker verification.
+- [Operations and recovery](operations.md) covers releases, migrations, workers, backups and recovery.
+- [Portable GGUF pilot](cloud-gguf.md) covers model artifacts and validation for the local and cloud deployments.
+
+## Security and privacy
+
+- [Security policy](https://github.com/Artem7898/ai-agents-platform/blob/main/SECURITY.md) explains private vulnerability reporting and supported versions.
+- [Security roadmap audit](audits/security-roadmap-2026-12-09.md) records implemented controls, acceptance evidence and external prerequisites.
+- [Dependency and image checks](security-dependency-checks.md) covers pinned components, scans and their scope.
+- [Production security operations](security-operations.md) covers database roles, host configuration and recovery rehearsal.
+- [SQL query safety](sql-query-safety.md) covers the static SQL check and database object permissions.
+- [Knowledge access](knowledge-security.md) covers owner-scoped search profiles and bounded responses.
+- [Data retention](data-retention.md) covers diagnostics without user content, minimization and run-content erasure.
+- [Secret management](secret-manager.md) covers supported backends and key rotation.
+- [Security roadmap evidence](https://github.com/Artem7898/ai-agents-platform/blob/main/docs/evidence/security-roadmap/README.md) collects the verification reports and checksums.
+
+## Models, workflows and usage
+
+- [LLM runtimes](llm-runtimes.md) covers endpoint, model and credential configuration.
+- [Provider connections](provider-connections.md) covers BYOK, model catalog and fallback.
+- [Schema-first tools](schema-first-tools.md) covers registered tools, validation and bounded repairs.
+- [Structured results](structured-results.md) covers output schemas and persisted results.
+- [LLM usage and quotas](llm-usage.md) covers metering, quotas and reconciliation.
+
+## Accounts and billing
+
+- [Local SaaS and trials](local-saas.md) covers local onboarding, invitations, workspace roles and trial limits.
+- [Subscriptions and overage](subscriptions-billing.md) covers periods, invoices and metering.
+- [Local commercial plan audit](audits/local-commercial-plan-2026-12-10.md) records implementation and verification.
+
+## Triage and external operations
+
+- [Ticket triage demo](triage-demo.md) walks through the demo and worker-crash proof.
+- [Operator queue and team grants](triage-operator-queue.md) covers stable queues, explicit grants and live revocation.
+- [Triage V2 and evaluation](triage-v2-evaluation.md) covers independent outcomes and evaluation on held-out data.
+- [Local helpdesk contract](local-helpdesk-contract.md) covers signed inbound events, atomic writes and deduplication.
+- [External-operation recovery](side-effects.md) covers the opt-in synthetic-provider pilot, unknown outcomes and operator reconciliation.
+- [External-outcome ADR](adr/side-effect-outcome-uncertainty.md) records safety and compatibility decisions.
+- [Recovery, evidence and UX audit](audits/recovery-evidence-ux.md) records implemented items, regressions and remaining limits.
+- [Reproduce independent recovery evidence](recovery-evidence-demo.md) covers the local proof and offline verifier.
+- [Recovery audit evidence](https://github.com/Artem7898/ai-agents-platform/blob/main/docs/evidence/recovery-audit/README.md) and [external-operation evidence](https://github.com/Artem7898/ai-agents-platform/blob/main/docs/evidence/side-effects/README.md) contain the published verification bundles.
+- [KumoMTA evidence research](research/kumomta-evidence-completeness.md) records findings from a pinned source revision.
+
+The development server exposes generated API schemas at `/api/v2/docs`.
+Domain contracts live in `src/agents/schemas.py`, `src/workflows/schemas.py`
+and `src/runs/schemas.py`.
+
+The platform persists workflow execution and its inspection data. External
+effects require idempotent tools. Each deployment must validate its own
+latency and availability. External effects have no general rollback API.

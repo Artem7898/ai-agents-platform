@@ -1,5 +1,7 @@
 # Structured workflow results
 
+English · [Русский](structured-results-ru.md)
+
 An `llm_call` node can select a server-registered Pydantic output contract. Its result is then a validated JSON object available to conditions, templates, checkpoints and the workflow output. Nodes without `output_schema` keep their existing text/tool-call behavior.
 
 ## Select a contract

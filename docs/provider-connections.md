@@ -1,6 +1,6 @@
 # Provider connections, model catalog, and fallback
 
-[Русский](provider-connections-ru.md)
+English · [Русский](provider-connections-ru.md)
 
 The console's **Model connections** page at `/console/connections/` lets an
 authenticated owner add a provider, test a selected model, refresh its catalog,

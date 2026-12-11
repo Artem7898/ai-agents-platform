@@ -1,5 +1,7 @@
 # Data minimization, diagnostics and scoped retention
 
+English · [Русский](data-retention-ru.md)
+
 The content and metadata lifecycles serve different purposes. Inputs, checkpoints,
 frozen prompts and owner-authorized run events contain content needed to resume a
 workflow. Production diagnostic logs must not copy that content. A receipt or a

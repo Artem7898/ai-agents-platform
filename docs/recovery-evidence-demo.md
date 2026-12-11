@@ -1,14 +1,16 @@
 # Reproduce recovery safety and inspect independent evidence
 
+English · [Русский](recovery-evidence-demo-ru.md)
+
 This walkthrough uses the platform's local synthetic HTTP provider. It does not send real email, certify an email service, or require paid-service credentials. Provider observations are stored outside the application PostgreSQL database.
 
-A [reviewed sample bundle and validation results](evidence/recovery-audit/README.md) are published for application revision `cc7365da400732ba22be6998a9b14d29f9b03567`. Use the commands below to generate your own fresh observations; do not treat the sample as a new run of a different revision.
+A [reviewed sample bundle and validation results](https://github.com/Artem7898/ai-agents-platform/blob/main/docs/evidence/recovery-audit/README.md) are published for application revision `cc7365da400732ba22be6998a9b14d29f9b03567`. Use the commands below to generate your own fresh observations; do not treat the sample as a new run of a different revision.
 
 The fixture accepts one logical request, withholds its HTTP response, and lets the test terminate only its own child worker with `SIGKILL`. Recovery waits for the actual persisted lease and reconciles the same operation. An independent receiver records request and receipt lists; the negative control demonstrates that it can count two simulated effects.
 
 ## Prepare the test environment
 
-Follow the [repository checks](../README.md#checks) to install locked Python dependencies and configure PostgreSQL. The database role must be allowed to create the isolated pytest database. Keep `DATABASE_URL` in your local environment or ignored configuration.
+Follow the [repository checks](https://github.com/Artem7898/ai-agents-platform/blob/main/README.md#checks) to install locked Python dependencies and configure PostgreSQL. The database role must be allowed to create the isolated pytest database. Keep `DATABASE_URL` in your local environment or ignored configuration.
 
 ```sh
 uv sync --frozen --all-extras
@@ -53,7 +55,7 @@ uv run --frozen python manage.py verify_effects_evidence "$EFFECTS_PROOF_DIR"
 
 The checks cover file hashes and bounded paths, case/JUnit consistency, operation/run/intent identities, the original payload hash, actual request and receipt lists, the crash/lease/restart chronology, worker-log identity and transition history. A changed counter with an unchanged request list is not a valid proof. A matching manifest alone is insufficient.
 
-Each run generates new UUIDs, times and report hashes. Compare the invariants and source revision instead of expecting byte-identical reports from separate executions. The existing [PR #17 snapshot](evidence/side-effects/README.md) remains historical evidence; it is not silently rewritten into a fresh run.
+Each run generates new UUIDs, times and report hashes. Compare the invariants and source revision instead of expecting byte-identical reports from separate executions. The existing [PR #17 snapshot](https://github.com/Artem7898/ai-agents-platform/blob/main/docs/evidence/side-effects/README.md) remains historical evidence; it is not silently rewritten into a fresh run.
 
 ## Review the operator flow
 

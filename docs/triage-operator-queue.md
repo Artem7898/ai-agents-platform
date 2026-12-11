@@ -1,22 +1,24 @@
-# Очередь операторов triage
+# Triage operator queue
 
-`/console/triage/` показывает отдельную очередь ожидающих решений и историю законченных запусков. Законченные заявки больше не вытесняют старую ожидающую заявку из последних 50 строк. Процессы workflow и прежние замороженные контракты V1 сохраняются; V2 добавляет явные решения «подтвердить», «передать человеку» и «отклонить».
+English · [Русский](triage-operator-queue-ru.md)
 
-## Страницы и доступ
+`/console/triage/` shows a dedicated queue of runs awaiting decisions and a history of finished runs. Older pending tickets stay visible even after 50 other tickets finish. Existing workflows and frozen V1 contracts are preserved. V2 adds explicit decisions to confirm, hand off to a person, or reject.
 
-`GET /console/api/triage/runs/?scope=queue&limit=50` возвращает ожидающие запуски по времени последнего зарегистрированного перехода в `waiting_human`, затем по UUID. Для старого запуска без такого события используется неизменяемый `created_at`. Время обновления lease не меняет очередь. `scope=history` выбирает только `completed`, `failed`, `cancelled` и сортирует по времени создания и UUID в обратном порядке.
+## Pages and access
 
-`next_cursor` непрозрачен: он подписан сервером, связан с текущим пользователем и видом очереди, действует сутки. Передайте его без изменений параметром `cursor`. Размер страницы — от 1 до 100. В неизменной выборке курсор не пропускает и не повторяет записи. При изменении состояний очередь меняется; это не транзакционный снимок всех страниц. На каждой странице права проверяются заново.
+`GET /console/api/triage/runs/?scope=queue&limit=50` returns pending runs ordered by the time of their latest recorded transition to `waiting_human`, then by UUID. A legacy run without that event uses its immutable `created_at`. Lease updates leave the queue order intact. `scope=history` selects only `completed`, `failed`, and `cancelled` runs and sorts by creation time and UUID in descending order.
 
-`selected=<run UUID>` позволяет оставить квитанцию выбранной заявки на экране после её завершения и исчезновения из очереди. Эта проекция применяет тот же доступ владельца/назначения. Для чужого или отозванного запуска `selected` равен `null`.
+`next_cursor` is opaque. The server signs it, binds it to the current user and queue scope, and expires it after one day. Pass it unchanged as the `cursor` parameter. Page sizes range from 1 to 100. For a stable result set, the cursor neither skips nor repeats records. State changes can alter the queue between pages. Pagination does not provide a transactional snapshot. Access is checked again on every page.
 
-По умолчанию доступ сохраняется только у владельца workflow, включая случаи, когда пользователь — staff. Делегирование требует одновременно активного членства и активного назначения конкретного triage-запуска. Командная роль не открывает workflow, настройки агента, runtime, биллинг и произвольные инструменты.
+Use `selected=<run UUID>` to keep a selected ticket's receipt visible after its run finishes and leaves the queue. This projection applies the same ownership and assignment checks. For another owner's run or a run with revoked access, `selected` is `null`.
 
-## Выдать доступ
+By default, access is limited to the workflow owner, including when the user is staff. Delegation requires both active membership and an active assignment for the specific triage run. Team roles grant access only to the assigned review. They do not grant access to the workflow, agent settings, runtime, billing, or arbitrary tools.
 
-Команда `triage_access` предназначена для доверенного локального административного хоста с доступом к БД. Параметр `--owner` не является механизмом удалённой аутентификации. На публичный HTTP она не выведена. Используйте уже созданные активные Django-аккаунты.
+## Grant access
 
-Пример Bash, из корня репозитория:
+Run `triage_access` on a trusted local administrative host with database access. The `--owner` parameter provides no remote authentication. The command has no public HTTP endpoint. Use existing active Django accounts.
+
+Run this Bash example from the repository root:
 
 ```bash
 set -euo pipefail
@@ -36,25 +38,25 @@ uv run --frozen python manage.py triage_access assign \
   --run-id "$TRIAGE_ACCESS_RUN_ID" --user "$TRIAGE_REVIEWER"
 ```
 
-Если `assign` вызвать без `--user`, решение доступно любому активному члену назначенной команды. Новое назначение деактивирует предыдущее, сохраняя его актёра и идентичность. Владелец сохраняет возможность принять решение.
+Omit `--user` from `assign` to let any active member of the assigned team decide. A new assignment deactivates the previous one and preserves its actor and identity. The owner can still make a decision.
 
-Отозвать членство:
+Revoke membership:
 
 ```bash
 uv run --frozen python manage.py triage_access revoke \
   --owner "$TRIAGE_OWNER" --team "$TRIAGE_TEAM_ID" --user "$TRIAGE_REVIEWER"
 ```
 
-## Решение и отзыв
+## Decisions and revocation
 
-При создании команды возобновления в той же транзакции сохраняется `TriageReviewDecision`: пользователь, владелец, run/command/assignment ID, узел и SHA-256 входа. Текст заявки и заметка не дублируются в этом служебном журнале. История решений не изменяется через сервисы ORM.
+The transaction that creates the resume command also stores a `TriageReviewDecision` with the user, owner, run ID, command ID, assignment ID, node, and input SHA-256. The audit record omits the ticket text and note. ORM services leave the decision history immutable.
 
-Worker повторно проверяет активность пользователя, текущее назначение, членство, принадлежность владельцу и соответствие хеша перед `resume`. Отозванная до обработки команда завершается без возобновления; запуск остаётся ожидающим, а событие `triage_review_revoked` содержит только служебные идентификаторы. Владелец может принять новое решение. Старые команды без нового audit ID проверяются по действующему владельцу, сохраняя исходную схему и вход.
+Before `resume`, the worker rechecks user activity, current assignment, membership, ownership, and the input hash. If access is revoked before processing, the command ends without resuming the run. The run stays pending, and the `triage_review_revoked` event contains only internal identifiers. The owner can make a fresh decision. Legacy commands without the new audit ID are checked against the current owner and keep their original schema and input.
 
-Проверка выполняется перед возобновлением. Отзыв после начала исполнения не отменяет уже принятую внешнюю операцию: перед конкретным инструментом также необходимы проверки ресурса и провайдера. Универсальное exactly-once из этой проверки не следует.
+This check happens before the run resumes. Revoking access after execution begins cannot undo an external operation that has already been accepted. Individual tools also need resource and provider checks before use. This check provides no general exactly-once guarantee.
 
-Публичная форма V1 и контракт `ConfirmedCategoryV1` по-прежнему требуют `approved=true`. Для совместимости замороженных V1-графов внутренний вызов владельца может передать отдельное строго типизированное отрицательное решение `approved=false` с известной категорией и ограниченной заметкой: оно сохраняется как отказ и ведёт по исходной ветке без записи. Оно не считается подтверждением, недоступно делегированному оператору и не может пройти контракт инструмента сохранения. Строки `"false"` и числа `0` не принимаются. V2 допускает `handoff`/`reject` только с `approved=false`, пустой категорией и непустым обоснованием. Эти решения не авторизуют запись в тестовый helpdesk. Передача человеку — зафиксированный исход для ручной обработки, а не обещание автоматической доставки следующему оператору.
+The public V1 form and the `ConfirmedCategoryV1` contract still require `approved=true`. For compatibility with frozen V1 graphs, an internal owner call can pass a separate, strictly typed negative decision with `approved=false`, a known category, and a bounded note. The decision is saved as a refusal and follows the original branch without writing. Only the owner can pass it. It does not count as confirmation and cannot satisfy the save tool contract. The string `"false"` and the number `0` are rejected. V2 allows `handoff` or `reject` only with `approved=false`, an empty category, and a nonempty reason. These decisions cannot authorize a write to the test helpdesk. A handoff records an outcome for manual handling. It does not deliver the ticket automatically to another operator.
 
-## Регрессии
+## Regression coverage
 
-`tests/integration/test_triage_console.py` проверяет старую ожидающую заявку после 50 завершённых, одинаковые timestamps на нескольких страницах, подпись и область курсора, выборку двух владельцев, явные назначения, отзыв до решения и в worker, конфликт двух решений, неизменяемую историю и контракты V1/V2. `frontend/src/pages/Triage.test.tsx` проверяет страницы/историю, сохранение выбранной квитанции и V2-отказ без разрешения записи.
+`tests/integration/test_triage_console.py` covers an older waiting ticket after 50 completed tickets, identical timestamps across pages, cursor signature and scope, queries for two owners, explicit assignments, revocation before a decision and in the worker, conflicting decisions, immutable history, and the V1/V2 contracts. `frontend/src/pages/Triage.test.tsx` covers pagination and history, keeping the selected receipt visible, and V2 rejection without write authorization.

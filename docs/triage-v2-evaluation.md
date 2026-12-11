@@ -1,5 +1,7 @@
 # Triage V2: independent outcomes and reproducible evaluation
 
+English · [Русский](triage-v2-evaluation-ru.md)
+
 V1 remains registered and unchanged. A run freezes its workflow, agent and schema;
 creating V2 does not rewrite a waiting V1 run. `ConfirmedCategoryV1` still means
 explicit approval and does not accept `approved=false`.

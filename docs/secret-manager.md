@@ -1,5 +1,7 @@
 # Secret Manager backends and key rotation
 
+English · [Русский](secret-manager-ru.md)
+
 Managed LLM runtimes can resolve credentials from Vault KV v2, AWS Secrets Manager and Google Secret Manager at the same time. Each runtime still stores only a `secret_ref` alias. The server maps that alias to one approved backend and locator; provider keys do not enter runtime records, run snapshots or API responses.
 
 The feature applies to agents with a managed `runtime_id`. Agents with `runtime_id: null` retain the existing global `OPENAI_API_KEY` client. Assign those agents a managed runtime to use external secret resolution and rotation.

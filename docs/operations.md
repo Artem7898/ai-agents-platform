@@ -1,5 +1,7 @@
 # Operations and recovery
 
+English · [Русский](operations-ru.md)
+
 ## Release and migration
 
 Use the same pinned release, `uv.lock`, settings and database for web and worker. Run `uv sync --frozen --no-dev`; never update dependencies implicitly during a release. Production uses `config.settings.prod`, explicit hostnames, a generated secret key and PostgreSQL. Keep API tokens, LLM keys and backups in access-controlled storage.

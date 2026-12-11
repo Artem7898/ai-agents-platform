@@ -1,3 +1,7 @@
-Documentation lives in docs/index.md and docs/operations.md.
+Documentation starts at docs/index.md (English) and docs/index-ru.md (Russian).
 Local setup and API examples: README.md and README_RU.md.
 mkdocs.yml is provided for optional documentation tooling; MkDocs is not a runtime dependency.
+
+Документация доступна в docs/index.md (английский) и docs/index-ru.md (русский).
+Локальный запуск и примеры API описаны в README.md и README_RU.md.
+mkdocs.yml предназначен для сборки документации. Приложение работает без MkDocs.

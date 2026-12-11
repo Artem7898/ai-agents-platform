@@ -1,5 +1,7 @@
 # LLM runtimes
 
+English · [Русский](llm-runtimes-ru.md)
+
 An agent can select an OpenAI, Ollama or OpenAI-compatible runtime while using
 the same `AsyncOpenAI` transport. A runtime records its endpoint, permitted
 models and supported request features. Credentials resolve from protected

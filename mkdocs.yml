@@ -3,9 +3,97 @@ site_url: https://github.com/Artem7898/ai-agents-platform
 repo_url: https://github.com/Artem7898/ai-agents-platform
 theme:
   name: material
+  language: en
+plugins:
+  - search:
+      lang:
+        - en
+        - ru
+markdown_extensions:
+  - toc:
+      slugify: !!python/name:markdown.extensions.toc.slugify_unicode
+# Link to the checksum-protected originals in GitHub.
+exclude_docs: |
+  /evidence/recovery-audit/README.md
+  /evidence/security-roadmap/README.md
+  /evidence/side-effects/README.md
 nav:
   - Overview: index.md
-  - Operations: operations.md
-  - Local SaaS rehearsal: local-saas.md
-  - Локальные аккаунты и trial: local-saas-ru.md
-  - Commercial plan audit: audits/local-commercial-plan-2026-12-10.md
+  - Setup and operations:
+      - Browser console: console.md
+      - Video tutorial: agentops-video-guide.md
+      - Windows 11: windows-11.md
+      - Operations and recovery: operations.md
+      - Portable GGUF pilot: cloud-gguf.md
+  - Security and privacy:
+      - Security policy: https://github.com/Artem7898/ai-agents-platform/blob/main/SECURITY.md
+      - Security roadmap audit: audits/security-roadmap-2026-12-09.md
+      - Dependency and image checks: security-dependency-checks.md
+      - Production security operations: security-operations.md
+      - SQL query safety: sql-query-safety.md
+      - Knowledge access: knowledge-security.md
+      - Data retention: data-retention.md
+      - Secret management: secret-manager.md
+      - Roadmap evidence: https://github.com/Artem7898/ai-agents-platform/blob/main/docs/evidence/security-roadmap/README.md
+  - Models and workflows:
+      - LLM runtimes: llm-runtimes.md
+      - Provider connections: provider-connections.md
+      - Schema-first tools: schema-first-tools.md
+      - Structured results: structured-results.md
+      - LLM usage and quotas: llm-usage.md
+  - Accounts and billing:
+      - Local SaaS and trials: local-saas.md
+      - Subscriptions and overage: subscriptions-billing.md
+      - Commercial plan audit: audits/local-commercial-plan-2026-12-10.md
+  - Triage and external operations:
+      - Triage demo: triage-demo.md
+      - Operator queue and team grants: triage-operator-queue.md
+      - Triage V2 and evaluation: triage-v2-evaluation.md
+      - Local helpdesk contract: local-helpdesk-contract.md
+      - External-operation recovery: side-effects.md
+      - External-outcome ADR: adr/side-effect-outcome-uncertainty.md
+      - Recovery evidence and UX audit: audits/recovery-evidence-ux.md
+      - Reproduce recovery evidence: recovery-evidence-demo.md
+      - Recovery audit evidence: https://github.com/Artem7898/ai-agents-platform/blob/main/docs/evidence/recovery-audit/README.md
+      - External-operation evidence: https://github.com/Artem7898/ai-agents-platform/blob/main/docs/evidence/side-effects/README.md
+      - KumoMTA evidence research: research/kumomta-evidence-completeness.md
+  - Русский:
+      - Обзор: index-ru.md
+      - Установка и эксплуатация:
+          - Веб-консоль: console-ru.md
+          - Видеообзор: agentops-video-guide-ru.md
+          - Windows 11: windows-11-ru.md
+          - Эксплуатация и восстановление: operations-ru.md
+          - Переносимый GGUF-пилот: cloud-gguf-ru.md
+      - Безопасность и данные:
+          - Политика безопасности: https://github.com/Artem7898/ai-agents-platform/blob/main/SECURITY_RU.md
+          - Аудит плана безопасности: audits/security-roadmap-2026-12-09-ru.md
+          - Проверка зависимостей и образа: security-dependency-checks-ru.md
+          - Безопасность production-стенда: security-operations-ru.md
+          - Безопасность SQL: sql-query-safety-ru.md
+          - Доступ к базе знаний: knowledge-security-ru.md
+          - Хранение данных: data-retention-ru.md
+          - Управление секретами: secret-manager-ru.md
+          - Результаты проверки плана: evidence/security-roadmap/README-ru.md
+      - Модели и сценарии:
+          - Среды выполнения LLM: llm-runtimes-ru.md
+          - Подключения провайдеров: provider-connections-ru.md
+          - Инструменты со схемами: schema-first-tools-ru.md
+          - Структурированные результаты: structured-results-ru.md
+          - Использование LLM и квоты: llm-usage-ru.md
+      - Аккаунты и биллинг:
+          - Локальный SaaS и пробный доступ: local-saas-ru.md
+          - Подписки и доплата: subscriptions-billing-ru.md
+          - Аудит коммерческого плана: audits/local-commercial-plan-2026-12-10-ru.md
+      - Триаж и внешние операции:
+          - Демонстрация триажа: triage-demo-ru.md
+          - Очередь операторов и права команды: triage-operator-queue-ru.md
+          - Triage V2 и оценка: triage-v2-evaluation-ru.md
+          - Локальный контракт helpdesk: local-helpdesk-contract-ru.md
+          - Восстановление внешних операций: side-effects-ru.md
+          - ADR по внешним исходам: adr/side-effect-outcome-uncertainty-ru.md
+          - Аудит восстановления, доказательств и UX: audits/recovery-evidence-ux-ru.md
+          - Воспроизведение доказательств восстановления: recovery-evidence-demo-ru.md
+          - Материалы аудита восстановления: evidence/recovery-audit/README-ru.md
+          - Проверки внешних операций: evidence/side-effects/README-ru.md
+          - Исследование доказательств KumoMTA: research/kumomta-evidence-completeness-ru.md

@@ -1,5 +1,7 @@
 # Subscriptions and metered overage
 
+English · [Русский](subscriptions-billing-ru.md)
+
 The billing core combines a monthly subscription with an explicit, bounded allowance for paid overage. It provides immutable plan versions, calendar periods, internal invoices and recorded payment evidence. It uses the existing [invocation ledger](llm-usage.md) to meter every dispatched LLM attempt, including retries and repairs.
 
 The payment provider is deliberately left unselected. This release does not provide a hosted checkout, provider webhook, recurring charge scheduler or automatic collection. Staff can record a payment only after verifying it outside the platform. That action is an operator attestation; it does not claim that the application checked a provider signature or bank settlement.

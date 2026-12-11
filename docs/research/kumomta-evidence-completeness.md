@@ -1,61 +1,63 @@
-# KumoMTA: смысл и полнота подтверждений
+# KumoMTA: meaning and completeness of evidence
 
-Это исследование официальной документации и исходного кода, а не интеграционный прогон. KumoMTA не устанавливался, SMTP-запросы и настоящие письма не отправлялись. В платформе остаётся локальный `fake_email`; настоящий пилот отложен по решению пользователя.
+English · [Русский](kumomta-evidence-completeness-ru.md)
 
-Проверенная версия официального репозитория [`KumoCorp/kumomta`](https://github.com/KumoCorp/kumomta) — [`b6034bb762e9f6343d8e0f5bca50178148e3086e`](https://github.com/KumoCorp/kumomta/commit/b6034bb762e9f6343d8e0f5bca50178148e3086e). Все выводы ниже относятся к этому SHA и конкретным настройкам, упомянутым в источниках. Они не переносятся автоматически на другую сборку или конфигурацию.
+This study reviewed official documentation and source code. No KumoMTA installation, integration run, SMTP requests, or real email sends were performed. The platform keeps its local `fake_email`. A real pilot was deferred at the user's direction.
 
-## Какие события можно различить
+The review covered official repository [`KumoCorp/kumomta`](https://github.com/KumoCorp/kumomta) at commit [`b6034bb762e9f6343d8e0f5bca50178148e3086e`](https://github.com/KumoCorp/kumomta/commit/b6034bb762e9f6343d8e0f5bca50178148e3086e). The findings apply to this SHA and the specific settings cited in the sources. Other builds and configurations need separate verification.
 
-Официальное [описание log record](https://github.com/KumoCorp/kumomta/blob/b6034bb762e9f6343d8e0f5bca50178148e3086e/docs/reference/log_record.md) разделяет типы событий и протоколы:
+## Distinguishable events
 
-| Событие / поле | Что сообщает | Чего само по себе не устанавливает |
+The official [log record reference](https://github.com/KumoCorp/kumomta/blob/b6034bb762e9f6343d8e0f5bca50178148e3086e/docs/reference/log_record.md) distinguishes event types and protocols:
+
+| Event or field | What it reports | What it cannot establish on its own |
 | --- | --- | --- |
-| `Reception` | Наблюдение при обработке входящего SMTP/HTTP-сообщения | Окончательный успешный ответ клиенту, дальнейшую доставку и прочтение |
-| `Delivery` | Положительное завершение попытки по используемому транспорту/политике | Размещение в пользовательской папке Inbox или прочтение человеком |
-| `Bounce` | Постоянный отказ и завершение попыток доставки для сообщения | Что исходное намерение никогда не было принято MTA |
-| `TransientFailure` | Временную проблему при попытке доставки | Разрешение приложению создать ещё одно такое же письмо |
-| `Expiration` / `AdminBounce` | Истечение срока очереди / административное завершение | Глобальное отсутствие другого приёма того же намерения |
-| `Feedback` | Разобранный ARF feedback report | Открытие письма или прочтение |
-| `Rejection` | Отрицательный ответ на конкретную входящую SMTP-команду | Исчерпывающий поиск всех попыток логического намерения |
-| `delivery_protocol` | Транспорт, например `ESMTP`, `Maildir`, `Lua` | Универсальный смысл одной только метки `Delivery` |
+| `Reception` | An observation while processing an inbound SMTP or HTTP message | Final success response to the client, subsequent delivery, or reading |
+| `Delivery` | Successful completion of an attempt under the active transport and policy | Placement in the recipient's Inbox or reading by a person |
+| `Bounce` | A permanent failure and the end of delivery attempts for the message | Whether the MTA ever accepted the original intent |
+| `TransientFailure` | A temporary problem during a delivery attempt | Authorization for the application to create another copy of the email |
+| `Expiration` / `AdminBounce` | Queue expiration or administrative termination | That no other acceptance of the same intent exists |
+| `Feedback` | A parsed ARF feedback report | Whether the email was opened or read |
+| `Rejection` | A negative response to a particular inbound SMTP command | A complete search across all attempts for the logical intent |
+| `delivery_protocol` | The transport, such as `ESMTP`, `Maildir`, or `Lua` | A universal interpretation of the `Delivery` label |
 
-Нужно сохранять связь между намерением платформы, конкретной попыткой, получателем, узлом MTA, протоколом и ответом. Отказ на `RCPT TO` или окончательный ответ на DATA относится к своей попытке и своей области; его нельзя автоматически распространять на другие запросы после потери соединения.
+Retain the association between the platform intent, specific attempt, recipient, MTA node, protocol, and response. A `RCPT TO` rejection or final DATA response applies to its own attempt and scope. Losing a connection does not extend that result to other requests.
 
-## Важная граница Reception и финального SMTP-ответа
+## Reception and the final SMTP response
 
-В просмотренном [SMTP server](https://github.com/KumoCorp/kumomta/blob/b6034bb762e9f6343d8e0f5bca50178148e3086e/crates/kumod/src/smtp_server.rs#L3400) вызов логирования `Reception` с кодом 250 расположен до `QueueManager::insert_or_unwind`. После этого шага вставка в очередь ещё может завершиться ошибкой: обработчик предусматривает временный отрицательный ответ или разрыв соединения. Финальный положительный SMTP-ответ клиенту записывается позднее в той же функции.
+In the reviewed [SMTP server](https://github.com/KumoCorp/kumomta/blob/b6034bb762e9f6343d8e0f5bca50178148e3086e/crates/kumod/src/smtp_server.rs#L3400), the call that logs `Reception` with code 250 occurs before `QueueManager::insert_or_unwind`. Queue insertion can still fail at that point. The handler allows a temporary negative response or a connection close. The final positive SMTP response is written to the client later in the same function.
 
-Поэтому наблюдение `Reception` нельзя без дополнительной корреляции отображать в утверждение «клиент получил окончательное подтверждение приёма». Для адаптера требуется точно определить точку принятия и проверить результат spool/queue, финальный ответ DATA, конфигурацию маршрутизации и обработку частичного результата. Наличие записи является полезным положительным наблюдением, но не заменяет этот договор.
+A `Reception` record therefore needs further correlation before it can support a claim that the client received final acceptance. An adapter must define the exact acceptance point and verify the spool and queue results, the final DATA response, routing configuration, and partial-result handling. The record provides a positive observation within those limits.
 
-Доставка тоже зависит от политики. Событие [`smtp_client_rewrite_delivery_status`](https://github.com/KumoCorp/kumomta/blob/b6034bb762e9f6343d8e0f5bca50178148e3086e/docs/reference/events/smtp_client_rewrite_delivery_status.md) позволяет изменить код, используемый для дальнейшей обработки. Это отражено в [SMTP dispatcher](https://github.com/KumoCorp/kumomta/blob/b6034bb762e9f6343d8e0f5bca50178148e3086e/crates/kumod/src/smtp_dispatcher.rs#L1511). В будущем пилоте нужно фиксировать фактический ответ peer, применённую policy и протокол, а не только итоговое имя log record.
+Delivery also depends on policy. The [`smtp_client_rewrite_delivery_status` event](https://github.com/KumoCorp/kumomta/blob/b6034bb762e9f6343d8e0f5bca50178148e3086e/docs/reference/events/smtp_client_rewrite_delivery_status.md) can change the code used in subsequent processing. The [SMTP dispatcher](https://github.com/KumoCorp/kumomta/blob/b6034bb762e9f6343d8e0f5bca50178148e3086e/crates/kumod/src/smtp_dispatcher.rs#L1511) implements this behavior. A future pilot must capture the actual peer response, applied policy, and protocol alongside the final log record label.
 
-## Почему отсутствие записи остаётся UNKNOWN
+## Why a missing record remains UNKNOWN
 
-В просмотренной версии существуют документированные пути, при которых поиск не показывает запись:
+The reviewed version documents several ways a search can miss a record:
 
-- Логирование может быть не настроено; отдельные типы и filter callbacks могут исключать события. Ошибка filter/config также может пропустить запись. Это видно в [`logging/disposition.rs`](https://github.com/KumoCorp/kumomta/blob/b6034bb762e9f6343d8e0f5bca50178148e3086e/crates/kumod/src/logging/disposition.rs#L52).
-- Отправку событий в collector можно фильтровать, а сами log hooks используют очередь и повторы. Данные внешнего collector могут отставать от MTA. [Описание доставки логов](https://github.com/KumoCorp/kumomta/blob/b6034bb762e9f6343d8e0f5bca50178148e3086e/docs/faq/shipping_logs.md).
-- Локальные журналы сегментированы и сжаты; чтение активного сегмента и его завершённой части нужно рассматривать отдельно. [Эксплуатация логов](https://github.com/KumoCorp/kumomta/blob/b6034bb762e9f6343d8e0f5bca50178148e3086e/docs/userguide/operation/logs.md).
-- Запись больше `max_record_size` отбрасывается, с отдельным счётчиком `log_record_dropped_too_large`. [Документация ограничения](https://github.com/KumoCorp/kumomta/blob/b6034bb762e9f6343d8e0f5bca50178148e3086e/docs/reference/kumo/configure_local_logs/max_record_size.md), [путь в исходном коде](https://github.com/KumoCorp/kumomta/blob/b6034bb762e9f6343d8e0f5bca50178148e3086e/crates/kumod/src/logging/files.rs#L313).
+- Logging may be unconfigured. Selected event types and filter callbacks can exclude events, and a filter or configuration error can also suppress a record. [`logging/disposition.rs`](https://github.com/KumoCorp/kumomta/blob/b6034bb762e9f6343d8e0f5bca50178148e3086e/crates/kumod/src/logging/disposition.rs#L52)
+- Shipping to a collector can be filtered, and log hooks use a queue and retries. An external collector can lag behind the MTA. [Log shipping reference](https://github.com/KumoCorp/kumomta/blob/b6034bb762e9f6343d8e0f5bca50178148e3086e/docs/faq/shipping_logs.md)
+- Local logs are segmented and compressed. The active segment and its completed portion need separate consideration when reading. [Log operations](https://github.com/KumoCorp/kumomta/blob/b6034bb762e9f6343d8e0f5bca50178148e3086e/docs/userguide/operation/logs.md)
+- A record larger than `max_record_size` is dropped, with the separate counter `log_record_dropped_too_large`. [Size limit reference](https://github.com/KumoCorp/kumomta/blob/b6034bb762e9f6343d8e0f5bca50178148e3086e/docs/reference/kumo/configure_local_logs/max_record_size.md), [source path](https://github.com/KumoCorp/kumomta/blob/b6034bb762e9f6343d8e0f5bca50178148e3086e/crates/kumod/src/logging/files.rs#L313)
 
-Включённое логирование и работающий HTTP collector сами по себе не устанавливают полноту за интересующий интервал. Для `NOT_ACCEPTED_PROVEN` потребовался бы отдельный подтверждённый договор полноты: набор узлов/аккаунтов/получателей, покрытие времени, отсутствие отбрасывания, подтверждённое окончание доставки журнала и точная связь со всеми попытками намерения. Такой договор этим исследованием не установлен. Пустой поиск остаётся `UNKNOWN`.
+Enabled logging and a working HTTP collector cannot establish completeness for the time interval in question on their own. `NOT_ACCEPTED_PROVEN` would require a separately verified completeness contract covering the set of nodes, accounts, and recipients, the time interval, the absence of dropped records, confirmed completion of log delivery, and exact correlation with all attempts for the intent. This review did not establish such a contract. An empty search result remains `UNKNOWN`.
 
-## Идентичность, повторы событий и долговечность
+## Identity, event replay, and durability
 
-В log record `id` — spool ID сообщения, а не уникальный идентификатор каждой записи журнала. `session_id` коррелирует соединение и может быть общим для нескольких сообщений. `nodeid` определяет узел. Поэтому ключ `(nodeid, id)` недостаточен для различения Reception, попыток доставки и feedback одного сообщения.
+The log record's `id` identifies the message in the spool. It does not identify each log entry. `session_id` correlates a connection and can be shared by several messages. `nodeid` identifies the node. As a result, `(nodeid, id)` cannot distinguish `Reception`, delivery attempts, and feedback for one message.
 
-Будущая интеграция должна сохранять стабильную идентичность события при повторной доставке. Подходящий договор может опираться на исходную позицию в неизменяемом сегменте или UUID, назначенный один раз в producer/shipper и сохранённый при replay. Создавать новый UUID при каждом повторном получении нельзя. Hash содержимого полезен для проверки целостности; он не доказывает, что две одинаковые записи являются одним событием.
+A future integration must preserve stable event identity across redelivery. One possible contract uses the original position in an immutable segment or a UUID assigned once by the producer or shipper and preserved during replay. Generating a new UUID on every receipt would break that contract. A content hash helps verify integrity. It cannot prove that two identical records describe the same event.
 
-Опция [`deferred_spool`](https://github.com/KumoCorp/kumomta/blob/b6034bb762e9f6343d8e0f5bca50178148e3086e/docs/reference/http/kumod/schemas/InjectV1Request.md#L91) отдельно документирует риск утраты accountability при сбое до записи spool. Для будущего эксперимента следует явно оставить её выключенной и отдельно проверить долговечность spool, очередь, fsync/storage и восстановление процесса. Одно значение false не является самостоятельным доказательством долговечности всей установки.
+The [`deferred_spool` option](https://github.com/KumoCorp/kumomta/blob/b6034bb762e9f6343d8e0f5bca50178148e3086e/docs/reference/http/kumod/schemas/InjectV1Request.md#L91) separately documents the risk of losing accountability if a failure occurs before the spool write. A future experiment must explicitly keep this option off and separately verify spool durability, queue behavior, fsync and storage, and process recovery. Setting it to `false` alone cannot demonstrate the durability of the entire installation.
 
-В просмотренных материалах не установлен контракт атомарной дедупликации отправки по логическому `intent_key` платформы. Этот вывод означает «не подтверждено данным исследованием», а не утверждение, что подобная возможность отсутствует во всех версиях или расширениях KumoMTA. Исследование не разрешает включать `supports_idempotent_dispatch`.
+The reviewed materials did not establish an atomic dispatch deduplication contract keyed by the platform's logical `intent_key`. The finding is limited to the material reviewed. Other versions or extensions of KumoMTA may have different capabilities. This review provides no basis for enabling `supports_idempotent_dispatch`.
 
-## Что потребуется для следующего пилота
+## Requirements for a future pilot
 
-1. Зафиксировать сборку, hash конфигурации и область узлов/tenant/account/region; сопоставить одно намерение с конкретными SMTP/HTTP-попытками.
-2. Определить точку приёма и проверить потерю ответа, ошибку queue/spool, частичные результаты и повторы с помощью контролируемого принимающего ящика.
-3. Подтвердить источник устойчивого event ID и восстановление log shipper с повторной доставкой.
-4. Проверить задержанные/отфильтрованные/отброшенные события и документировать, при каких условиях полнота действительно установлена.
-5. Сохранить независимые запросы/квитанции/полученные сообщения и отрицательный контроль. Не считать один статус PostgreSQL или лог label доказательством отсутствия дубля.
+1. Pin the build, configuration hash, and node, tenant, account, and region scope. Correlate one intent with the specific SMTP or HTTP attempts.
+2. Define the acceptance point and verify response loss, queue or spool errors, partial results, and retries using a controlled receiving mailbox.
+3. Confirm the source of a stable event ID and verify that the log shipper recovers with redelivery.
+4. Test delayed, filtered, and dropped events and document the conditions that establish completeness.
+5. Retain independent requests, receipts, received messages, and a negative control. A PostgreSQL status or log label alone does not prove that no duplicate exists.
 
-До такого пилота платформа сохраняет строгий UNKNOWN/hold, а не разрешает повтор по пустому результату KumoMTA. Это завершённый source-review spike с обозначенными ограничениями; настоящий MTA-адаптер, эксплуатационный прогон и внешняя проверка остаются отдельной работой.
+Until that pilot, the platform keeps a strict `UNKNOWN` hold on an empty KumoMTA result. This source review is complete within the limits above. A real MTA adapter, operational run, and external verification remain separate work.
