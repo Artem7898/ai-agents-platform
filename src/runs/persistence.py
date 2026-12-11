@@ -107,6 +107,7 @@ def save_progress(
     output_data: dict[str, Any] | None = None,
     execution_token: uuid.UUID | None = None,
     hold_reason: str | None = None,
+    node_failure: dict[str, Any] | None = None,
 ) -> None:
     with transaction.atomic():
         run = WorkflowRun.objects.select_for_update().get(id=run_id)
@@ -124,6 +125,9 @@ def save_progress(
             fields.append("output_data")
         run.save(update_fields=fields)
         if status != previous:
+            if status == RunStatus.FAILED.value and node_failure is not None:
+                # Keep the diagnosis and terminal checkpoint under the same lease and commit.
+                _append_locked(run, EventType.NODE_FAILED.value, node_failure, None)
             payload: dict[str, Any] = {"status": status}
             if status == RunStatus.WAITING_ACCESS.value and hold_reason is not None:
                 payload["reason"] = hold_reason

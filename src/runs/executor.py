@@ -10,10 +10,11 @@ side effects that can be redelivered after a process crash.
 import asyncio
 import copy
 import json
+import math
 import re
 import time
 import uuid
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Collection
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, Protocol
@@ -72,6 +73,19 @@ class RunPersistence(Protocol):
 
 class WorkflowExecutionError(Exception):
     """A deterministic workflow/configuration/budget error."""
+
+
+class WorkflowToolTimeout(WorkflowExecutionError):
+    def __init__(self, node_id: str, tool_name: str, duration_ms: int):
+        message = "Tool execution timed out"
+        super().__init__(f"Node {node_id} failed: {message}")
+        self.node_failure = {
+            "node_id": node_id,
+            "error": message,
+            "error_code": "tool_timeout",
+            "tool_name": tool_name,
+            "duration_ms": duration_ms,
+        }
 
 
 class RunCancelled(Exception):
@@ -165,7 +179,7 @@ class WorkflowExecutor:
         except TrialPolicyHold as error:
             await self._hold_access(error)
         except (WorkflowExecutionError, ValueError, KeyError, TypeError) as error:
-            await self._fail_run(str(error))
+            await self._fail_run(error)
 
     async def resume(self, human_input: dict[str, Any]) -> None:
         self.run = await self.persistence.load_run(self.run_id)
@@ -214,7 +228,7 @@ class WorkflowExecutor:
         except TrialPolicyHold as error:
             await self._hold_access(error)
         except (WorkflowExecutionError, ValueError, KeyError, TypeError) as error:
-            await self._fail_run(str(error))
+            await self._fail_run(error)
 
     def _restore(self) -> None:
         snapshot = self.run.workflow_snapshot
@@ -364,6 +378,7 @@ class WorkflowExecutor:
             ExecutionLeaseLost,
             DatabaseError,
             TrialPolicyHold,
+            WorkflowToolTimeout,
         ):
             raise
         except Exception as error:
@@ -425,14 +440,12 @@ class WorkflowExecutor:
             for index in range(state["next_call"], len(state["pending_calls"])):
                 call = state["pending_calls"][index]
                 await self._reserve_tool_call(f"{node.id}:{call['id']}")
-                await self._authorize_tool_dispatch(node.id, call["id"], call["name"])
-                result = await self.registry.execute(
+                result = await self._execute_tool(
+                    node.id,
+                    call["id"],
                     call["name"],
                     call["arguments"],
                     allowed_tool_ids=allowed_ids,
-                    timeout=self.workflow.limits.tool_timeout_seconds,
-                    idempotency_key=f"{self.run_id}:{node.id}:{call['id']}",
-                    execution_context=self._tool_context(node.id, call["id"]),
                 )
                 state["history"].append(
                     ChatMessage(
@@ -755,6 +768,32 @@ class WorkflowExecutor:
         self.checkpoint.reserved_tool_calls.append(call_key)
         await self._persist(RunStatus.RUNNING)
 
+    async def _execute_tool(
+        self,
+        node_id: str,
+        call_id: str,
+        tool_name: str,
+        arguments: dict[str, Any],
+        *,
+        allowed_tool_ids: Collection[uuid.UUID],
+    ) -> Any:
+        assert self.workflow is not None
+        await self._authorize_tool_dispatch(node_id, call_id, tool_name)
+        context = self._tool_context(node_id, call_id)
+        started = time.monotonic()
+        try:
+            return await self.registry.execute(
+                tool_name,
+                arguments,
+                allowed_tool_ids=allowed_tool_ids,
+                timeout=self.workflow.limits.tool_timeout_seconds,
+                idempotency_key=context.idempotency_key,
+                execution_context=context,
+            )
+        except TimeoutError:
+            duration_ms = math.ceil((time.monotonic() - started) * 1000)
+            raise WorkflowToolTimeout(node_id, tool_name, duration_ms) from None
+
     async def _handle_tool_exec(self, node: WorkflowNodeSpec) -> Any:
         assert self.workflow is not None
         state = self.checkpoint.node_states.setdefault(node.id, {})
@@ -765,14 +804,12 @@ class WorkflowExecutor:
         if not isinstance(arguments, dict):
             raise WorkflowExecutionError("Tool arguments must resolve to an object")
         await self._reserve_tool_call(f"{node.id}:tool")
-        await self._authorize_tool_dispatch(node.id, "tool", spec.name)
-        result = await self.registry.execute(
+        result = await self._execute_tool(
+            node.id,
+            "tool",
             spec.name,
             arguments,
-            allowed_tool_ids=[node.tool_id],
-            timeout=self.workflow.limits.tool_timeout_seconds,
-            idempotency_key=f"{self.run_id}:{node.id}:tool",
-            execution_context=self._tool_context(node.id, "tool"),
+            allowed_tool_ids=[spec.id],
         )
         state.update(done=True, result=result)
         await self._persist(RunStatus.RUNNING)
@@ -906,10 +943,26 @@ class WorkflowExecutor:
     async def _finish(self, status: RunStatus, output: dict[str, Any] | None = None) -> None:
         await self._persist(status, output)
 
-    async def _fail_run(self, error_msg: str) -> None:
+    async def _fail_run(self, error: Exception) -> None:
+        error_msg = str(error)
         self.log.error("workflow_execution_failed", error=error_msg)
         self.checkpoint.error = error_msg
         try:
+            if isinstance(error, WorkflowToolTimeout):
+                from src.runs import persistence
+
+                if self.persistence is persistence:
+                    await self._refresh_usage()
+                    await persistence.save_progress(
+                        self.run_id,
+                        status=RunStatus.FAILED.value,
+                        checkpoint=self._checkpoint_data(),
+                        execution_token=self.execution_token,
+                        node_failure=error.node_failure,
+                    )
+                    self.run.status = RunStatus.FAILED.value
+                    return
+                await self._event(EventType.NODE_FAILED, error.node_failure)
             await self._persist(RunStatus.FAILED)
         except CancellationRequested:
             await self._finish(RunStatus.CANCELLED)
