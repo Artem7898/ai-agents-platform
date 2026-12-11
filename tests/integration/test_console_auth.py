@@ -259,6 +259,12 @@ def test_profile_and_password_updates_remain_own_session_only(account):
     client.force_login(account)
     other_session = Client()
     other_session.force_login(account)
+    token = Token.objects.create(user=account)
+    token_headers = {"HTTP_AUTHORIZATION": f"Token {token.key}"}
+    api_client = Client()
+    assert api_client.get("/api/v1/agents/", **token_headers).status_code == 200
+    other_user = get_user_model().objects.create_user(username="other-token-owner")
+    other_token = Token.objects.create(user=other_user)
     csrf = bootstrap(client)
     assert post(client, "/console/api/profile/", {"is_staff": True}, csrf).status_code == 400
     response = post(
@@ -274,6 +280,7 @@ def test_profile_and_password_updates_remain_own_session_only(account):
         ).status_code
         == 400
     )
+    assert Token.objects.filter(pk=token.pk).exists()
     response = post(
         client,
         "/console/api/password/",
@@ -283,6 +290,14 @@ def test_profile_and_password_updates_remain_own_session_only(account):
     assert response.status_code == 200
     assert client.get("/console/api/session/").json()["authenticated"]
     assert other_session.get("/console/api/session/").json()["authenticated"] is False
+    assert api_client.get("/api/v1/agents/", **token_headers).status_code == 401
+    assert not Token.objects.filter(user=account).exists()
+    assert Token.objects.filter(pk=other_token.pk).exists()
+    replacement = Token.objects.create(user=account)
+    assert (
+        api_client.get("/api/v1/agents/", HTTP_AUTHORIZATION=f"Token {replacement.key}").status_code
+        == 200
+    )
     account.refresh_from_db()
     assert account.check_password("New-safe-console-79!")
     assert not account.is_staff

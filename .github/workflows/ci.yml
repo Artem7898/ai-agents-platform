@@ -156,9 +156,11 @@ jobs:
       - name: Build one image for both web and worker
         id: build
         run: docker build --pull --tag ai-agents-platform:security .
+      - run: mkdir -p security-reports
       - name: Run web and worker from the same image and record installed versions
         run: python scripts/container_runtime_smoke.py --image ai-agents-platform:security --output security-reports/runtime.json
-      - name: Scan the built image (including unfixed high and critical advisories)
+      - name: Scan the built image and report all advisories and packages
+        id: image-scan
         if: always() && steps.build.outcome == 'success'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -167,12 +169,38 @@ jobs:
           image-ref: ai-agents-platform:security
           list-all-pkgs: "true"
           scanners: vuln
-          severity: HIGH,CRITICAL
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
           ignore-unfixed: "false"
-          exit-code: "1"
+          exit-code: "0"
           format: json
           output: security-reports/image-audit.json
           timeout: 10m
+      - name: Export the scanned package inventory as a CycloneDX SBOM
+        if: always() && steps.image-scan.outcome == 'success'
+        run: >-
+          trivy convert --format cyclonedx --output security-reports/image-sbom.cdx.json
+          security-reports/image-audit.json
+      - name: Block high and critical image advisories, including unfixed advisories
+        if: always() && steps.image-scan.outcome == 'success'
+        run: |
+          jq -e '
+            if .SchemaVersion == 2 and .ArtifactType == "container_image"
+              and (.Results | type == "array")
+              and any(.Results[]; (.Packages | type == "array" and length > 0))
+              and all(.Results[];
+                (.Vulnerabilities | . == null or type == "array")
+                and all(.Vulnerabilities[]?;
+                  .Severity as $severity
+                  | ["UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"]
+                  | index($severity) != null))
+            then
+              [.Results[].Vulnerabilities[]?
+                | select(.Severity == "HIGH" or .Severity == "CRITICAL")
+                | {VulnerabilityID, PkgName, InstalledVersion, Severity}]
+              | if length == 0 then true else error("Blocking image advisories: \(.)") end
+            else error("Invalid or incomplete Trivy image report")
+            end
+          ' security-reports/image-audit.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

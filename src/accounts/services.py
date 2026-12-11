@@ -148,7 +148,9 @@ def register(*, username, email, password, workspace_name):
             candidate.password = encoded
             candidate.is_active = False
             candidate.save(force_insert=True)
-            identity = Identity.objects.create(user=candidate, normalized_email=email)
+            identity = Identity.objects.create(
+                user=candidate, normalized_email=email, pending_signup_activation=True
+            )
             from src.saas.services import create_workspace
 
             create_workspace(
@@ -170,7 +172,9 @@ def request_verification(user, email):
     _cipher()
     if not user.is_authenticated or not user.is_active:
         raise PermissionDenied("Authentication is required")
-    user = get_user_model().objects.select_for_update().get(pk=user.pk)
+    user = get_user_model().objects.select_for_update().filter(pk=user.pk).first()
+    if user is None or not user.is_active:
+        raise PermissionDenied("Authentication is required")
     normalized = normalize_email(email)
     identity = Identity.objects.select_for_update().filter(user=user).first()
     if identity is None:
@@ -204,11 +208,23 @@ def verify(raw):
     row = AccountToken.objects.select_for_update().filter(pk=metadata.pk).first()
     _check(row, raw, AccountToken.Purpose.VERIFY)
     assert row is not None
-    if identity.verified_at is not None or identity.normalized_email != row.normalized_email:
+    if (
+        identity.verified_at is not None
+        or identity.normalized_email != row.normalized_email
+        or (
+            not user.is_active
+            and (
+                not identity.pending_signup_activation
+                or getattr(user, "is_staff", True)
+                or getattr(user, "is_superuser", True)
+            )
+        )
+    ):
         raise ValidationError("The local token is invalid or expired")
     now = timezone.now()
     identity.verified_at = now
-    identity.save(update_fields=["verified_at"])
+    identity.pending_signup_activation = False
+    identity.save(update_fields=["verified_at", "pending_signup_activation"])
     if not user.is_active:
         user.is_active = True
         user.save(update_fields=["is_active"])

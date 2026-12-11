@@ -5,15 +5,24 @@ import json
 from functools import wraps
 
 from django.conf import settings
-from django.contrib.auth import authenticate, login, logout, update_session_auth_hash
+from django.contrib.auth import (
+    authenticate,
+    get_user_model,
+    login,
+    logout,
+    update_session_auth_hash,
+)
+from django.contrib.auth.hashers import check_password
 from django.contrib.auth.password_validation import validate_password
 from django.core.cache import cache
 from django.core.exceptions import RequestDataTooBig, ValidationError
+from django.db import transaction
 from django.http import JsonResponse
 from django.middleware.csrf import get_token
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_GET, require_POST
+from rest_framework.authtoken.models import Token
 
 from src.agents.knowledge import search_profile_configured
 
@@ -199,15 +208,20 @@ def password(request):
             or not 1 <= len(old) <= 1024
             or not isinstance(new, str)
             or not 1 <= len(new) <= 1024
-            or not request.user.check_password(old)
         ):
             raise ValueError
-        validate_password(new, user=request.user)
+        with transaction.atomic():
+            user = get_user_model().objects.select_for_update().filter(pk=request.user.pk).first()
+            if user is None or not user.is_active or not check_password(old, user.password):
+                raise ValueError
+            validate_password(new, user=user)
+            user.set_password(new)
+            user.save(update_fields=["password"])
+            Token.objects.filter(user=user).delete()
     except (ValueError, UnicodeError, ValidationError, RecursionError, RequestDataTooBig):
         return _json_error("password_invalid")
-    request.user.set_password(new)
-    request.user.save(update_fields=["password"])
-    update_session_auth_hash(request, request.user)
+    # Django only preserves the session when the supplied user matches request.user.
+    update_session_auth_hash(request, user)
     return JsonResponse({"updated": True, "csrf_token": get_token(request)})
 
 

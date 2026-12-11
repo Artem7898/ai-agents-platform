@@ -1,5 +1,5 @@
-# syntax=docker/dockerfile:1
-FROM node:24-bookworm-slim AS console
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS console
 WORKDIR /console
 COPY frontend/package.json frontend/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm \
@@ -9,11 +9,11 @@ RUN --mount=type=cache,target=/root/.npm \
 COPY frontend/ ./
 RUN npm run build
 
-FROM ghcr.io/astral-sh/uv:0.12.23 AS uv
+FROM ghcr.io/astral-sh/uv:0.12.23@sha256:61d393e44e249f2e4b526b6c7ddcecce245946826e608e11c93ad4f5bba55b21 AS uv
 # Only three C++/GCC library files and their exact APK records are copied.
 # Neither Node nor its npm packages enter the runtime image.
 FROM node:24-alpine3.25@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54 AS native-libraries
-FROM python:3.12-slim-bookworm AS python-build
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS python-build
 COPY --from=uv /uv /usr/local/bin/uv
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates \
@@ -44,7 +44,6 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --extra aws --extra gcp --python-platform "$UV_TARGET_PLATFORM"
 
 FROM python:3.12-alpine3.25@sha256:f78d4aeebc7903c6a445e7480e2d765dc0f67e6d235564e66f1f556172e60612
-COPY --from=uv /uv /usr/local/bin/uv
 COPY --from=native-libraries /usr/lib/libgcc_s.so.1 /usr/lib/libgcc_s.so.1
 COPY --from=native-libraries /usr/lib/libstdc++.so.6 /usr/lib/libstdc++.so.6
 COPY --from=native-libraries /usr/lib/libstdc++.so.6.0.34 /usr/lib/libstdc++.so.6.0.34
@@ -89,10 +88,14 @@ output.parent.mkdir(parents=True,exist_ok=True)
 output.write_text(json.dumps(report,indent=2)+'\n')
 source.unlink()
 PY
-RUN addgroup -g 10001 app && adduser -D -u 10001 -G app app
+# The pinned Python base includes pip and a bundled copy usable through ensurepip.
+RUN python -m pip uninstall --yes pip \
+    && rm -rf /usr/local/lib/python3.12/ensurepip \
+    && addgroup -g 10001 app \
+    && adduser -D -u 10001 -G app app
 WORKDIR /app
-ENV UV_PYTHON_DOWNLOADS=never \
-    UV_LINK_MODE=copy \
+ENV DJANGO_SETTINGS_MODULE=config.settings.prod \
+    FORWARDED_ALLOW_IPS="" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/app/.venv/bin:$PATH"

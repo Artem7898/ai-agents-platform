@@ -173,7 +173,9 @@ export default function Settings() {
       setOldPassword("");
       setNewPassword("");
       setConfirmPassword("");
-      setNotice("Password changed. Your current session remains signed in.");
+      setNotice(
+        "Password changed. Your current session remains signed in. Existing API tokens were revoked.",
+      );
     } catch (error) {
       setError(message(error));
     } finally {
@@ -470,8 +472,8 @@ export default function Settings() {
                 />
               </Field>
               <p className="as-note">
-                Use a unique password. The server checks the configured password
-                policy before saving.
+                Use a unique password. Changing it signs out other sessions and
+                revokes existing API tokens.
               </p>
               <div>
                 <Button type="submit" variant="primary" disabled={saving}>

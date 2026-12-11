@@ -191,6 +191,8 @@ The wheel smoke check verifies both the base installation and the AWS/GCP extras
 
 Use `DJANGO_SETTINGS_MODULE=config.settings.prod` for every process. Supply a generated `SECRET_KEY` of at least 50 characters, a PostgreSQL `DATABASE_URL`, explicit JSON `ALLOWED_HOSTS`, and the real LLM credentials through your secret manager. Production settings fail when required configuration is absent. Configure HTTPS at the reverse proxy and explicitly list allowed frontend origins if needed. Set `TRUST_PROXY_HEADERS=true` only behind a trusted proxy that overwrites forwarding headers and blocks direct client access to the app.
 
+The Docker image defaults to production settings and starts with an empty Uvicorn proxy allowlist. For per-client IP rate limits behind a reverse proxy, set `FORWARDED_ALLOW_IPS` to the trusted proxy addresses and configure the proxy to overwrite forwarded headers. The local Compose file explicitly selects development settings. Run `python manage.py` and `uvicorn` directly inside the image. Install dependencies when rebuilding the image.
+
 Before starting web and worker processes:
 
 ```sh
