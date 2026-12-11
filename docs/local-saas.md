@@ -1,6 +1,8 @@
 # Local SaaS onboarding and trial
 
-[Русская версия](local-saas-ru.md) · [Plan audit](audits/local-commercial-plan-2026-12-10.md)
+English · [Русский](local-saas-ru.md)
+
+[Plan audit](audits/local-commercial-plan-2026-12-10.md)
 
 This is an opt-in, local rehearsal of team onboarding, access control and a
 limited fourteen-day trial. It uses PostgreSQL, the existing web application and
@@ -11,7 +13,7 @@ marker means that a test token was consumed; it does not prove mailbox ownership
 ## Enable a separate local environment
 
 Install the locked dependencies, build the console and start PostgreSQL using
-the [local setup](../README.md#local-setup). Apply the migrations before starting
+the [local setup](https://github.com/Artem7898/ai-agents-platform/blob/main/README.md#local-setup). Apply the migrations before starting
 the updated web process and worker:
 
 ```sh

@@ -1,5 +1,7 @@
 # Security Policy
 
+English · [Русский](SECURITY_RU.md)
+
 ## Reporting a vulnerability
 
 Send suspected vulnerabilities privately to the [project maintainer by email][contact].

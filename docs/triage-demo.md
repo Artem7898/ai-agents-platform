@@ -1,5 +1,7 @@
 # Ticket triage demo and crash proof
 
+English · [Русский](triage-demo-ru.md)
+
 This local demonstration uses eight fictional Spanish tickets, a managed Ollama runtime, a schema-bound recommendation and an explicit operator decision. The only categories are **Facturación**, **Acceso**, **Soporte técnico** and **Otros**. The model returns exactly `category` and `reason`; the operator may correct the category before saving.
 
 The workflow is `classify → approval → approved → save_ticket`. The condition compares `nodes.approval.result.approved` with literal `true`. A false decision skips the save node. The model has no tools. The save node forwards a trusted, stable key `<run_id>:save_ticket:tool` to the local HTTP destination, which commits a uniquely keyed receipt independently of the workflow checkpoint.
@@ -15,7 +17,7 @@ timeout 180 docker compose -f deploy/triage/compose.yaml up -d --wait
 timeout 900 docker compose -f deploy/triage/compose.yaml exec -T ollama ollama pull qwen2.5:3b
 ```
 
-Configure the application with the values in [deploy/triage/.env.example](../deploy/triage/.env.example). These are application environment variables: the optional Compose file starts PostgreSQL and Ollama only. Select an existing database/operator when those already exist. Set the exact Ollama endpoint in `LLM_ALLOWED_BASE_URLS`; model tags must match exactly. Supply a fresh `DEMO_TRIAGE_SINK_TOKEN` through the environment or an ignored `.env`. Keep billing disabled for this local demonstration.
+Configure the application with the values in [deploy/triage/.env.example](https://github.com/Artem7898/ai-agents-platform/blob/main/deploy/triage/.env.example). These are application environment variables: the optional Compose file starts PostgreSQL and Ollama only. Select an existing database/operator when those already exist. Set the exact Ollama endpoint in `LLM_ALLOWED_BASE_URLS`; model tags must match exactly. Supply a fresh `DEMO_TRIAGE_SINK_TOKEN` through the environment or an ignored `.env`. Keep billing disabled for this local demonstration.
 
 `qwen2.5:3b` is an example candidate, not a validated model result from this workspace. The model registry was unavailable here and Ollama had no installed weights. A real seed and proof must pass against weights available in your environment before claiming model support or quality.
 

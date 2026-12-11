@@ -1,5 +1,7 @@
 # Portable GGUF pilot
 
+English · [Русский](cloud-gguf-ru.md)
+
 This pilot prepares a single-model llama.cpp server for the platform's existing OpenAI-compatible runtime. It provides a CPU configuration, an optional NVIDIA GPU override, a TLS proxy, artifact verification and bounded protocol/benchmark commands. Cloud resources, model weights and their operating budget are supplied by the operator; creating this configuration does not start a cloud service.
 
 The application continues to use `profile: "openai_compatible"`, an approved HTTPS `/v1` endpoint and a credential alias. No model download or cloud provisioning is triggered by creating a runtime record.
@@ -32,7 +34,7 @@ Place `model.gguf` and a completed `manifest.json` in the model directory. The m
 | `quantization`, `context_size` | Quantization identity and configured context, for example `Q4_K_M` and `4096`. |
 | `chat_template`, `languages` | `embedded` for this pilot and declared language tags such as `["ru", "en"]`. |
 
-Copy [`manifest.example.json`](../deploy/gguf/manifest.example.json) into the model directory as `manifest.json` and fill every placeholder, including the zero byte size. The unedited example deliberately fails verification. Use a trusted publisher checksum when available and compare the downloaded bytes. A locally computed checksum records which bytes you have; the source/license/language fields remain operator declarations.
+Copy [`manifest.example.json`](https://github.com/Artem7898/ai-agents-platform/blob/main/deploy/gguf/manifest.example.json) into the model directory as `manifest.json` and fill every placeholder, including the zero byte size. The unedited example deliberately fails verification. Use a trusted publisher checksum when available and compare the downloaded bytes. A locally computed checksum records which bytes you have; the source/license/language fields remain operator declarations.
 
 The independent verifier can also run on the host:
 
@@ -61,7 +63,7 @@ Replace the path with a new file in a directory you control. Keep its value out 
 
 ## Start and validate the portable server
 
-Use the deployment files under [`deploy/gguf`](../deploy/gguf). The base configuration binds TLS to loopback and uses a private Caddy CA. The inference port stays on the private Docker network; public requests are restricted to the supported `/v1` API paths. Health, properties, slots, metrics and built-in tool/agent interfaces are not published through the proxy.
+Use the deployment files under [`deploy/gguf`](https://github.com/Artem7898/ai-agents-platform/tree/main/deploy/gguf). The base configuration binds TLS to loopback and uses a private Caddy CA. The inference port stays on the private Docker network; public requests are restricted to the supported `/v1` API paths. Health, properties, slots, metrics and built-in tool/agent interfaces are not published through the proxy.
 
 Configure the required model, manifest, key-file and alias paths before starting. Do not bypass the artifact-verification dependency. The GPU override requires a compatible NVIDIA driver and container runtime on the host; a Compose `config` check does not verify that hardware.
 

@@ -1,34 +1,38 @@
-# Изолированный поиск по базе знаний
+# Isolated knowledge-base search
 
-`search_knowledge_base` использует серверный профиль владельца запуска. Модель
-получает только аргументы `query` и `limit`; адрес, ключ и идентификатор владельца
-внедряются сервером. Старого `KNOWLEDGE_BASE_SEARCH_URL` недостаточно для включения
-поиска: неразмеченный общий поиск не имеет проверяемой области документов.
+English · [Русский](knowledge-security-ru.md)
 
-Пример профиля в `.env` для владельца с Django ID `17`:
+`search_knowledge_base` uses the server-side profile of the run owner. The model
+receives only the `query` and `limit` arguments. The server supplies the address,
+key, and owner ID. The legacy `KNOWLEDGE_BASE_SEARCH_URL` alone cannot enable
+search, since an unscoped shared search offers no verifiable document boundary.
+
+This `.env` profile uses Django owner ID `17`.
 
 ```dotenv
 KNOWLEDGE_BASE_PROFILES={"17":{"endpoint":"https://search.example.org/v1/search","secret_ref":"knowledge-customer17-read","authorization_contract":"owner_only_v1","max_response_bytes":262144,"max_fragments":20,"timeout_seconds":15}}
 ```
 
-`secret_ref` — операторский alias существующего Secret Manager (Vault, AWS, GCP)
-или локального `LLM_RUNTIME_SECRETS`, описанного в [инструкции секретов](secret-manager.md).
-Для поиска выделяется отдельный ключ только на чтение, ограниченный нужным индексом
-и заказчиком. Использовать ключ helpdesk/CRM с правом записи здесь не нужно.
-Не передавайте значение ключа модели или в аргументах workflow.
+`secret_ref` is an operator-managed alias in an existing secret manager (Vault,
+AWS, or GCP) or in local `LLM_RUNTIME_SECRETS`. Give search a separate read-only
+key scoped to the right index and customer. Reserve write-enabled helpdesk and
+CRM keys for their own integrations. Keep the search key out of model inputs
+and workflow arguments. [Secret manager instructions](secret-manager.md)
 
-Это контракт **одного владельца**, не готовая поддержка групповых ACL произвольного
-поискового продукта. Поставщик поиска обязан применять права до возврата фрагментов.
-Если он не умеет этого делать, профиль не включают. Идентификатор в JSON-ответе не
-является доказательством правильной реализации прав внутри стороннего индекса.
+The contract covers **one owner**. The search provider must apply document
+permissions before it returns fragments. Enable a profile only when the
+provider can enforce that requirement. The owner ID in the JSON response alone
+cannot establish that the external index correctly applies permissions or
+implements group ACLs.
 
-Запрос:
+The tool sends this request.
 
 ```json
 {"contract_version":1,"owner_id":17,"q":"Как изменить адрес?","limit":5}
 ```
 
-Обязателен ответ HTTP 200, `Content-Type: application/json`, без сжатия:
+The endpoint must respond with HTTP 200, `Content-Type: application/json`, and
+an uncompressed body.
 
 ```json
 {
@@ -44,43 +48,46 @@ KNOWLEDGE_BASE_PROFILES={"17":{"endpoint":"https://search.example.org/v1/search"
 }
 ```
 
-Ответ другого владельца, повтор одного документа/версии, лишние поля, превышение
-числа фрагментов и ответа в байтах приводят к отказу. Лимит байтов проверяется
-при чтении потока, до JSON-парсинга. Перенаправления не выполняются, системные
-HTTP-прокси не наследуются; нужен HTTPS, кроме явно локального сервиса.
+The tool rejects responses containing another owner's data, duplicate
+document-version pairs, extra fields, too many fragments, or too many bytes. It
+checks the byte limit during streaming before it parses JSON. It skips redirects
+and ignores system HTTP proxy settings. HTTPS is required except for explicitly
+local services.
 
-Перед фактическим вызовом проверяются действующий владелец, активность его учётной
-записи, текущие права связанного агента и замороженный узел workflow. Для
-предложенных моделью инструментов и явных шагов графа применяется та же проверка.
-Изменение промпта или структуры текущего workflow не переписывает замороженный
-запуск; снятие права инструмента у агента отзывает его и для существующего запуска.
+Before dispatch, the server checks the current owner, the account's active
+status, the assigned agent's current permissions, and the frozen workflow node.
+The same checks apply to tools proposed by the model and explicit graph steps.
+Edits to the current workflow prompt or structure leave the frozen run intact.
+Revoking the agent's tool permission also applies to an existing run.
 
-Для аварийной остановки предусмотрены серверные настройки:
+These server settings support emergency suspension.
 
 ```dotenv
 TOOL_DISABLED_OWNER_IDS=[17]
 TOOL_DISABLED_IDS=["09aff591-586b-55c8-9991-712cfd69e520"]
 ```
 
-Первый список останавливает все инструменты владельца, второй — конкретные UUID
-инструментов глобально. Значение UUID нужно брать из реестра, например:
+The first list disables all tools for an owner. The second disables specific
+tool UUIDs globally. Use the UUID from the registry.
 
 ```sh
 uv run --frozen python manage.py shell -c 'from src.agents.tool_registry import ToolRegistry; print([(s.name, str(s.id)) for s in ToolRegistry.get_specs()])'
 ```
 
-После изменения переменных окружения перезапустите web и worker. Для экстренного
-отзыва без ожидания перезапуска можно деактивировать Django-пользователя или снять
-tool ID у агента: состояние БД проверяется непосредственно перед вызовом.
-Деактивация пользователя имеет более широкий эффект, включая вход в консоль.
+Restart web and worker after changing the environment variables. For immediate
+revocation, deactivate the Django user or remove the tool ID from the agent.
+The server checks database state immediately before dispatch. Deactivating the
+user also blocks console sign-in.
 
-Поиск не хранит собственный кэш. Права и профиль повторно проверяются после
-сетевого ожидания, до передачи фрагментов в LLM/checkpoint. Уже завершённые
-выходы и снимки прошлых запусков имеют отдельные правила доступа и хранения:
-удаление документа в стороннем индексе само по себе их не стирает. Для ранее
-сохранённых данных нужен процесс удаления/ретенции и проверка доступа к API.
+Search uses no cache of its own. The server rechecks permissions and profile
+after the network wait, before sending any fragments to the LLM or checkpoint.
+Completed outputs and snapshots of older runs follow separate access and
+retention rules. Deleting an external index document leaves those copies in
+place. Previously saved data needs a deletion and retention process and an
+API access check.
 
-Покрытие: `tests/integration/test_knowledge_security.py` проверяет нулевое число
-запросов при снятых правах, запрет чужих фрагментов, отзыв во время запроса,
-предел чтения потока, контракт, отсутствие redirect, совместимость замороженной
-структуры и отсутствие текста исключения в span инструмента.
+`tests/integration/test_knowledge_security.py` checks that revoking permissions
+prevents all requests, responses exclude other owners' fragments, revocation
+during a request takes effect, streaming enforces its limit, the endpoint
+follows the contract, redirects are skipped, frozen structures remain
+compatible, and tool spans omit exception messages.

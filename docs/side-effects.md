@@ -1,116 +1,118 @@
-# Учёт и сверка внешних операций
+# External-operation ledger and reconciliation
 
-The optional external-operation ledger preserves unknown provider outcomes across worker recovery. The initial adapter uses a local fake-email protocol and synthetic identifiers; it does not send real email or payments. See the [architecture decision](adr/side-effect-outcome-uncertainty.md), [item-by-item audit](audits/recovery-evidence-ux.md) and [reproducible evidence walkthrough](recovery-evidence-demo.md).
+English · [Русский](side-effects-ru.md)
 
-Новый слой отделяет выполнение команды workflow от результата во внешней системе. Если провайдер принял запрос, а worker завершился до записи результата, отсутствие checkpoint не означает, что отправка не состоялась. Операция сохраняет неопределённость и проходит сверку перед разрешённым повтором.
+The optional external-operation ledger preserves unknown provider outcomes across worker recovery. The initial adapter uses a local fake-email protocol and synthetic identifiers. It does not send real email or payments. See the [architecture decision](adr/side-effect-outcome-uncertainty.md), [item-by-item audit](audits/recovery-evidence-ux.md) and [reproducible evidence walkthrough](recovery-evidence-demo.md).
 
-## Совместимость и границы
+The ledger tracks workflow command execution separately from the outcome in the external system. If the provider accepts a request and the worker exits before recording the result, acceptance can remain possible even when the checkpoint is missing. The operation retains its unknown outcome and goes through reconciliation before a permitted retry.
 
-По умолчанию `SIDE_EFFECTS_ENABLED=false`. Существующие `run_workflow`, `resume_workflow`, checkpoint, снимки запусков, [triage](triage-demo.md) и учёт подписок/биллинга сохраняют прежние контракты. Новое поведение относится только к явно выбранному инструменту/новому workflow и не переписывает уже сохранённые определения запусков.
+## Compatibility and scope
 
-Первая версия поддерживает только `fake_email`: локальный тестовый HTTP-провайдер. В нём используются непрозрачный `recipient_ref`, фиксированный `template_id=demo_notification_v1` и `correlation_id`. Это не адрес получателя и не текст настоящего письма. Приём тестового HTTP-запроса не подтверждает доставку электронной почты.
+`SIDE_EFFECTS_ENABLED=false` is the default. The existing `run_workflow`, `resume_workflow`, checkpoint, run snapshot, [triage](triage-demo.md) and subscription and billing contracts remain in place. The new behavior applies only to a tool or new workflow that explicitly opts in. Saved run definitions retain their original content.
 
-Инструмент `record_demo_email_intent` записывает только намерение. Если workflow с этим инструментом завершился, это означает, что намерение сохранено, а не что провайдер принял запрос. Состояние внешней операции проверяется отдельно; оно может требовать проверки человеком после завершения workflow.
+The first version supports only `fake_email`, a local test HTTP provider. It uses an opaque `recipient_ref`, the fixed `template_id=demo_notification_v1` and a `correlation_id`. These fields identify a synthetic notification and contain neither a real destination address nor real email content. Acceptance of a test HTTP request establishes only that the test provider accepted it.
 
-## Что означает результат
+The `record_demo_email_intent` tool records an intent. Completion of a workflow using this tool establishes that the intent was saved. Check the external operation separately to determine whether the provider accepted the request and whether an operator must review it after the workflow ends.
 
-| Результат | Что установлено | Что делать дальше |
+## What the outcome means
+
+| Outcome | What is established | Next step |
 | --- | --- | --- |
-| Принято | Подтверждение провайдера относится к этому намерению | Сохранить исходную ссылку провайдера; повтор не отправлять |
-| Непринятие доказано | Авторитетное подтверждение с полной областью проверки исключает приём этого запроса | Рассмотреть повтор в рамках политики операции |
-| Результат неизвестен | Приём или непринятие не установлены | Выполнить сверку либо оставить на проверке; не отправлять вслепую |
+| Accepted | Provider evidence confirms acceptance of this intent | Preserve the original provider reference and stop dispatching the intent |
+| Non-acceptance proven | Authoritative evidence with complete scope rules out acceptance of this request | Consider a retry under the operation's policy |
+| Unknown | Acceptance and non-acceptance remain unestablished | Reconcile or hold for review. Leave dispatch on hold |
 
-Сетевой timeout, падение worker, отсутствие записи в журнале и пустой поиск означают неизвестный результат. Истечение lease разрешает заменить локального обработчика, но ничего не доказывает о состоянии провайдера.
+A network timeout, a worker crash, a missing ledger entry or an empty lookup leaves the outcome unknown. An expired lease allows a replacement worker to claim the operation locally. Provider state still requires evidence.
 
-Принятие запроса, доставка следующему почтовому серверу и прочтение письма — разные события. Отсутствие `delivered`, открытого пикселя или ответа получателя не является основанием для автоматической повторной отправки.
+Request acceptance, delivery to the next mail server and reading the message are distinct events. A missing `delivered` event, unopened tracking pixel or absent recipient response is insufficient to authorize an automatic resend.
 
-Состояния API имеют отдельные значения:
+The API represents each operation state explicitly.
 
-| Значение | Смысл |
+| Value | Meaning |
 | --- | --- |
-| `intent_recorded` | Намерение зафиксировано, отправка ещё не начата |
-| `dispatching` | Текущий обработчик владеет попыткой отправки |
-| `outcome_unknown` | У попытки нет подтверждённого внешнего результата |
-| `reconciling` | Текущий обработчик проверяет подтверждения провайдера |
-| `accepted` | Приём запроса подтверждён |
-| `not_accepted_proven` | Непринятие подтверждено авторитетным результатом |
-| `review_required` | Неопределённость требует решения/дальнейшей сверки |
-| `retry_authorized` | Разрешение ожидает условной проверки координатором |
-| `held` | Дальнейшие действия удерживаются |
+| `intent_recorded` | The intent was recorded and dispatch has yet to start |
+| `dispatching` | The current worker owns the dispatch attempt |
+| `outcome_unknown` | The attempt has no confirmed external outcome |
+| `reconciling` | The current worker is checking provider evidence |
+| `accepted` | Request acceptance is confirmed |
+| `not_accepted_proven` | Authoritative evidence confirms non-acceptance |
+| `review_required` | The uncertain outcome requires a decision or additional reconciliation |
+| `retry_authorized` | The coordinator still needs to evaluate the conditions for the approved retry |
+| `held` | Further action is on hold |
 
-`strict` не разрешает повтор неизвестной отправки. Политика `provider_idempotent` может допустить такой повтор только при подтверждённой поддержке идемпотентности и ещё действующем окне хранения ключа; одна лишь смена имени политики этой гарантии не создаёт. Перед повтором в окне должен оставаться запас больше полного 10-секундного timeout запроса. Результаты и политика фиксируются на уровне намерения.
+The `strict` policy blocks a retry when the outcome of dispatch is unknown. The `provider_idempotent` policy can permit such a retry only with confirmed provider idempotency and an active key retention window. The policy name alone provides no guarantee. A retry requires more than the full 10-second request timeout left in the window. The intent records the outcomes and policy.
 
-## Включение
+## Enable the feature
 
-Перед запуском обновлённой версии примените миграции обычным способом:
+Apply migrations as usual before starting the updated application.
 
 ```sh
 uv run --frozen python manage.py migrate
 ```
 
-Миграция `0002_operation_transition_journal` добавляет отдельную таблицу истории и начальную запись для уже существующих внешних операций. Контрольные точки workflow и журналы triage не заменяются. Запись `baseline_imported` обозначает, что более ранняя история переходов недоступна; её нельзя выдавать за полный trace с момента создания намерения.
+Migration `0002_operation_transition_journal` adds a history table and a baseline entry for existing external operations. Workflow checkpoints and triage logs remain in their original stores. A `baseline_imported` entry marks the start of available transition history. A complete trace from the creation of the intent is unavailable for those entries.
 
-Настройки нового слоя задаются отдельно от старого worker и triage:
+The external-operation settings are separate from the workflow worker and triage settings.
 
-| Настройка | Назначение |
+| Setting | Purpose |
 | --- | --- |
-| `SIDE_EFFECTS_ENABLED` | Явное включение управляемых внешних операций; по умолчанию `false` |
-| `SIDE_EFFECTS_DEMO_PROVIDER_URL` | Адрес отдельного локального тестового провайдера |
-| `SIDE_EFFECTS_DEMO_PROVIDER_TOKEN` | Секрет аутентификации тестового провайдера; хранить вне Git |
-| `SIDE_EFFECTS_LEASE_SECONDS` | Срок владения одной внешней операцией; по умолчанию 30 секунд |
-| `SIDE_EFFECTS_POLICY` | Политика повторов; по умолчанию `strict` |
-| `SIDE_EFFECTS_MAX_ATTEMPTS` | Верхний предел попыток отправки; по умолчанию 3; не разрешает повтор сам по себе |
-| `SIDE_EFFECTS_MAX_RECONCILIATIONS` | Предел автоматических сверок; по умолчанию 5 |
-| `SIDE_EFFECTS_RECONCILE_BACKOFF_SECONDS` | Задержка между автоматическими сверками; по умолчанию 5 секунд |
-| `SIDE_EFFECTS_DEMO_IDEMPOTENCY_WINDOW_SECONDS` | Подтверждённое окно идемпотентности тестового провайдера; по умолчанию 0 — гарантия не заявлена |
-| `SIDE_EFFECTS_REVIEW_SLA_SECONDS` | Порог возраста неизвестного результата для локального сигнала просрочки; по умолчанию 900 секунд |
+| `SIDE_EFFECTS_ENABLED` | Explicitly enables managed external operations. Defaults to `false` |
+| `SIDE_EFFECTS_DEMO_PROVIDER_URL` | Address of the separate local test provider |
+| `SIDE_EFFECTS_DEMO_PROVIDER_TOKEN` | Test-provider authentication secret. Keep it out of Git |
+| `SIDE_EFFECTS_LEASE_SECONDS` | Lease duration for one external operation. Defaults to 30 seconds |
+| `SIDE_EFFECTS_POLICY` | Retry policy. Defaults to `strict` |
+| `SIDE_EFFECTS_MAX_ATTEMPTS` | Upper limit on dispatch attempts. Defaults to 3 and gives no retry authorization on its own |
+| `SIDE_EFFECTS_MAX_RECONCILIATIONS` | Limit on automatic reconciliation attempts. Defaults to 5 |
+| `SIDE_EFFECTS_RECONCILE_BACKOFF_SECONDS` | Delay between automatic reconciliation attempts. Defaults to 5 seconds |
+| `SIDE_EFFECTS_DEMO_IDEMPOTENCY_WINDOW_SECONDS` | Confirmed idempotency window for the test provider. Defaults to 0, with no advertised guarantee |
+| `SIDE_EFFECTS_REVIEW_SLA_SECONDS` | Age threshold for flagging an overdue unknown outcome locally. Defaults to 900 seconds |
 
-Тестовый провайдер не выбирается параметрами модели или адресом в пользовательском запросе. Его URL и секрет задаёт оператор сервера. Не используйте демонстрационный транспорт для отправки клиентских писем.
+The server operator sets the test provider's URL and secret. Model parameters and addresses in user requests cannot select a provider. Use the demo transport only with synthetic notifications.
 
-Адрес, версия протокола, поддержка идемпотентности и её окно образуют привязку провайдера, сохранённую вместе с намерением. Изменение такой привязки удерживает прежнюю операцию вместо отправки на новый адрес. Значение окна на сервере должно соответствовать действительному контракту отдельного тестового приёмника; оно не создаёт дедупликацию само по себе. Для будущего настоящего адаптера в привязку также должны входить аккаунт/tenant и регион: одинаковый API URL не означает тот же реестр отправок у другого аккаунта.
+The provider binding stored with an intent includes its address, protocol version, idempotency capability and retention window. Changing this binding holds the existing operation. The server's configured window must match the independent test receiver's actual contract because deduplication takes place there. A future real adapter must bind the provider account or tenant and region as well. The same API URL can point to a different account's dispatch ledger.
 
-`SIDE_EFFECTS_DEMO_PROVIDER_URL` задаёт базовый адрес на loopback, например `http://127.0.0.1:ПОРТ`. Адаптер обращается к фиксированным путям `/send` и `/reconcile`. Автоматический тест поднимает отдельный HTTP-приёмник; самостоятельный почтовый сервер или готовый production-сервис в комплект не входит.
+`SIDE_EFFECTS_DEMO_PROVIDER_URL` sets a loopback base address such as `http://127.0.0.1:PORT`. The adapter calls the fixed paths `/send` and `/reconcile`. The automated test starts a separate HTTP receiver. The pilot includes no standalone mail server or production service.
 
-Намерения обрабатывает отдельный координатор. Один ограниченный проход по выбранной операции:
+A separate coordinator processes intents. Use this command for a single bounded pass over the selected operation.
 
 ```sh
-read -r -p "UUID внешней операции из API: " EFFECT_OPERATION_ID
+read -r -p "External operation UUID from the API: " EFFECT_OPERATION_ID
 uv run --frozen python manage.py reconcile_effects \
   --once --batch-size 10 --operation-id "$EFFECT_OPERATION_ID"
 ```
 
-Без `--operation-id` обрабатывается доступная очередь управляемых внешних операций. Несколько `--operation-id` ограничивают проход перечисленными идентификаторами. Для отдельного постоянно работающего процесса:
+Omit `--operation-id` to process the available managed external-operation queue. Repeat `--operation-id` to limit the pass to several listed IDs. Use the following command for a separate long-running process.
 
 ```sh
 uv run --frozen python manage.py reconcile_effects --batch-size 10 --poll-interval 2
 ```
 
-Все процессы должны использовать одну версию приложения и БД. Полезная нагрузка фиксируется до первого сетевого запроса. Восстановление не генерирует новый ключ или новое содержимое сообщения.
+All processes must use the same application version and database. The payload is fixed before the first network request. Recovery uses the original key and message content.
 
-## API и экран проверки
+## API and review screen
 
-После включения доступны:
+Enabling the feature exposes these entry points.
 
-- `/api/v1/external-operations/` — Token API: создать намерение или прочитать свои операции.
-- `/api/v1/external-operations/<operation_id>/` — состояние, попытки и подтверждающие данные одной операции.
-- `/api/v1/external-operations/<operation_id>/decisions/` — поставить решение проверяющего в очередь.
-- `/api/v1/external-operations/<operation_id>/transitions/` — прочитать журнал переходов по курсору версии.
-- `/api/v1/external-operations/<operation_id>/timeline/<kind>/` — постранично прочитать `attempts`, `evidence`, `decisions` или `transitions` своей операции.
-- `/api/v1/external-operations/metrics/` — показатели своих операций.
-- `/console/api/external-operations/` — тот же набор операций через Django-сессию с CSRF-защитой записей.
-- `/console/side-effects/` — отдельный экран проверки внешних операций.
+- `/api/v1/external-operations/` — Token API to create an intent or read operations you own.
+- `/api/v1/external-operations/<operation_id>/` — State, attempts and evidence for one operation.
+- `/api/v1/external-operations/<operation_id>/decisions/` — Queue a review decision.
+- `/api/v1/external-operations/<operation_id>/transitions/` — Read the transition journal using the state-version cursor.
+- `/api/v1/external-operations/<operation_id>/timeline/<kind>/` — Paginate through an owned operation's `attempts`, `evidence`, `decisions` or `transitions`.
+- `/api/v1/external-operations/metrics/` — Metrics for your own operations.
+- `/console/api/external-operations/` — The same operations through a Django session with CSRF protection for writes.
+- `/console/side-effects/` — The external-operation review screen.
 
-При выключенном флаге эти точки входа возвращают `404`. Пользователь видит только свои операции, включая staff. Для решений дополнительно требуется разрешение `side_effects.review_externaloperation`; назначайте его явно через Django permissions или группу. Обычное разрешение на чтение либо статус staff не заменяют это право.
+These entry points return `404` while the feature is disabled. All users, including staff, see only operations they own. Decisions additionally require `side_effects.review_externaloperation`. Grant it explicitly through Django permissions or a group. Read access and staff status do not grant this permission.
 
-После включения функции в основной консоли появляется ссылка на внешние операции. Экран показывает понятное название состояния рядом с техническим кодом, время снимка и обновление страницы. Последнее наблюдение провайдера может быть неавторитетным или иметь finding UNKNOWN; это отличается от последнего авторитетного подтверждения. Возраст страницы не доказывает свежесть журнала провайдера.
+After you enable the feature, the main console links to external operations. The screen shows the human-readable state alongside its technical code, the snapshot time and a refresh control. The latest provider observation can be non-authoritative or have an UNKNOWN finding. The screen distinguishes it from the latest authoritative evidence. The age of the page says nothing about the freshness of the provider's ledger.
 
-API сохраняет совместимый `last_evidence_at` и добавляет явный `last_observation_at`, а также `last_authoritative_evidence_at` и возраст авторитетного подтверждения. `review_options` содержит доступность действия и пояснение для этого снимка. Это подсказка оператору; решение о сетевой отправке остаётся за актуальной серверной проверкой.
+The API keeps the compatible `last_evidence_at` field and adds explicit `last_observation_at`, `last_authoritative_evidence_at` and the age of the authoritative evidence. `review_options` gives each action's availability and explanation for the displayed snapshot. These are guidance for the operator. The server makes the dispatch decision using current evidence and policy.
 
-Создание принимает ссылку на свой активный запуск и узел `TOOL_EXEC`, который в снимке запуска использует `record_demo_email_intent`, а также только синтетическую полезную нагрузку. Завершённый, отменённый или ошибочный запуск не подходит для создания нового намерения. Ниже шаблон тела запроса: вместо `UUID_ВАШЕГО_ЗАПУСКА` нужен действительный UUID, а `node_id` должен соответствовать такому узлу этого запуска.
+Creation accepts a reference to your active run, a `TOOL_EXEC` node whose run snapshot uses `record_demo_email_intent` and a synthetic payload. A completed, cancelled or failed run is ineligible for new intents. In this example, replace `YOUR_RUN_UUID` with a real UUID for your active run and use the `node_id` of an eligible node.
 
 ```json
 {
-  "run_id": "UUID_ВАШЕГО_ЗАПУСКА",
+  "run_id": "YOUR_RUN_UUID",
   "node_id": "notify",
   "payload": {
     "recipient_ref": "demo-recipient-es001",
@@ -120,91 +122,91 @@ API сохраняет совместимый `last_evidence_at` и добавл
 }
 ```
 
-Провайдер, политика и ключ намерения определяются сервером. Один и тот же ключ с прежней полезной нагрузкой возвращает ту же логическую операцию. Изменение полезной нагрузки под этим ключом отклоняется. Сам получатель не является ключом дедупликации: последующее самостоятельное уведомление требует другого намерения.
+The server selects the provider, policy and intent key. Submitting the same key with the original payload returns the same logical operation. Reusing that key with a changed payload is rejected. Subsequent independent notifications require separate intents even when the recipient is the same.
 
-При подключении из workflow выберите отдельный узел выполнения инструмента `record_demo_email_intent` и передайте те же синтетические поля. Создавайте новый workflow или новую версию, чтобы прежние снимки запусков оставались неизменными. Этот инструмент не выполняет сетевую отправку из процесса workflow.
+To use the tool from a workflow, choose a dedicated node to execute `record_demo_email_intent` and pass the same synthetic fields. Create a new workflow or workflow version to preserve previous run snapshots. The workflow process records the intent. The separate coordinator handles any network dispatch.
 
-Проверяющий отправляет действие `retry`, `hold` или `reconcile`, причину и прочитанную версию состояния:
+A reviewer submits `retry`, `hold` or `reconcile`, a reason and the state version they read.
 
 ```json
 {
   "decision": "reconcile",
-  "reason": "Проверить отложенное подтверждение тестового провайдера",
+  "reason": "Check the delayed test-provider evidence",
   "expected_state_version": 3
 }
 ```
 
-`expected_state_version` берётся из актуального ответа API. Повторный клик, устаревшая вкладка и одновременное решение второго проверяющего не должны ставить одинаковый переход дважды: устаревшее решение получает `409 Conflict`. Нажатие кнопки записывает запрос авторизации, а не вызывает сеть напрямую.
+Take `expected_state_version` from the latest API response. Duplicate clicks, stale tabs and concurrent reviewers must not queue the same transition twice. A stale decision receives `409 Conflict`. The button records an authorization request for the coordinator and makes no provider call.
 
-После ошибки или конфликта введённое обоснование остаётся в форме, а прежнее действие показывается для сравнения. После `409` нужно просмотреть свежие данные и явно выбрать действие заново: сервер не подставляет другой смысл вместо устаревшего решения. Баннер успеха относится к конкретному сохранённому решению этого владельца и операции: удержание отображается как удержание, а не как обещание последующей отправки. Параметр URL `queued=1` сам по себе не подтверждает успех.
+After an error or conflict, the form keeps the entered reason and shows the previous action for comparison. Following a `409`, read the latest evidence and explicitly choose an action again. The server leaves the meaning of the stale decision intact. A success banner refers to the specific saved decision for this owner and operation and presents holds as holds. The URL parameter `queued=1` alone does not establish success.
 
-При обработке авторизации worker повторно проверяет состояние, версию, политику и подтверждение провайдера. Позднее подтверждение приёма аннулирует ожидающий повтор. Решение человека не превращает неизвестный результат в доказанное непринятие; в строгом режиме неподтверждённая отправка остаётся на удержании/проверке.
+The worker checks the state, version, policy and provider evidence again when applying the authorization. Late evidence of acceptance cancels a pending retry. Non-acceptance requires provider evidence. A human decision alone leaves the outcome unknown and, under strict policy, the operation stays held or in review.
 
-Запрос `retry` означает запрос новой проверки и условного разрешения повтора. Предупреждение интерфейса не заменяет серверную проверку. Если после захвата попытки пришло новое наблюдение и прежние основания стали неактуальны, последняя проверка блокирует сетевую отправку и возвращает операцию к сверке/проверке.
+A `retry` request asks the coordinator to recheck the operation and conditionally authorize a retry. The server must still check the conditions described by the interface warning. If new evidence arrives after the worker claims the attempt and invalidates the earlier basis for retry, the final check blocks dispatch and returns the operation to reconciliation or review.
 
-## Показатели и эксплуатация
+## Metrics and operations
 
-Показатели охватывают количество операций по состояниям, неизвестные результаты, очередь проверки, возраст самой старой неизвестной операции, число сверок и просрочку относительно `SIDE_EFFECTS_REVIEW_SLA_SECONDS`. Это локальный порог внимания оператора, а не обещание SLA или доступности провайдера. Само наступление просрочки не разрешает повтор и не отправляет запрос.
+Metrics cover the number of operations by state, unknown outcomes, the review backlog, the age of the oldest unknown outcome, reconciliation counts and overdue outcomes based on `SIDE_EFFECTS_REVIEW_SLA_SECONDS`. This local threshold tells the operator when to review a case. It provides no service-level or provider-availability guarantee. Expiry itself gives no authorization to retry and makes no request.
 
-Дополнительные поля JSON определены явно:
+The JSON response defines the following fields.
 
-| Поле | Что измеряется |
+| Field | What it measures |
 | --- | --- |
-| `authoritative_resolution_count` / `authoritative_resolution_percent` | Число и доля текущих `accepted` / `not_accepted_proven` с подходящим авторитетным подтверждением |
-| `unknown_outcome_count` / `unknown_outcome_percent` | Число и доля неразрешённых операций в выбранной области |
-| `evidence_counts_by_completeness` | Число записанных scope `none`, `intent`, `other`; это заявленная область evidence, а не самостоятельная гарантия полноты |
-| `reconciliation_count` | Общее число сверок в выбранной области |
-| `resolution_duration_seconds` | От создания намерения до первого наблюдения acceptance: count, sum, min/max/mean и накопительные buckets 30 / 300 / 3600 / `+Inf` секунд |
+| `authoritative_resolution_count` / `authoritative_resolution_percent` | Count and percentage of current `accepted` and `not_accepted_proven` operations with qualifying authoritative evidence |
+| `unknown_outcome_count` / `unknown_outcome_percent` | Count and percentage of unresolved operations in the selected scope |
+| `evidence_counts_by_completeness` | Counts of recorded scopes `none`, `intent` and `other`. These describe the evidence's declared scope. Completeness still requires verification |
+| `reconciliation_count` | Total reconciliations in the selected scope |
+| `resolution_duration_seconds` | Time from intent creation to the first acceptance observation. Includes count, sum, min, max, mean and cumulative buckets of 30, 300, 3600 and `+Inf` seconds |
 
-Знаменатель процентов — все операции выбранного scope; для пустой области процент равен `null`. Новые и выполняющиеся намерения могут не относиться ни к разрешённым, ни к неразрешённой очереди проверки, поэтому проценты не обязаны суммироваться в 100.
+The denominator for percentages is every operation in the selected scope. An empty scope returns `null` for the percentage. New or in-flight operations can fall outside both the resolved set and the unresolved review backlog, so the percentages may sum to less than 100.
 
-Длительности считаются только для принятых операций с журналом от начального `intent_recorded` версии 0. Мигрированные baseline не подменяют отсутствующую историю нулевой длительностью: количество принятых операций без измеряемой истории находится в `accepted_without_measured_history`. Этот интервал включает локальную очередь и проверку; это не latency SMTP-сервера и не время прочтения письма. Prometheus-представление публикует те же накопительные buckets/count/sum без высококардинальных labels.
+Durations include accepted operations with a journal starting at version 0 in `intent_recorded`. A migrated baseline leaves the earlier duration unknown. `accepted_without_measured_history` counts accepted operations lacking measurable history. The interval includes local queueing and review and measures neither SMTP latency nor time to read the message. The Prometheus format reports the same cumulative buckets, counts and sums without high-cardinality labels.
 
-Один read-only проход мониторинга:
+Run one read-only monitoring pass with the following command.
 
 ```sh
 uv run --frozen python manage.py monitor_effects --format json --limit 100
 ```
 
-Для отдельного владельца укажите `--owner-id`; без него команда на сервере видит общую очередь и требует соответствующего доступа к среде приложения. HTTP API продолжает возвращать только личные показатели. Публичной общей metrics-точки не добавлено.
+Use `--owner-id` to restrict the pass to one owner. Without this flag, the server-side command reads the shared queue and requires corresponding access to the application environment. The HTTP API continues to expose per-owner metrics only. There is no public metrics endpoint for the shared queue.
 
 ```sh
-read -r -p "Новый абсолютный путь файла мониторинга: " EFFECTS_MONITOR_FILE
+read -r -p "New absolute path for the monitoring output: " EFFECTS_MONITOR_FILE
 uv run --frozen python manage.py monitor_effects \
   --format prometheus --fail-on-overdue --output "$EFFECTS_MONITOR_FILE"
 ```
 
-`--output` создаёт только новый файл. Он удобен для автоматизации, поскольку при запуске Django другие компоненты могут писать диагностические строки в stdout. С `--fail-on-overdue` наличие просроченных операций даёт код завершения 1. Выключенная функция возвращает состояние disabled без чтения очереди. Prometheus-метрики используют низкокардинальные labels состояния/политики; идентификаторы операций, получатели, обоснования и секреты не становятся labels.
+`--output` creates a new file only. It helps automation keep the report separate from other components' diagnostic output on stdout during Django startup. `--fail-on-overdue` returns exit status 1 when there are overdue operations. While the feature is disabled, the command returns a disabled state without reading the queue. Prometheus metrics use low-cardinality state and policy labels and exclude operation IDs, recipients, reasons and secrets from labels.
 
-Команда ничего не отправляет во внешние каналы. Оператор может подключить её результат к своей системе мониторинга; настройка Alertmanager, email/Slack-уведомлений, дежурств и эксплуатационного SLA остаётся отдельным действием.
+The command sends nothing to external channels. Operators can connect its output to their monitoring systems and configure Alertmanager, email or Slack notifications, on-call coverage and service-level commitments separately.
 
-Для расследования используйте идентификатор операции, исходный запуск/узел, версии, попытки, исходную ссылку провайдера и историю доказательств/решений. API и экран не выдают полезную нагрузку, секреты или текст исключения провайдера; получатель отображается непрозрачной замаскированной подсказкой. Причина решения входит в аудит: не включайте в неё клиентские письма, адреса или ключи доступа. Время наблюдения подтверждения и время самого события провайдера различаются; учитывайте задержку видимости журнала.
+For investigation, use the operation ID, original run and node, versions, attempts, original provider reference and evidence and decision history. The API and screen show an opaque masked recipient hint and omit the payload, secrets and provider exception text. The review reason is part of the audit. Keep customer messages, addresses and credentials out of that field. The observation time can differ from the provider event time. Account for delayed visibility in the provider ledger.
 
-Свободный текст причины не проходит автоматическое удаление персональных данных: он доступен в авторизованном аудите, но не записывается в рабочие логи. Ограничение длины и подсказка интерфейса не заменяют аккуратного заполнения оператором.
+The free-text reason is available in authorized audit views and excluded from application logs. Personal data in it is not scrubbed automatically. Enter reasons carefully even when the interface offers a hint and enforces a length limit.
 
-Журнал переходов хранит версии, исходное и итоговое состояние, причину и время изменения отдельно от текущей строки операции. Для новых намерений он начинается с `intent_recorded`. Для операций, существовавших до новой миграции, добавляется только `baseline_imported`: это начало доступной истории, а не реконструкция прошлых событий.
+The transition journal records versions, previous and new states, reasons and timestamps separately from the current operation row. For new intents, it begins at `intent_recorded`. For operations predating the migration, `baseline_imported` marks where available history begins.
 
-Ответ с историей ограничен по размеру и содержит `timeline_has_more` для попыток, доказательств и решений. Если соответствующий флаг равен `true`, показанный фрагмент не является полной историей; используйте постраничный просмотр/экспорт и сохраняйте исходный журнал для расследования. Ограничение страницы никогда не служит доказательством непринятия провайдером.
+The history response has a size limit and reports `timeline_has_more` for attempts, evidence and decisions. A `true` flag indicates an incomplete page. Use pagination or an export and preserve the original ledger for investigation. A page limit gives no evidence of non-acceptance by the provider.
 
-Для `transitions` endpoint истории использует курсор `after` по `state_version`, для остальных коллекций — `offset`; `limit` ограничен сервером. Ответ сообщает следующий курсор/offset и `has_more`. Страницы не являются одной транзакционной фотографией (`snapshot_consistent=false`): операция может меняться между запросами. Для расследования учитывайте версию и время каждого ответа; не объявляйте меняющуюся или обрезанную историю полным доказательством. `baseline_imported` явно отмечает отсутствие истории до миграции.
+The history endpoint uses an `after` cursor on `state_version` for `transitions` and `offset` for the other collections. The server bounds `limit` and returns the next cursor or offset and `has_more`. Pages can reflect different states as the operation changes between requests (`snapshot_consistent=false`). Record each response's version and time in an investigation and preserve any gaps when drawing conclusions. `baseline_imported` explicitly marks unavailable pre-migration history.
 
-Останавливать старый `runworker` или менять сроки его outbox lease для включения этого слоя не требуется. Отдельный координатор работает только с управляемыми внешними операциями. Для проверки аварии используйте отдельную тестовую БД и завершайте только процесс, запущенный вашим тестом.
+You can enable this layer while the existing `runworker` continues using its current outbox lease settings. The separate coordinator handles only managed external operations. To test crash recovery, use a separate test database and terminate only the process your test started.
 
-## Что проверять
+## What to verify
 
-Регрессионная база — существующие тесты outbox и triage на PostgreSQL. Новый набор должен независимо считать реальные HTTP-запросы к фиктивному провайдеру и его принятые квитанции, включая случаи:
+The existing PostgreSQL outbox and triage tests are the regression baseline. The new tests must count actual HTTP requests to the fake provider and accepted receipts independently, including these cases.
 
-1. Одновременное создание одного намерения и конфликт изменённой полезной нагрузки.
-2. Приём провайдером → `SIGKILL` собственного worker до checkpoint → реальное истечение lease → сверка той же операции.
-3. Задержанный журнал или сбой API провайдера: неизвестный результат сохраняется, повторная отправка не выполняется.
-4. Авторитетное доказательство непринятия: допускается один разрешённый повтор.
-5. Позднее подтверждение после решения проверяющего, до отправки: дополнительного запроса отправки нет.
-6. Устаревший worker, два проверяющих и повторное воспроизведение одного подтверждения.
-7. Отсутствие содержимого, персональных данных и секретов в публичных результатах и журнале ошибок.
+1. Concurrent creation of the same intent and rejection of a changed payload under the same key.
+2. Provider acceptance, followed by `SIGKILL` of the test's own worker before its checkpoint, actual lease expiry and reconciliation of the same operation.
+3. A delayed provider ledger or unavailable API leaves the outcome unknown and prevents another send.
+4. Authoritative evidence of non-acceptance permits one authorized retry.
+5. Acceptance observed after the review decision and before dispatch prevents an additional send request.
+6. A stale worker, two concurrent reviewers and replay of the same evidence.
+7. Public outcomes and error logs omit content, personal data and secrets.
 
-Количество строк в PostgreSQL приложения само по себе не доказывает отсутствие внешнего дубля. Даже успешный фиктивный прогон подтверждает только контракт этого тестового провайдера. Настоящий email-пилот требует отдельного адаптера и наблюдения за независимым принимающим ящиком.
+The number of PostgreSQL rows in the application measures local state. Count requests and receipts at the external test provider to rule out duplicate effects in the test. A passing fake-provider run establishes only that provider's contract. A real email pilot needs a separate adapter and observation at an independent receiving mailbox.
 
-Подготовьте PostgreSQL для тестов по [основной инструкции](../README.md#checks); роль должна иметь право создавать тестовую БД. Проверка сохранения прежнего поведения:
+Prepare PostgreSQL for tests with the [repository instructions](https://github.com/Artem7898/ai-agents-platform/blob/main/README.md#checks). The role must be allowed to create the test database. Verify existing behavior with the following command.
 
 ```sh
 DJANGO_SETTINGS_MODULE=config.settings.test \
@@ -212,7 +214,7 @@ DJANGO_SETTINGS_MODULE=config.settings.test \
   tests/integration/test_outbox.py tests/integration/test_triage_harness.py
 ```
 
-Проверки нового слоя:
+Run the new layer's tests with this command.
 
 ```sh
 DJANGO_SETTINGS_MODULE=config.settings.test \
@@ -220,25 +222,25 @@ DJANGO_SETTINGS_MODULE=config.settings.test \
   tests/unit/test_side_effect*.py tests/integration/test_side_effect*.py
 ```
 
-Не считайте пропуск PostgreSQL- или subprocess-теста успешным доказательством аварийного восстановления. Для итогового отчёта фиксируйте точный Git SHA, команду запуска, результат тестов, количество фактических запросов к тестовому провайдеру и его принятые квитанции.
+Successful crash-recovery evidence requires the PostgreSQL and subprocess tests to run. In the final report, record the exact Git SHA, command, test outcome, actual requests to the test provider and accepted receipts.
 
-Главный subprocess-сценарий находится в `tests/integration/test_side_effects_crash.py`. Он сохраняет `side-effects-crash-evidence.json` и `killed-worker.log` в своём временном каталоге pytest. Для сохранения каталога можно задать отдельный свежий `--basetemp`; создайте родительский каталог заранее. В доказательствах должны оставаться указание на фиктивного провайдера и независимые счётчики запросов/квитанций.
+The primary subprocess scenario is in `tests/integration/test_side_effects_crash.py`. It writes `side-effects-crash-evidence.json` and `killed-worker.log` into its temporary pytest directory. To keep them, choose a fresh `--basetemp` and create its parent directory first. Retain the identification of the fake provider and the independent request and receipt counts in the evidence.
 
-Для нового проверяемого пакета используйте `prove_effects_recovery`, затем автономный `scripts/verify_effects_evidence.py`: [пошаговая инструкция на английском](recovery-evidence-demo.md). Проверяется не только manifest, но и согласованность списков запросов/квитанций, исходных идентификаторов, хронологии crash/lease/restart и журнала переходов. Неподписанный пакет не является внешней аттестацией.
+For a new verifiable bundle, use `prove_effects_recovery` followed by the offline `scripts/verify_effects_evidence.py`. Follow the [step-by-step walkthrough](recovery-evidence-demo.md). The verifier checks the manifest, consistency of request and receipt lists, original identities, the crash, lease and restart chronology, and the transition journal. An unsigned bundle does not provide external attestation.
 
-## Соответствие предложенному плану
+## Status against the proposed plan
 
-Исторический прогон PR #17 опубликован в [пакете доказательств](evidence/side-effects/README.md): 1291 Python-тест, включая 198 новых проверок, и 38 frontend-тестов. Это результат указанной в пакете версии, не новый итог последующих изменений. Реальная доставка email этим прогоном не подтверждается. Подробный статус повторной работы приведён в [аудите трёх направлений](audits/recovery-evidence-ux.md).
+The historical PR #17 run is recorded in the [evidence bundle](https://github.com/Artem7898/ai-agents-platform/blob/main/docs/evidence/side-effects/README.md). It covered 1,291 Python tests, including 198 new checks, and 38 frontend tests on the revision named in the bundle. It provides no results for later changes or real email delivery. See the [audit covering the three workstreams](audits/recovery-evidence-ux.md) for the follow-up status.
 
-| Этап из предложения | Область этой версии | Дальнейшая работа |
+| Proposed stage | Scope of this version | Follow-up |
 | --- | --- | --- |
-| 0 / P0: спецификация и регрессии | ADR, инварианты и проверки совместимости | Фиксировать команды и результаты каждого релиза |
-| 1 / P0: реестр намерений | Операции, попытки, подтверждения, решения, уникальные намерения и конфликты полезной нагрузки | Новые типы инструментов после собственного анализа рисков |
-| 2 / P0: восстановление и сверка | Строгая обработка неизвестного результата и отдельный фиктивный провайдер | Документированный контракт настоящего провайдера |
-| 3 / P1: проверка человеком | API/экран, RBAC, CSRF, версии и отложенная авторизация | Независимая проверка эксплуатационного процесса командой |
-| 4 / P1: наблюдаемость и пилот | История переходов, показатели очереди/возраста/просрочки, read-only alert/metrics-команда | Подключение внешнего канала оповещений, эксплуатационные SLA и email-пилот |
-| 5 / P2: внешняя проверка | Свежий сборщик доказательств, автономный verifier, английский walkthrough, исследование KumoMTA | Проверка сторонним инженером и отдельная демонстрация настоящего email |
+| 0 / P0: specification and regression checks | ADR, invariants and compatibility checks | Record commands and results for each release |
+| 1 / P0: intent ledger | Operations, attempts, evidence, decisions, unique intents and payload conflicts | Assess risks separately before adding tool types |
+| 2 / P0: recovery and reconciliation | Strict handling of unknown outcomes and an independent fake provider | Document the real provider's contract |
+| 3 / P1: human review | API and UI, RBAC, CSRF, version checks and deferred authorization | Have the team independently review the operational workflow |
+| 4 / P1: observability and pilot | Transition history, backlog, age and overdue metrics, a read-only alert and metrics command | Connect external alerting, define operational service levels and run an email pilot |
+| 5 / P2: external verification | Fresh proof collector, standalone verifier, English walkthrough and KumoMTA research | Have a third-party engineer review it and demonstrate real email separately |
 
-Этот слой не выполняет реальные платежи, не предоставляет универсальный откат внешних эффектов и не заявляет, что «письмо доставляется ровно один раз». Существующий учёт подписок и биллинга не меняется. Даже после последней локальной проверки подтверждение может прийти между проверкой и сетевым вызовом. Для безопасного повтора в этом окне нужны внешняя идемпотентность или другие документированные гарантии провайдера.
+The layer covers synthetic intents and reconciliation. It provides no real payments, universal rollback of external effects or guarantee of exactly-once email delivery. Subscription and billing accounting keep their current behavior. Evidence of acceptance can arrive between the final local check and the network call. A safe retry in that interval requires external idempotency or another documented provider guarantee.
 
-Реальный Resend/Mailosaur-пилот отложен по решению пользователя. Перед ним потребуется зафиксировать срок хранения ключа, точный смысл принятия/доставки, полноту поиска, повторную доставку событий и способ подсчёта отдельных писем. Истечение срока идемпотентности не разрешает слепой повтор. [Исследование KumoMTA](research/kumomta-evidence-completeness.md) описывает ограничения официальных исходников; запуск настоящего MTA и обратная связь внешних партнёров не выполнялись.
+The user deferred the real Resend/Mailosaur pilot. Before starting it, record the key retention period, exact meaning of acceptance and delivery, completeness of lookups, event redelivery behavior and how to count distinct messages. Expiry of an idempotency window leaves unauthorized retries on hold. The [KumoMTA research](research/kumomta-evidence-completeness.md) describes the limits of the official sources. Running a real MTA and obtaining feedback from external partners remain future work.

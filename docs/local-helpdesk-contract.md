@@ -1,29 +1,18 @@
-# Локальный контракт helpdesk
+# Local helpdesk contract
 
-Это переносимый контракт локальной песочницы. Он не реализует API Zendesk,
-Freshdesk или другого поставщика и не подтверждает настоящую доставку в helpdesk.
-Выбранный пользователем вариант — оставить реальный коннектор следующим этапом.
+English · [Русский](local-helpdesk-contract-ru.md)
 
-Источник настраивает администратор на доверенном сервере: владелец, неизменяемое
-имя источника, workflow и ссылка на секрет. Входящее событие не выбирает workflow,
-провайдера, URL, владельца или инструмент. В этой версии существующий владелец
-учётной записи представляет изолированный scope клиента; отдельной иерархии
-юридических организаций здесь нет.
+This contract defines a portable local sandbox. It provides no Zendesk, Freshdesk, or other provider API and verifies no real helpdesk delivery. A real connector is deferred to the next phase at the user's direction.
 
-## Настройка
+An administrator configures the source on a trusted server with an owner, immutable source name, workflow, and secret reference. The incoming event cannot choose a workflow, provider, URL, owner, or tool. In this version, an existing account owner represents the isolated customer scope. There is no separate hierarchy of legal organizations.
 
-Примените миграции и задайте `HELPDESK_LOCAL_ENABLED=true`. Создайте случайный
-секрет в `LLM_RUNTIME_SECRETS` либо привяжите его alias через существующий
-[Secret Manager](secret-manager.md). Реальные значения не передавайте в Git,
-аргументах команд или чате. Ключ подписания входа и токен записи в тестовый
-приёмник должны быть разными.
+## Setup
 
-Перед включением источника обновите все web/worker процессы на одну версию.
-Прежние workers не знают новых ограничений источника. Порядок остановки, миграции
-и сверки описан в [аудите обновления](audits/security-roadmap-2026-12-09.md).
+Apply migrations and set `HELPDESK_LOCAL_ENABLED=true`. Create a random secret in `LLM_RUNTIME_SECRETS` or bind its alias through the existing [Secret Manager](secret-manager.md). Keep real values out of Git, command-line arguments, and chat. Use distinct values for the inbound signing key and the test sink write token.
 
-Сначала создайте workflow наблюдения. Например, этот пример только ожидает
-оператора и вообще не вызывает модель или инструменты:
+Before enabling the source, bring all web and worker processes to the same version. Older workers lack the new source restrictions. The [upgrade audit](audits/security-roadmap-2026-12-09.md) describes the sequence for stopping processes, migrating, and reconciling.
+
+First create an observation workflow. This example only waits for an operator and calls no model or tool:
 
 ```sh
 uv run --frozen python manage.py shell
@@ -41,7 +30,7 @@ workflow = Workflow.objects.create(
 print(workflow.pk)
 ```
 
-Используйте полученный UUID и уже настроенный alias:
+Use the returned UUID and the configured alias:
 
 ```sh
 uv run --frozen python manage.py local_helpdesk_source create \
@@ -49,29 +38,19 @@ uv run --frozen python manage.py local_helpdesk_source create \
   --secret-name helpdesk-local --mode observe --enable
 ```
 
-Команда выводит UUID источника и endpoint. В режиме `observe` разрешён только
-scoped поиск; workflow и агенты с инструментами записи при настройке отклоняются.
-Для классификации добавьте LLM-узел с агентом без инструментов записи и с
-версионированной схемой, затем HITL-узел. Результат модели остаётся предложением.
+The command prints the source UUID and endpoint. `observe` mode allows only scoped search. Source configuration rejects workflows and agents with write tools. To classify a ticket, add an LLM node with a versioned schema and an agent without write tools, then add a human approval node. The model result remains a recommendation.
 
-Для отдельной подтверждаемой локальной записи создайте новый источник с
-`--mode confirmed --enable --enable-writes` и workflow
-[triage V2](triage-v2-evaluation.md). Допустимы узкие инструменты поиска и
-`save_ticket_classification[_v2]`; произвольные инструменты не разрешаются.
-Инструмент записи требует сохранённого подтверждения, сверяет frozen workflow,
-классификацию, вход оператора и актуальное разрешение источника. Отказ и передача
-человеку не разрешают запись.
+For separately confirmed local writes, create a new source with `--mode confirmed --enable --enable-writes` and a [triage V2](triage-v2-evaluation.md) workflow. The allowed tools are scoped search tools and `save_ticket_classification[_v2]`. The write tool requires a saved confirmation and checks the frozen workflow, classification, operator input, and current source authorization. Rejection and handoff provide no write permission.
 
-## Подпись события
+## Event signature
 
-`POST /api/integrations/local-helpdesk/SOURCE_UUID/events/`, `Content-Type:
-application/json`. Тело содержит только:
+Send `POST /api/integrations/local-helpdesk/SOURCE_UUID/events/` with `Content-Type: application/json`. The body contains only:
 
 ```json
 {"schema_version":1,"event_id":"delivery-001","ticket_id":"ES-001","ticket_version":1,"subject":"Factura","text":"Me han cobrado dos veces la misma factura."}
 ```
 
-Подпись локального протокола вычисляется над **исходными байтами** тела:
+Compute the signature for the local protocol over the **original bytes** of the body:
 
 ```python
 import hashlib, hmac, json, os, time
@@ -99,44 +78,23 @@ with urlopen(request, timeout=15) as response:
     print(response.read(4096).decode())
 ```
 
-Замените `SOURCE_UUID` и задайте ключ локально через защищённое окружение.
-Он должен совпадать со значением настроенного серверного alias. Клиентский пример
-выполняйте только для своей локальной установки. Часы должны быть синхронизированы;
-допустимый возраст подписи по умолчанию 300 секунд. Изменение alias повторно
-проверяется под блокировкой до записи. Для ключа Secret Manager действует
-настроенный срок кэша `LLM_SECRET_CACHE_TTL_SECONDS`: до обновления кэша может
-приниматься прежний ключ. При аварийном отзыве сначала отключите источник в БД,
-затем ротируйте ключ и обновите процессы/кэш перед повторным включением.
+Replace `SOURCE_UUID` and set the key locally through a protected environment. The key must match the configured server alias. Run this client example only against your own local installation. Keep clocks synchronized. The default maximum signature age is 300 seconds. Changes to the alias are rechecked under lock before writing. A Secret Manager key uses the configured `LLM_SECRET_CACHE_TTL_SECONDS` lifetime. Until the cache refreshes, the previous key may still be accepted. For emergency revocation, disable the source in the database first, then rotate the key and refresh processes and caches before re-enabling it.
 
-## Дедупликация и границы
+## Deduplication and boundaries
 
-- Уникальны `(source, event_id)` и `(source, ticket_id, ticket_version)`.
-  Источник неизменно привязан к владельцу.
-- Повтор **того же event_id с тем же содержимым** возвращает `200`, исходные
-  `run_id` и квитанцию. Первая доставка возвращает `201`.
-- Изменённое содержимое под прежним event_id даёт `409`. Другой event_id для уже
-  принятой версии заявки тоже даёт `409`: незарезервированные alias не принимаются.
-  Новая версия требует нового event_id и получает отдельный запуск.
-- Событие, запуск и outbox-команда сохраняются одной транзакцией. Потеря ответа
-  не требует нового event_id. Ограничения конкурентных доставок проверяются на
-  PostgreSQL, а не выводятся из поведения SQLite.
-- В run сохраняются минимальные разрешённые поля с маскированием email/телефона;
-  квитанция содержит идентичности и SHA-256 исходного typed содержимого без текста.
-  Маскирование регулярными выражениями не является полным DLP.
-- Наблюдаемый запуск сохраняет исходный режим. Позднее включение записи у источника
-  не превращает его в запуск с правом записи.
-- `confirmed` разрешает только существующий локальный sink. Его уникальная
-  квитанция сохраняет первый результат при повторе. Для настоящего поставщика
-  потребуется его механизм подписи, account binding, область и срок идемпотентности,
-  независимый принимающий контур и сверка `unknown`.
+- `(source, event_id)` and `(source, ticket_id, ticket_version)` are unique. Each source has a fixed owner.
+- Repeating **the same event_id with the same content** returns `200`, the original `run_id`, and the receipt. The first delivery returns `201`.
+- Changed content under an existing event_id returns `409`. A different event_id for an already accepted ticket version also returns `409`. Unreserved aliases are rejected. A new version requires a new event_id and receives a separate run.
+- The event, run, and outbox command are recorded in one transaction. A lost response does not require a new event_id. Concurrent delivery constraints are tested on PostgreSQL. SQLite behavior is insufficient to verify them.
+- The run stores only the allowed minimum fields, with recognized email addresses and phone numbers masked. The receipt includes identifiers and the SHA-256 of the original typed content and omits the ticket text. Pattern-based masking does not provide full data loss prevention.
+- An observation run retains its original mode. Enabling source writes later cannot authorize a write for that run.
+- `confirmed` permits only the existing local sink. Its unique receipt preserves the first result on replay. A real provider would require its own signature mechanism, account binding, idempotency scope and lifetime, an independent receiving system, and reconciliation of `unknown` outcomes.
 
-Аварийно отключить запись или весь источник:
+To disable writes or the entire source in an emergency:
 
 ```sh
 uv run --frozen python manage.py local_helpdesk_source disable-writes --owner artem --name sandbox
 uv run --frozen python manage.py local_helpdesk_source disable-source --owner artem --name sandbox
 ```
 
-Разрешение проверяется перед инструментом, включая прямую проверку в triage-save.
-Отзыв не отменяет запрос, который уже ушёл через сетевую границу. Незавершённые
-внешние эффекты требуют сверки; слепой повтор после восстановления не допускается.
+Authorization is checked before tool execution, including a direct check in triage-save. Revocation cannot cancel a request that has already crossed the network boundary. Incomplete external effects require reconciliation. Recovery cannot authorize a blind replay.

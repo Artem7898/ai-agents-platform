@@ -1,5 +1,7 @@
 # AgentOps browser console
 
+English · [Русский](console-ru.md)
+
 The console at `/console/` provides a browser interface for the existing workflow platform. Its light dashboard, purple navigation and card layout follow the supplied AgentOps reference. The cards use workspace data: the application does not populate production counters with the screenshot's example values.
 
 ## Interface preview
@@ -12,7 +14,7 @@ To watch, download and extract the player ZIP, then follow its included README. 
 
 ## Build and start
 
-Use the normal Python/PostgreSQL setup from the [README](../README.md). Install Node.js 24 and the locked frontend dependencies, then build the browser assets from the repository root:
+Use the normal Python/PostgreSQL setup from the [README](https://github.com/Artem7898/ai-agents-platform/blob/main/README.md). Install Node.js 24 and the locked frontend dependencies, then build the browser assets from the repository root:
 
 ```sh
 npm --prefix frontend ci
@@ -47,7 +49,7 @@ A successful password change in Settings revokes the account's API token and sig
 
 Ordinary users see their own resources. Existing staff privileges apply to administrative resource views and operational statistics. Dashboard usage and run summaries remain personal to the authenticated owner, including for staff. Historical invocation accounting follows its frozen billing owner rather than the current owner of an edited workflow.
 
-Configure a shared cache such as Redis for login rate limiting across multiple web processes. The local-memory development cache only limits attempts within each process. Cookie security and trusted reverse-proxy settings still follow the [production deployment guide](../README.md#production).
+Configure a shared cache such as Redis for login rate limiting across multiple web processes. The local-memory development cache only limits attempts within each process. Cookie security and trusted reverse-proxy settings still follow the [production deployment guide](https://github.com/Artem7898/ai-agents-platform/blob/main/README.md#production).
 
 ## Screens and data boundaries
 

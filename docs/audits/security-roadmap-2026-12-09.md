@@ -1,80 +1,84 @@
-# Проверка и реализация плана безопасности
+# Security roadmap review and implementation
 
-Дата: 9 декабря 2026 года. База — `main`, коммит
-`1b9a7837078fb18769ed9e11ac739440848b818b`, включающий PR #18.
-Входной документ: `ai-agents-platform-security-roadmap-ru.docx`, SHA-256
+English · [Русский](security-roadmap-2026-12-09-ru.md)
+
+The review took place on December 9, 2026, against `main` at commit
+`1b9a7837078fb18769ed9e11ac739440848b818b`, which includes PR #18. The input
+document was `ai-agents-platform-security-roadmap-ru.docx`, SHA-256
 `77bd60b8d84684368cc497280c26142c469ae154d7c8f155d4b8b8ea106c26c1`.
-Документ использован как план требований. Его утверждения о проверках и качестве
-не считаются результатами этой реализации без собственного измерения.
+The document supplied requirements. Verification and quality claims for this
+implementation require their own measurements.
 
-Собственный полный прогон чистого коммита
-`acf434ecfcc8a1184b951d585ee0b0c59918bb6d`: **1747 Python-тестов и 44
-frontend-теста прошли**, без failures/errors/skips. Ruff, Pyright, SQL gate,
-миграции, frontend build и изолированная установка wheel прошли. Финальный
-runtime-образ проверен работающими web/worker и сканером: **0 HIGH / 0 CRITICAL**
-в записанной базе Trivy, включая unfixed. [Пакет результатов и hashes](../evidence/security-roadmap/README.md)
-содержит JUnit, точный SHA/image ID, отчёты зависимостей и ограничения проверки.
+The full test run from a clean checkout of
+`acf434ecfcc8a1184b951d585ee0b0c59918bb6d` passed **1,747 Python tests and 44
+frontend tests**, with zero failures, errors, or skips. Ruff, Pyright, the
+SQL gate, migration checks, frontend build, and isolated wheel installation
+passed. The final runtime image passed running web and worker checks. The
+recorded Trivy database reported **0 HIGH / 0 CRITICAL**, including unfixed
+advisories. The evidence bundle contains JUnit results, the exact SHA and image
+ID, dependency reports, and verification limits. [Results and hashes](https://github.com/Artem7898/ai-agents-platform/blob/main/docs/evidence/security-roadmap/README.md)
 
-Пользователь выбрал локальный контракт helpdesk; настоящий поставщик и песочница
-отложены. Новые коммиты оформляются от Artem7898 без добавления прежнего
-соавтора. Исторические доказательства прошлых релизов не переписываются.
+The user selected the local helpdesk contract and deferred the real provider
+and sandbox. New commits are authored by Artem7898 without adding the prior
+coauthor. Evidence from previous releases is preserved.
 
-## Что уже было
+## Existing protections
 
-В основной ветке уже находились: аутентификация обоих API, owner-scoped CRUD,
-версионированные workflow/agent/runtime/schema snapshots, PostgreSQL outbox,
-lease/fencing, HITL, V1-демо и локальный идемпотентный sink. Также существовали
-учёт LLM-вызовов и квоты, Secret Manager/ротация, отдельный реестр внешних эффектов
-с `unknown`, сверка, независимый тестовый приёмник и пакет recovery evidence.
-Эти механизмы используются дальше; новый коннектор не подменяет их.
+The main branch already included authentication for both APIs, owner-scoped
+CRUD, versioned workflow, agent, runtime, and schema snapshots, PostgreSQL
+outbox, leases and fencing, human-in-the-loop (HITL), the V1 demo, and a local
+idempotent sink. It also had LLM call accounting and quotas, Secret Manager
+and rotation, a separate external operation ledger with `unknown` outcomes,
+reconciliation, an independent test receiver, and a recovery evidence
+bundle. The new connector continues to use these safeguards.
 
-## Матрица реализации
+## Implementation matrix
 
-| Требование документа | Состояние и проверяемый результат |
+| Requirement | Status and verified result |
 | --- | --- |
-| Исправленная Django 5.2.x | Нижняя граница и lock: 5.2.20. Указанный официальный выпуск и CVE проверены; достижимость SQLi через API не объявляется установленной. |
-| Другие уязвимые зависимости | Фактические аудиты выявили уязвимые DRF и `ws`; обновлены DRF 3.18.2 и `ws` 8.23.1. Совместимость проходит полный регрессионный CI. |
-| Python/npm/image/secrets CI | Добавлены отдельные проверки и отчёты, weekly/manual запуск; внешние Actions закреплены SHA. Git-зависимость Nova явно отмечена вне охвата PyPI advisories. |
-| Одна версия web/worker | Один Docker image; smoke получает версии из самих работающих процессов и сравнивает image ID. Native Windows manifest сверяет исходники, lock и версии. |
-| Статический SQL-анализ | AST-gate для raw/RawSQL/extra/cursor.execute; динамический SQL и подстановка отклоняются. Это дополнение к review, не доказательство отсутствия всех SQLi. |
-| Значения с апострофом/Unicode и чужие записи | PostgreSQL-регрессия передаёт их как ORM-данные; списки/ID/события остаются scoped. Фильтры статусов ограничены серверным набором. |
-| Защита от передачи владельца | Валидация моделей запрещает перенос уже принадлежащего Agent/Workflow; чтение run дополнительно учитывает frozen billing owner для исторического дрейфа. |
-| Роли миграций и приложения | Dry-run-first provisioner для пустой изолированной БД, отдельные роли, read-only инспектор; реальные тесты CRUD/sequence и отказов DDL/эскалации. На целевой БД настройка не выполнялась. |
-| Отдельные лимиты запуска | До разбора ASGI-команды ограничены байты и время чтения. В сервисе есть лимит serialized JSON; при создании PostgreSQL блокирует owner для общего rate/backlog admission. Idempotent replay не занимает новый слот. LLM-квоты остаются отдельными. |
-| Очередь ожидающих | Отдельные queue/history, стабильный подписанный курсор по времени ожидания и ID, выборка scope до фильтров. Старое ожидание не вытесняется 50 новыми завершёнными. |
-| Командная работа | Явные team/membership/assignment, минимальный append-only журнал решения с actor/hash. Право и точный ввод повторно проверяются worker; отозванный оператор не возобновляет запуск. |
-| Handoff и отказ | Новые V2-контракты отделяют classify/handoff/reject и confirm/handoff/reject. Только подтверждение разрешает локальную запись; V1 и старые paused snapshots сохраняются. |
-| Оценка модели | CLI для отдельного held-out ввода/labels/predictions, provenance, ES/EN/RU, macro-F1, critical recall/support, baseline, эскалаций, повторов, токенов/стоимости и парных таймингов. Синтетический fixture проверяет контракт оценщика. Настоящее качество не измерено. |
-| Вход helpdesk | Opt-in локальная HMAC-подпись с ограниченным возрастом; source/event/revision uniqueness, hash и атомарная запись event+run+outbox. Неверная подпись, смена secret binding и конфликт данных не создают run. |
-| Наблюдение → подтверждаемая запись | Сервер задаёт режим и разрешённые инструменты; observation snapshot не получает новых прав после включения записи. Есть live выключатель источника/записи; реальный vendor adapter отложен пользователем. |
-| Права явных и предложенных моделью инструментов | Оба пути проверяют live owner/account/agent, frozen узел и текущие tool IDs. Отзыв до отправки оставляет фактическое число запросов равным нулю. |
-| Отзыв до LLM-запроса | Перед резервированием и физическим dispatch проверяются активный владелец и полномочия executable frozen-узла; между повторами проверка выполняется заново. Ранее неопределённый расход сохраняется. |
-| Поиск и ограничение ответа | Серверные профили на owner, отдельный alias чтения, owner_only_v1, идентификатор/версия документа, байтовый/фрагментный/временной предел, запрет redirects и чужих результатов. Старый глобальный URL сам по себе не разрешает доступ. |
-| Полный документный RAG ACL | Частично: платформа проверяет owner-scope ответа; внешний индекс должен применять ACL до извлечения фрагментов. Общий индекс и механизм мгновенного отзыва старых сохранённых фрагментов не добавлены. |
-| Недоверенный текст и полномочия | Текст показывается средствами React как текст; узкие server-side инструменты и неизменяемый контекст исключают назначение прав через prompt. Произвольные SQL/OS/URL инструменты не вводятся. |
-| Минимизация | Новый V2-вход и webhook берут только разрешённые bounded поля, маскируют распознанные email/телефоны до сохранения/LLM. Regex не охватывает все виды PII; старые пользовательские prompts автоматически не переписываются. |
-| Диагностические логи/трейсы | Положительный список metadata, удаление exception messages/locals, безопасные span errors, отдельный metadata-only экспорт. Тесты с искусственным маркером проверяют отсутствие содержимого. Авторизованные run/event views всё ещё содержат рабочие данные. |
-| Retention | Явная dry-run/apply очистка содержимого завершённых runs, блокировки и tombstone. Активные/leased/pending/reserved/unknown записи защищены; квитанции, финансовый учёт и dedup identity сохраняются. |
-| Полное удаление по всем системам | Не завершено: независимые provider payloads, immutable ledgers, индекс, кэш, старые экспорты и backups требуют согласованного lifecycle. Команда честно сообщает `run_content_only`. |
-| Production admission | Добавлены deploy checks общего Redis и HTTPS origins, runtime role/version report и конкретный runbook. TLS/proxy, MFA, шифрование, сеть, срок хранения и restore/RPO/RTO проверяются на целевой установке. |
-| Установка Windows 11 | Native PowerShell setup/start, отдельная loopback инфраструктура Docker Desktop, frozen dependencies и runtime manifest; добавлен Windows CI. Проверка в Windows runner и ручная приёмка Windows 11/Docker Desktop различаются. |
-| Сигналы и инцидент | Существующие queue/unknown/budget метрики сохранены. Есть журнал и команды отключения локальной записи; подключение внешних оповещений и измеренный restore drill остаются эксплуатационной работой. |
+| Patched Django 5.2.x | The lower bound and lock are both 5.2.20. The review verified the official release and CVE. SQL injection reachability through the API remains unconfirmed. |
+| Other vulnerable dependencies | Package audits found vulnerable DRF and `ws` versions. The project updated them to DRF 3.18.2 and `ws` 8.23.1. Full CI covers compatibility. |
+| Python, npm, image, and secret checks in CI | Added independent checks and reports with weekly and manual runs. External Actions pin their SHAs. The inventory identifies the Nova Git dependency as outside PyPI advisory coverage. |
+| One version for web and worker | Both use one Docker image. The smoke test reads the versions from the running processes and compares image IDs. The native Windows manifest checks the source, lock, and versions. |
+| Static SQL analysis | The AST gate covers raw, RawSQL, extra, and cursor.execute and rejects dynamic SQL and interpolation. It supplements code review and provides no comprehensive SQL injection analysis. |
+| Apostrophes, Unicode, and other owners' records | PostgreSQL regression tests send these characters as ORM data. Lists, IDs, and events remain scoped. Allowed status filters come from a server-side set. |
+| Ownership protection | Model validation prevents reassigning an already-owned Agent or Workflow. Run reads also check the frozen billing owner to account for historical drift. |
+| Migration and application roles | A dry-run-first provisioner for an empty isolated database, separate roles, and a read-only inspector. Tests exercise real PostgreSQL CRUD and sequences and rejection of DDL and privilege escalation. Configuration on the target database remains pending. |
+| Separate run limits | ASGI command byte and read-time limits apply before parsing. The service limits serialized JSON, and PostgreSQL locks the owner on creation to enforce shared rate and backlog limits. An idempotent replay consumes no new slot. LLM quotas remain separate. |
+| Pending queue | Separate queue and history, a stable signed cursor ordered by wait time and ID, and scope selection before filtering. Fifty recent completions leave older pending entries visible. |
+| Team collaboration | Explicit teams, memberships, and assignments, plus a minimal append-only decision log with the actor and hash. The worker rechecks the permission and exact input. A revoked operator cannot resume a run. |
+| Handoff and rejection | V2 contracts distinguish classify/handoff/reject and confirm/handoff/reject. Only confirmation permits a local write. V1 and existing paused snapshots stay supported. |
+| Model evaluation | The CLI uses separate held-out inputs, labels, and predictions. It records provenance, ES/EN/RU results, macro-F1, critical recall and support, baseline, escalations, retries, token use and cost, and paired timings. A synthetic fixture exercises the evaluator contract. Real model quality still needs measurement. |
+| Helpdesk ingress | Opt-in local HMAC signatures with bounded age, uniqueness by source/event/revision, a hash, and an atomic event, run, and outbox write. An invalid signature, changed secret binding, or conflicting data prevents run creation. |
+| Observation → confirmed writes | The server controls the mode and allowed tools. Enabling writes leaves an observation snapshot's permissions intact. The source and write controls take effect live. The user deferred a real vendor adapter. |
+| Permissions for explicit and model-proposed tools | Both paths check the live owner, account, and agent, the frozen node, and current tool IDs. Revocation before dispatch results in zero actual requests. |
+| Revocation before LLM requests | Before reserving usage and before dispatch, check the active owner and permissions for the executable frozen node. Recheck between retries. Keep any previous unresolved usage. |
+| Search and response limits | Server-side profiles by owner, a separate read alias, owner_only_v1, document ID and version, byte, fragment, and timeout limits, and rejection of redirects and other owners' data. The old shared URL alone grants no access. |
+| Full document-level RAG ACL | Partial coverage. The platform checks the owner scope of the response. The external index must enforce ACLs before returning fragments. A shared index and instant revocation of previously saved fragments remain unimplemented. |
+| Untrusted text and permissions | React renders text as text. Narrow server-side tools and immutable context prevent prompt text from assigning privileges. Arbitrary SQL, OS, and URL tools remain outside this change. |
+| Data minimization | New V2 inputs and webhooks accept allowed bounded fields and mask recognized email addresses and phone numbers before storage or model calls. Regex covers only some PII. Existing user prompts keep their original text. |
+| Diagnostic logs and traces | Allowlisted metadata, removal of exception messages and locals, safe span errors, and a separate metadata-only export. Synthetic markers verify that content stays out of these channels. Authorized run and event views still carry operational data. |
+| Retention | Explicit dry-run and apply modes for terminal-run content, locks, and a tombstone. Active, leased, pending, reserved, and unknown records are protected. Receipts, financial accounting, and deduplication identity are retained. |
+| Erasure across all systems | Incomplete. Independent provider payloads, immutable ledgers, indexes, caches, old exports, and backups need coordinated lifecycles. The command reports `run_content_only`. |
+| Production admission | Added deployment checks for shared Redis and HTTPS origins, a runtime role and version report, and a runbook. Verify TLS and proxy configuration, MFA, encryption, networking, retention, and restore RPO/RTO on the target deployment. |
+| Windows 11 installation | Native PowerShell setup and startup, separate loopback Docker Desktop infrastructure, frozen dependencies, a runtime manifest, and Windows CI. Windows runner checks and manual acceptance on Windows 11 with Docker Desktop are separate. |
+| Signals and incidents | Existing queue, unknown, and budget metrics remain available. A log and commands support local write suspension. Connecting external alerts and measuring a restore drill remain operational tasks. |
 
-## Три слабых места исходного плана
+## Three gaps in the original roadmap
 
-1. Цели macro-F1/recall/экономии времени требуют независимых данных, достаточного
-   support и реальных измерений операторов. Даже идеальный синтетический прогон
-   не подтверждает достижение целей.
-2. «Один реальный коннектор» зависит от поставщика, песочницы и его договора
-   идемпотентности. Локальный протокол проверяет свой контракт; он не устанавливает
-   гарантии настоящего сервиса.
-3. Перечень production-мер смешивает изменения кода и свойства конкретной
-   установки. Наличие runbook или команды не означает, что настроены MFA,
-   шифрование, удаление backups и восстановление с измеренными RPO/RTO.
+1. Macro-F1, recall, and time-saving targets require independent data, enough
+   examples per class, and measurements of real operator work. A synthetic
+   run cannot establish that those targets were met.
+2. A real connector depends on the provider, sandbox, and idempotency contract.
+   Local protocol tests verify the local contract. Verify the real service's
+   guarantees separately.
+3. The production checklist covers both code and deployment concerns. Verify
+   MFA, encryption, backup erasure, and recovery with measured RPO and RTO
+   on the deployed system.
 
-## Проверки и воспроизведение
+## Verification and reproduction
 
-Команды для полного прогона с отдельной PostgreSQL, без клиентских данных:
+Run the full suite against dedicated PostgreSQL without customer data.
 
 ```sh
 uv sync --frozen --all-extras
@@ -92,42 +96,43 @@ uv build --wheel
 uv run --frozen --all-extras python scripts/wheel_smoke.py
 ```
 
-Перед pytest укажите `DJANGO_SETTINGS_MODULE=config.settings.test` и
-`DATABASE_URL` отдельной тестовой PostgreSQL. Для браузера установите Chromium
-по инструкции репозитория. Скрипт доказательств triage проверяет идентичность
-исходников; полный прогон выполняется после фиксации reviewable исходников.
-Измеренные количества, SHA и результаты сканирования опубликованы
-в [пакете приёмки](../evidence/security-roadmap/README.md). В Python-прогоне
-остались 223 предупреждения WhiteNoise об отсутствующем `staticfiles/` в
-тестовой установке; функциональные/browser-проверки и упаковка assets прошли.
+Set `DJANGO_SETTINGS_MODULE=config.settings.test` and the dedicated test
+PostgreSQL `DATABASE_URL` before running pytest. Install Chromium according
+to the repository's browser instructions. The triage evidence script checks
+source identity, so run the full suite after committing the reviewable source.
+The Python run had 223 WhiteNoise warnings about the missing `staticfiles/`
+directory in the test installation. Functional checks, browser checks, and
+asset packaging passed. The acceptance bundle contains the observed counts,
+SHA, and scanner results. [Acceptance bundle](https://github.com/Artem7898/ai-agents-platform/blob/main/docs/evidence/security-roadmap/README.md)
 
-Новые проверки находятся в `test_execution_security.py`, `test_local_helpdesk.py`,
+New checks live in `test_execution_security.py`, `test_local_helpdesk.py`,
 `test_command_body_limit.py`, `test_knowledge_security.py`, `test_privacy_*`,
 `test_database_role_boundaries.py`, `test_deployment_security_report.py`,
-`test_triage_v2.py`, `test_triage_evaluation.py`, `test_sql_audit.py` и
-`test_windows_installation.py`. Старые suites по outbox, recovery, billing,
-секретам, frozen-схемам и браузеру остаются в полном прогоне.
+`test_triage_v2.py`, `test_triage_evaluation.py`, `test_sql_audit.py`, and
+`test_windows_installation.py`. Existing outbox, recovery, billing, secret,
+frozen-schema, and browser suites remain part of the full run.
 
-## Порядок обновления
+## Upgrade procedure
 
-1. Выпустить один образ из проверенного SHA; зафиксировать digest и версии обоих
-   реально работающих процессов. До обновления закрыть приём новых команд и
-   остановить прежние workers штатно. Не смешивать версии: старый worker не
-   проверяет новые team/source-разрешения. Не редактировать вручную lease,
-   `unknown` или статусы очереди.
-2. Сделать проверенную резервную копию и применить миграции `core/0001`,
-   `triage/0002`, `helpdesk/0001` миграционной ролью. Запустить web и workers
-   из одного нового образа; проверить версии и возобновление V1 до выдачи новых
-   командных ролей и включения source. Вернуть приём команд после сверки.
-3. Для прежнего поиска настроить явный [owner profile](../knowledge-security.md).
-   Проверьте scope и ACL тестового поиска до подачи закрытых документов.
-4. Сначала включить локальное наблюдение, затем отдельный source с подтверждаемой
-   записью после проверки. Значения секретов хранить вне Git и отчётов.
-5. Выполнить [проверки целевого стенда](../security-operations.md), назначить
-   ответственных и сроки разбора новых предупреждений. Реальный helpdesk,
-   модельная выборка и внешняя приёмка оформляются отдельным этапом.
+1. Release one image from the verified SHA. Record its digest and the versions
+   of both running processes. Before the upgrade, stop accepting new commands
+   and shut down the existing workers gracefully. Keep workers on one version
+   because older workers skip the new team and source authorization checks.
+   Leave leases, `unknown` operations, and queue statuses under application control.
+2. Take a verified backup and apply migrations `core/0001`, `triage/0002`, and
+   `helpdesk/0001` using the migration role. Start web and worker from one new
+   image. Verify the versions and V1 resume behavior before granting new team
+   roles or enabling a source. Resume command admission after reconciliation.
+3. Configure an explicit owner profile for the previous search integration.
+   Verify scope and ACLs with the test search before sending restricted
+   documents. [Owner search profile](../knowledge-security.md)
+4. Enable local observation first. Then enable a separate source with confirmed
+   writes after validation. Keep secret values out of Git and reports.
+5. Run the target deployment checks and assign owners and deadlines for new
+   warnings. Schedule separate acceptance for the real helpdesk, model
+   evaluation sample, and external environment. [Deployment checks](../security-operations.md)
 
-Подробные инструкции: [зависимости](../security-dependency-checks.md),
-[SQL](../sql-query-safety.md), [очередь](../triage-operator-queue.md),
-[V2/оценка](../triage-v2-evaluation.md), [helpdesk](../local-helpdesk-contract.md),
-[минимизация/retention](../data-retention.md), [Windows 11](../windows-11.md).
+[Dependency checks](../security-dependency-checks.md) ·
+[SQL safety](../sql-query-safety.md) · [Operator queue](../triage-operator-queue.md) ·
+[V2 and evaluation](../triage-v2-evaluation.md) · [Helpdesk](../local-helpdesk-contract.md) ·
+[Minimization and retention](../data-retention.md) · [Windows 11](../windows-11.md)

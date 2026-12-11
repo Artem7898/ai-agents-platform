@@ -1,5 +1,7 @@
 # LLM invocation accounting and quotas
 
+English · [Русский](llm-usage-ru.md)
+
 Workflow execution records each outbound LLM attempt, including transport retries, in an invocation ledger. The ledger contains identifiers, status, token counters and optional estimated cost. It does not contain prompts, completions, tool arguments, API keys or raw provider error bodies. Standalone `LLMService` calls without a workflow invocation context keep their existing behavior and are not metered.
 
 ## Access and inspection

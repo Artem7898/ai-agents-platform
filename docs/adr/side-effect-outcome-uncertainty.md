@@ -1,5 +1,7 @@
 # ADR: preserve uncertainty when recovering external operations
 
+English · [Русский](side-effect-outcome-uncertainty-ru.md)
+
 Status: accepted for the opt-in fake-provider pilot.
 
 ## Context
