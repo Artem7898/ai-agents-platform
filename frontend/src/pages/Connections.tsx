@@ -30,6 +30,7 @@ import {
   Spinner,
 } from "../components/ui";
 import { api } from "../lib/api";
+import { useI18n } from "../lib/i18n";
 import { useWorkspace } from "../lib/workspace";
 import {
   authorizationUrl,
@@ -52,12 +53,15 @@ const emptyRegistry: ProviderRegistry = {
   account_auth_enabled: {},
 };
 
-function checkedAt(value: string | null) {
-  if (!value) return "Not checked yet";
+function checkedAt(
+  value: string | null,
+  { t, locale }: ReturnType<typeof useI18n>,
+) {
+  if (!value) return t("Not checked yet");
   const date = new Date(value);
   return Number.isNaN(date.getTime())
-    ? "Check time unavailable"
-    : `${date.toLocaleString("en-GB", { timeZone: "UTC" })} UTC`;
+    ? t("Check time unavailable")
+    : `${date.toLocaleString(locale === "en" ? "en-GB" : locale, { timeZone: "UTC" })} UTC`;
 }
 
 function approvedEndpoints(provider: ProviderDefinition) {
@@ -79,11 +83,16 @@ function capability(value: boolean | null | undefined) {
   return value === true ? "Yes" : value === false ? "No" : "Unknown";
 }
 
-function price(value: string | null | undefined, currency: string) {
-  if (value === null || value === undefined || value === "") return "Unknown";
+function price(
+  value: string | null | undefined,
+  currency: string,
+  { t, locale }: ReturnType<typeof useI18n>,
+) {
+  if (value === null || value === undefined || value === "")
+    return t("Unknown");
   const amount = Number(value);
-  if (!Number.isFinite(amount) || amount < 0) return "Unknown";
-  return `${currency || "USD"} ${amount.toLocaleString("en-US", { maximumFractionDigits: 6 })}`;
+  if (!Number.isFinite(amount) || amount < 0) return t("Unknown");
+  return `${currency || "USD"} ${amount.toLocaleString(locale, { maximumFractionDigits: 6 })}`;
 }
 
 function statusLabel(connection: ProviderConnection) {
@@ -96,6 +105,7 @@ function statusLabel(connection: ProviderConnection) {
 }
 
 function ConnectionStatus({ connection }: { connection: ProviderConnection }) {
+  const { t } = useI18n();
   return (
     <Badge
       status={
@@ -110,7 +120,7 @@ function ConnectionStatus({ connection }: { connection: ProviderConnection }) {
                 : "pending"
       }
     >
-      {statusLabel(connection)}
+      {t(statusLabel(connection))}
     </Badge>
   );
 }
@@ -128,11 +138,14 @@ function SecretFields({
   headers: Record<string, string>;
   setHeaders: (value: Record<string, string>) => void;
 }) {
+  const { t } = useI18n();
   return (
     <>
       <Field
-        label="API key"
-        hint="Stored by the server's secret store. It will not be shown again."
+        label={t("API key")}
+        hint={t(
+          "Stored by the server's secret store. It will not be shown again.",
+        )}
       >
         <input
           type="password"
@@ -149,7 +162,7 @@ function SecretFields({
         <Field
           key={header}
           label={header}
-          hint="Additional gateway credential; stored with the API key."
+          hint={t("Additional gateway credential; stored with the API key.")}
         >
           <input
             type="password"
@@ -177,6 +190,7 @@ function ConnectDialog({
   onClose: () => void;
   onSaved: (connection: ProviderConnection) => void;
 }) {
+  const { t } = useI18n();
   const initialProvider =
     registry.providers.find((item) => approvedEndpoints(item).length > 0) ??
     registry.providers[0];
@@ -254,14 +268,15 @@ function ConnectDialog({
   };
 
   return (
-    <Modal title="Connect a model provider" onClose={onClose}>
+    <Modal title={t("Connect a model provider")} onClose={onClose}>
       <form className="connection-form" onSubmit={submit}>
         <p className="muted">
-          Connect an approved local service, use your own API key or authorize a
-          supported provider account.
+          {t(
+            "Connect an approved local service, use your own API key or authorize a supported provider account.",
+          )}
         </p>
-        <ErrorNotice message={error} />
-        <Field label="Provider">
+        <ErrorNotice message={t(error)} />
+        <Field label={t("Provider")}>
           <select
             value={providerId}
             onChange={(event) => {
@@ -289,27 +304,29 @@ function ConnectDialog({
           </select>
         </Field>
         <Field
-          label="Connection name"
-          hint="Choose a name that helps you find this connection when configuring an agent."
+          label={t("Connection name")}
+          hint={t(
+            "Choose a name that helps you find this connection when configuring an agent.",
+          )}
         >
           <input
             value={name}
             onChange={(event) => setName(event.target.value)}
             maxLength={128}
-            placeholder={provider?.name ?? "My provider"}
+            placeholder={provider?.name ?? t("My provider")}
           />
         </Field>
         {supportedAccount && (
           <div
             className="connection-mode"
             role="group"
-            aria-label="Connection method"
+            aria-label={t("Connection method")}
           >
             <Button
               aria-pressed={mode === "byok"}
               onClick={() => setMode("byok")}
             >
-              API key
+              {t("API key")}
             </Button>
             <Button
               aria-pressed={mode === "account"}
@@ -320,26 +337,37 @@ function ConnectDialog({
                 setHeaders({});
               }}
             >
-              Provider account
+              {t("Provider account")}
             </Button>
           </div>
         )}
         {supportedAccount && !accountEnabled && (
           <p className="field-hint">
-            Account authorization is not configured on this server. You can use
-            an API key.
+            {t(
+              "Account authorization is not configured on this server. You can use an API key.",
+            )}
           </p>
         )}
         {!endpointAllowed && (
-          <ErrorNotice message="Your administrator needs to approve this provider endpoint before it can be connected." />
+          <ErrorNotice
+            message={t(
+              "Your administrator needs to approve this provider endpoint before it can be connected.",
+            )}
+          />
         )}
         {provider?.requires_custom_endpoint && (
           <Field
-            label={localService ? "Local service base URL" : "Gateway base URL"}
+            label={
+              localService ? t("Local service base URL") : t("Gateway base URL")
+            }
             hint={
               localService
-                ? "Use an administrator-approved Ollama endpoint reachable by the server. Localhost refers to the server running the backend."
-                : "Use an HTTPS endpoint approved by your platform administrator."
+                ? t(
+                    "Use an administrator-approved Ollama endpoint reachable by the server. Localhost refers to the server running the backend.",
+                  )
+                : t(
+                    "Use an HTTPS endpoint approved by your platform administrator.",
+                  )
             }
           >
             <input
@@ -360,8 +388,10 @@ function ConnectDialog({
           !provider.requires_custom_endpoint &&
           alternateEndpoints.length > 0 && (
             <Field
-              label="Provider endpoint"
-              hint="Choose the region that matches your provider account. Only administrator-approved endpoints can be used."
+              label={t("Provider endpoint")}
+              hint={t(
+                "Choose the region that matches your provider account. Only administrator-approved endpoints can be used.",
+              )}
             >
               <select
                 value={baseUrl}
@@ -375,10 +405,11 @@ function ConnectDialog({
                       value={value}
                       disabled={!approvedEndpoints(provider).includes(value)}
                     >
-                      {value}
                       {approvedEndpoints(provider).includes(value)
-                        ? ""
-                        : " (approval required)"}
+                        ? value
+                        : t("{endpoint} (approval required)", {
+                            endpoint: value,
+                          })}
                     </option>
                   ))}
               </select>
@@ -387,7 +418,7 @@ function ConnectDialog({
         {provider &&
           !provider.requires_custom_endpoint &&
           !alternateEndpoints.length && (
-            <Field label="Provider endpoint">
+            <Field label={t("Provider endpoint")}>
               <input value={provider.default_base_url ?? ""} readOnly />
             </Field>
           )}
@@ -395,8 +426,9 @@ function ConnectDialog({
           <>
             {localService ? (
               <p className="connection-note">
-                This local service does not require an API key. Requests are
-                sent through your backend.
+                {t(
+                  "This local service does not require an API key. Requests are sent through your backend.",
+                )}
               </p>
             ) : (
               <SecretFields
@@ -408,8 +440,10 @@ function ConnectDialog({
               />
             )}
             <Field
-              label="Initial model ID"
-              hint="Optional. You can load the catalog and choose a model after saving."
+              label={t("Initial model ID")}
+              hint={t(
+                "Optional. You can load the catalog and choose a model after saving.",
+              )}
             >
               <input
                 value={model}
@@ -422,8 +456,10 @@ function ConnectDialog({
         )}
         {mode === "account" && (
           <p className="connection-note">
-            Continue to {provider?.name} to approve access. You will return here
-            to verify a model.
+            {t(
+              "Continue to {provider} to approve access. You will return here to verify a model.",
+              { provider: provider?.name ?? "" },
+            )}
           </p>
         )}
         {provider && (
@@ -433,11 +469,11 @@ function ConnectDialog({
             target="_blank"
             rel="noreferrer"
           >
-            Provider documentation <ExternalLink size={13} />
+            {t("Provider documentation")} <ExternalLink size={13} />
           </a>
         )}
         <div className="modal-actions">
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button
             type="submit"
             variant="primary"
@@ -450,8 +486,8 @@ function ConnectDialog({
           >
             {busy && <Spinner />}
             {mode === "account"
-              ? `Continue to ${provider?.name}`
-              : "Save connection"}
+              ? t("Continue to {provider}", { provider: provider?.name ?? "" })
+              : t("Save connection")}
           </Button>
         </div>
       </form>
@@ -470,6 +506,7 @@ function RotateDialog({
   onClose: () => void;
   onSaved: (connection: ProviderConnection) => void;
 }) {
+  const { t } = useI18n();
   const [apiKey, setApiKey] = useState("");
   const [headers, setHeaders] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
@@ -504,13 +541,17 @@ function RotateDialog({
     }
   };
   return (
-    <Modal title={`Replace key · ${connection.name}`} onClose={onClose}>
+    <Modal
+      title={t("Replace key · {name}", { name: connection.name })}
+      onClose={onClose}
+    >
       <form className="connection-form" onSubmit={submit}>
         <p className="muted">
-          Save a new key, then verify the connection before using it again.
-          Revoke the old key at the provider when rotation is complete.
+          {t(
+            "Save a new key, then verify the connection before using it again. Revoke the old key at the provider when rotation is complete.",
+          )}
         </p>
-        <ErrorNotice message={error} />
+        <ErrorNotice message={t(error)} />
         <SecretFields
           provider={provider}
           apiKey={apiKey}
@@ -519,9 +560,10 @@ function RotateDialog({
           setHeaders={setHeaders}
         />
         <div className="modal-actions">
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button type="submit" variant="primary" disabled={busy}>
-            {busy && <Spinner />}Replace key
+            {busy && <Spinner />}
+            {t("Replace key")}
           </Button>
         </div>
       </form>
@@ -536,6 +578,8 @@ function ModelCatalog({
   models: ProviderModel[];
   updatedAt: string | null;
 }) {
+  const i18n = useI18n();
+  const { t, locale } = i18n;
   const [query, setQuery] = useState("");
   const visible = models.filter((model) =>
     `${model.id} ${model.name}`.toLowerCase().includes(query.toLowerCase()),
@@ -544,44 +588,45 @@ function ModelCatalog({
     <div className="connection-catalog">
       <div className="connection-section-heading">
         <div>
-          <h3>Model catalog</h3>
+          <h3>{t("Model catalog")}</h3>
           <p>
-            Provider metadata ·{" "}
-            {updatedAt ? checkedAt(updatedAt) : "Not loaded"}
+            {t("Provider metadata · {updated}", {
+              updated: updatedAt ? checkedAt(updatedAt, i18n) : t("Not loaded"),
+            })}
           </p>
         </div>
         {models.length > 0 && (
           <input
-            aria-label="Search model catalog"
+            aria-label={t("Search model catalog")}
             type="search"
-            placeholder="Find a model…"
+            placeholder={t("Find a model…")}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
         )}
       </div>
       <p className="field-hint">
-        Unknown means the provider did not supply that metadata. Prices are
-        provider-reported per 1M tokens; verify billing terms with the provider.
-        Test a model to verify workflow capabilities.
+        {t(
+          "Unknown means the provider did not supply that metadata. Prices are provider-reported per 1M tokens; verify billing terms with the provider. Test a model to verify workflow capabilities.",
+        )}
       </p>
       {models.length ? (
         <div
           className="table-wrap"
           role="region"
-          aria-label="Model catalog details"
+          aria-label={t("Model catalog details")}
           tabIndex={0}
         >
           <table className="data-table connection-model-table">
             <thead>
               <tr>
-                <th>Model</th>
-                <th>Context</th>
-                <th>Input / 1M</th>
-                <th>Output / 1M</th>
-                <th>Tools</th>
-                <th>Vision</th>
-                <th>JSON</th>
+                <th>{t("Model")}</th>
+                <th>{t("Context")}</th>
+                <th>{t("Input / 1M")}</th>
+                <th>{t("Output / 1M")}</th>
+                <th>{t("Tools")}</th>
+                <th>{t("Vision")}</th>
+                <th>{t("JSON")}</th>
               </tr>
             </thead>
             <tbody>
@@ -591,31 +636,39 @@ function ModelCatalog({
                     <strong title={model.id}>{model.name || model.id}</strong>
                     <code>{model.id}</code>
                     <small>
-                      {model.metadata_source || "Provider catalog"}
+                      {!model.metadata_source ||
+                      model.metadata_source === "provider_catalog" ||
+                      model.metadata_source === "Provider catalog"
+                        ? t("Provider catalog")
+                        : model.metadata_source}
                       {model.updated_at
-                        ? ` · ${checkedAt(model.updated_at)}`
+                        ? ` · ${checkedAt(model.updated_at, i18n)}`
                         : ""}
                     </small>
                   </td>
                   <td>
                     {model.context_length == null
-                      ? "Unknown"
-                      : model.context_length.toLocaleString("en-US")}
+                      ? t("Unknown")
+                      : model.context_length.toLocaleString(locale)}
                   </td>
                   <td>
-                    {price(model.input_price_per_million, model.currency)}
+                    {price(model.input_price_per_million, model.currency, i18n)}
                   </td>
                   <td>
-                    {price(model.output_price_per_million, model.currency)}
+                    {price(
+                      model.output_price_per_million,
+                      model.currency,
+                      i18n,
+                    )}
                   </td>
-                  <td>{capability(model.tools)}</td>
-                  <td>{capability(model.vision)}</td>
-                  <td>{capability(model.structured_outputs)}</td>
+                  <td>{t(capability(model.tools))}</td>
+                  <td>{t(capability(model.vision))}</td>
+                  <td>{t(capability(model.structured_outputs))}</td>
                 </tr>
               ))}
               {!visible.length && (
                 <tr>
-                  <td colSpan={7}>No models match your search.</td>
+                  <td colSpan={7}>{t("No models match your search.")}</td>
                 </tr>
               )}
             </tbody>
@@ -624,13 +677,15 @@ function ModelCatalog({
       ) : (
         <EmptyState
           icon={Network}
-          title="Load available models"
-          description="Refresh the catalog to list models available through this connection. Some providers require a model ID from their documentation."
+          title={t("Load available models")}
+          description={t(
+            "Refresh the catalog to list models available through this connection. Some providers require a model ID from their documentation.",
+          )}
         />
       )}
       {models.length > 0 && (
         <p className="connection-table-hint">
-          Scroll horizontally to see all model details.
+          {t("Scroll horizontally to see all model details.")}
         </p>
       )}
     </div>
@@ -646,6 +701,7 @@ function FallbackSettings({
   connections: ProviderConnection[];
   onSaved: (connection: ProviderConnection) => void;
 }) {
+  const { t } = useI18n();
   const [targets, setTargets] = useState<FallbackTarget[]>(
     connection.fallback_targets ?? [],
   );
@@ -716,20 +772,20 @@ function FallbackSettings({
         <div>
           <h3>
             <Route size={17} />
-            Fallback route
+            {t("Fallback route")}
           </h3>
-          <p>Try up to two verified alternatives, in order.</p>
+          <p>{t("Try up to two verified alternatives, in order.")}</p>
         </div>
         <Badge status={targets.length ? "ready" : "pending"}>
-          {targets.length ? "Configured" : "Off"}
+          {t(targets.length ? "Configured" : "Off")}
         </Badge>
       </div>
       <p className="field-hint">
-        Fallback is used for eligible provider availability failures. Each
-        additional attempt may be billed. A fallback can send the same input to
-        another provider.
+        {t(
+          "Fallback is used for eligible provider availability failures. Each additional attempt may be billed. A fallback can send the same input to another provider.",
+        )}
       </p>
-      <ErrorNotice message={error} />
+      <ErrorNotice message={t(error)} />
       {rows.map((target, index) => {
         const selected = connections.find(
           (item) => item.runtime_id === target?.runtime_id,
@@ -747,7 +803,9 @@ function FallbackSettings({
         return (
           <div className="connection-route-row" key={index}>
             <span className="connection-route-index">{index + 1}</span>
-            <Field label={`Fallback ${index + 1} connection`}>
+            <Field
+              label={t("Fallback {index} connection", { index: index + 1 })}
+            >
               <select
                 value={target?.runtime_id ?? ""}
                 disabled={busy || (index === 1 && !targets[0])}
@@ -766,10 +824,10 @@ function FallbackSettings({
                   );
                 }}
               >
-                <option value="">No fallback</option>
+                <option value="">{t("No fallback")}</option>
                 {!selectedIsAvailable && (
                   <option value={target?.runtime_id}>
-                    Unavailable connection
+                    {t("Unavailable connection")}
                   </option>
                 )}
                 {options.map((item) => (
@@ -779,7 +837,7 @@ function FallbackSettings({
                 ))}
               </select>
             </Field>
-            <Field label={`Fallback ${index + 1} model`}>
+            <Field label={t("Fallback {index} model", { index: index + 1 })}>
               <select
                 value={target?.model_name ?? ""}
                 disabled={busy || !target}
@@ -789,7 +847,7 @@ function FallbackSettings({
                   change(index, { ...target, model_name: event.target.value })
                 }
               >
-                <option value="">Select a verified model</option>
+                <option value="">{t("Select a verified model")}</option>
                 {selected?.allowed_models.map((model) => (
                   <option key={model} value={model}>
                     {model}
@@ -802,7 +860,7 @@ function FallbackSettings({
       })}
       {!candidates.length && (
         <p className="field-hint">
-          Connect and verify another provider to configure a fallback.
+          {t("Connect and verify another provider to configure a fallback.")}
         </p>
       )}
       <label className="connection-consent">
@@ -816,8 +874,9 @@ function FallbackSettings({
           }}
         />
         <span>
-          I authorize sending workflow input to these fallback providers and
-          understand that additional attempts may incur charges.
+          {t(
+            "I authorize sending workflow input to these fallback providers and understand that additional attempts may incur charges.",
+          )}
         </span>
       </label>
       <div className="connection-save-row">
@@ -825,12 +884,13 @@ function FallbackSettings({
           type="submit"
           disabled={busy || (targets.length > 0 && !consent)}
         >
-          {busy && <Spinner />}Save fallback route
+          {busy && <Spinner />}
+          {t("Save fallback route")}
         </Button>
         {saved && (
           <span className="connection-success" role="status">
             <CheckCircle2 size={15} />
-            Route saved
+            {t("Route saved")}
           </span>
         )}
       </div>
@@ -839,6 +899,8 @@ function FallbackSettings({
 }
 
 export default function Connections() {
+  const i18n = useI18n();
+  const { t, locale } = i18n;
   const { workspace, can } = useWorkspace();
   const canManage = can("connections_manage");
   const canRevoke = !workspace || workspace.role === "owner";
@@ -1048,14 +1110,16 @@ export default function Connections() {
   return (
     <div className="connections-page">
       <PageHeader
-        title="Model connections"
-        description="Connect providers, verify a model and choose your fallback route."
+        title={t("Model connections")}
+        description={t(
+          "Connect providers, verify a model and choose your fallback route.",
+        )}
         actions={
           <>
             <Button
               onClick={() => void reload()}
               disabled={loading || Boolean(busy)}
-              aria-label="Refresh connections"
+              aria-label={t("Refresh connections")}
             >
               <RefreshCw size={16} />
             </Button>
@@ -1065,50 +1129,52 @@ export default function Connections() {
               disabled={!canManage || !configured || !registry.providers.length}
             >
               <Plus size={17} />
-              Connect provider
+              {t("Connect provider")}
             </Button>
           </>
         }
       />
       {workspace && !canManage && (
         <p className="saas-scope-notice">
-          Solo el propietario puede modificar claves, autorizaciones y rutas de
-          modelos.
+          {t(
+            "Only the owner can change keys, authorizations and model routes.",
+          )}
         </p>
       )}
       {workspace?.enrollment_mode === "managed" && (
         <p className="saas-scope-notice">
-          Las pruebas independientes de proveedores y la sincronización de
-          modelos requieren medición autorizada. Usa el workflow local con
-          cuotas.
+          {t(
+            "Standalone provider checks and model synchronization require authorized metering. Use the local workflow with quotas.",
+          )}
         </p>
       )}
       <div className="connection-trust">
         <ShieldCheck size={19} />
         <span>
-          Your keys stay on the server. Verify a model before assigning it to an
-          agent.
+          {t(
+            "Your keys stay on the server. Verify a model before assigning it to an agent.",
+          )}
         </span>
         <Link to="/agents">
-          Configure agents <ArrowUpRight size={14} />
+          {t("Configure agents")} <ArrowUpRight size={14} />
         </Link>
       </div>
       <ErrorNotice
-        message={
+        message={t(
           error ||
-          (initialOAuthError ? providerErrorMessage(initialOAuthError) : "")
-        }
+            (initialOAuthError ? providerErrorMessage(initialOAuthError) : ""),
+        )}
       />
       {notice && (
         <div className="connection-success connection-notice" role="status">
           <CheckCircle2 size={17} />
-          {notice}
+          {t(notice)}
         </div>
       )}
       {loading && !connections.length ? (
         <div className="dashboard-loading">
           <Spinner />
-          <span>Loading model connections…</span>
+          <span>{t("Loading model connections…")}</span>
         </div>
       ) : !registry.enabled || !registry.secret_store_configured ? (
         <Card>
@@ -1116,13 +1182,15 @@ export default function Connections() {
             icon={ShieldCheck}
             title={
               !registry.enabled
-                ? "Provider connections are not enabled"
-                : "Secret storage needs setup"
+                ? t("Provider connections are not enabled")
+                : t("Secret storage needs setup")
             }
-            description="Ask your platform administrator to enable connections and configure secure secret storage. Existing managed runtimes continue to be available in Settings."
+            description={t(
+              "Ask your platform administrator to enable connections and configure secure secret storage. Existing managed runtimes continue to be available in Settings.",
+            )}
             action={
               <Link className="button button-secondary" to="/settings">
-                Open settings
+                {t("Open settings")}
               </Link>
             }
           />
@@ -1131,50 +1199,48 @@ export default function Connections() {
         <>
           <div className="connection-metrics">
             {[
-              ["Connections", String(count)],
+              ["Connections", count.toLocaleString(locale)],
               [
                 "Verified & enabled",
-                String(
-                  connections.filter(
-                    (item) => item.enabled && item.status === "connected",
-                  ).length,
-                ),
+                connections
+                  .filter((item) => item.enabled && item.status === "connected")
+                  .length.toLocaleString(locale),
               ],
               [
                 "Catalog models",
-                String(
-                  connections.reduce(
-                    (sum, item) => sum + item.models.length,
-                    0,
-                  ),
-                ),
+                connections
+                  .reduce((sum, item) => sum + item.models.length, 0)
+                  .toLocaleString(locale),
               ],
               [
                 "Fallback routes",
-                String(
-                  connections.filter((item) => item.fallback_targets?.length)
-                    .length,
-                ),
+                connections
+                  .filter((item) => item.fallback_targets?.length)
+                  .length.toLocaleString(locale),
               ],
             ].map(([label, value]) => (
               <Card key={label}>
                 <strong>{value}</strong>
-                <span>{label}</span>
+                <span>{t(label)}</span>
               </Card>
             ))}
           </div>
           {count > connections.length && (
             <p className="field-hint">
-              Summary reflects {connections.length} loaded connections of{" "}
-              {count}.
+              {t("Summary reflects {loaded} loaded connections of {count}.", {
+                loaded: connections.length.toLocaleString(locale),
+                count: count.toLocaleString(locale),
+              })}
             </p>
           )}
           {!connections.length ? (
             <Card>
               <EmptyState
                 icon={Network}
-                title="Connect your first model provider"
-                description="Connect an approved local service, bring a provider key or authorize a supported provider account. You can keep different providers for different agents."
+                title={t("Connect your first model provider")}
+                description={t(
+                  "Connect an approved local service, bring a provider key or authorize a supported provider account. You can keep different providers for different agents.",
+                )}
                 action={
                   <Button
                     variant="primary"
@@ -1182,7 +1248,7 @@ export default function Connections() {
                     disabled={!canManage}
                   >
                     <Plus size={16} />
-                    Add a connection
+                    {t("Add a connection")}
                   </Button>
                 }
               />
@@ -1190,10 +1256,10 @@ export default function Connections() {
           ) : (
             <div className="connection-workspace">
               <Card className="connection-list-card">
-                <h3>Your connections</h3>
+                <h3>{t("Your connections")}</h3>
                 <div
                   className="connection-list"
-                  aria-label="Provider connections"
+                  aria-label={t("Provider connections")}
                 >
                   {connections.map((item) => (
                     <button
@@ -1226,7 +1292,8 @@ export default function Connections() {
                     onClick={() => void loadMore()}
                     disabled={Boolean(busy)}
                   >
-                    {busy === "more" && <Spinner />}Load more
+                    {busy === "more" && <Spinner />}
+                    {t("Load more")}
                   </Button>
                 )}
               </Card>
@@ -1239,70 +1306,86 @@ export default function Connections() {
                       </span>
                       <h2>{selected.name}</h2>
                       <p>
-                        {selected.auth_mode === "account"
-                          ? "Provider account authorization"
-                          : provider?.profile === "ollama"
-                            ? "Local service · No API key"
-                            : "Your API key"}{" "}
-                        · Last check: {checkedAt(selected.last_checked_at)}
+                        {t(
+                          selected.auth_mode === "account"
+                            ? "Provider account authorization"
+                            : provider?.profile === "ollama"
+                              ? "Local service · No API key"
+                              : "Your API key",
+                        )}{" "}
+                        ·{" "}
+                        {t("Last check: {time}", {
+                          time: checkedAt(selected.last_checked_at, i18n),
+                        })}
                       </p>
                     </div>
                     <ConnectionStatus connection={selected} />
                   </div>
                   <dl className="connection-facts">
                     <div>
-                      <dt>Endpoint</dt>
+                      <dt>{t("Endpoint")}</dt>
                       <dd>{selected.base_url}</dd>
                     </div>
                     <div>
-                      <dt>Credential</dt>
+                      <dt>{t("Credential")}</dt>
                       <dd>
                         {provider?.profile === "ollama"
-                          ? "Not required"
-                          : selected.credential_hint || "Stored securely"}
+                          ? t("Not required")
+                          : selected.credential_hint || t("Stored securely")}
                       </dd>
                     </div>
                     {selected.auth_mode === "account" && (
                       <div>
-                        <dt>Authorization expiry</dt>
+                        <dt>{t("Authorization expiry")}</dt>
                         <dd>
                           {selected.credential_expires_at
-                            ? checkedAt(selected.credential_expires_at)
-                            : "No expiry reported"}
+                            ? checkedAt(selected.credential_expires_at, i18n)
+                            : t("No expiry reported")}
                         </dd>
                       </div>
                     )}
                     <div>
-                      <dt>Verified capabilities</dt>
+                      <dt>{t("Verified capabilities")}</dt>
                       <dd>
-                        {selected.capabilities.tools === true
-                          ? "Tool calling"
-                          : "Tool calling not verified"}{" "}
+                        {t(
+                          selected.capabilities.tools === true
+                            ? "Tool calling"
+                            : "Tool calling not verified",
+                        )}{" "}
                         ·{" "}
-                        {selected.capabilities.structured_outputs === true
-                          ? "Structured JSON"
-                          : "Structured JSON not verified"}
+                        {t(
+                          selected.capabilities.structured_outputs === true
+                            ? "Structured JSON"
+                            : "Structured JSON not verified",
+                        )}
                       </dd>
                     </div>
                   </dl>
                   <p className="field-hint connection-capability-note">
-                    Models in this connection share verified runtime features.
-                    Use separate connections for different capability
-                    requirements. Catalog tools and vision metadata are
-                    provider-reported; vision is not verified by this check.
+                    {t(
+                      "Models in this connection share verified runtime features. Use separate connections for different capability requirements. Catalog tools and vision metadata are provider-reported; vision is not verified by this check.",
+                    )}
                   </p>
                   {selected.status === "error" && (
                     <ErrorNotice
-                      message={providerErrorMessage(selected.last_error_code)}
+                      message={t(
+                        providerErrorMessage(selected.last_error_code),
+                      )}
                     />
                   )}
                   <div className="connection-check">
                     {selected.requires_reauthorization && (
-                      <ErrorNotice message="Provider authorization has expired. Authorize this connection again, then verify a model before sending new requests." />
+                      <ErrorNotice
+                        message={t(
+                          "Provider authorization has expired. Authorize this connection again, then verify a model before sending new requests.",
+                        )}
+                      />
                     )}
                     <Field
-                      label="Model ID to verify"
-                      hint="Use an exact model ID from the catalog or provider documentation."
+                      label={t("Model ID to verify")}
+                      hint={t(
+                        "Use an exact model ID from the catalog or provider documentation.",
+                      )}
                     >
                       <input
                         value={model}
@@ -1310,7 +1393,7 @@ export default function Connections() {
                         maxLength={128}
                         list="connection-model-options"
                         spellCheck={false}
-                        placeholder="Select or enter a model ID"
+                        placeholder={t("Select or enter a model ID")}
                       />
                     </Field>
                     <datalist id="connection-model-options">
@@ -1325,7 +1408,7 @@ export default function Connections() {
                           checked={tools}
                           onChange={(event) => setTools(event.target.checked)}
                         />
-                        Verify tool calling
+                        {t("Verify tool calling")}
                       </label>
                       <label>
                         <input
@@ -1335,13 +1418,13 @@ export default function Connections() {
                             setStructured(event.target.checked)
                           }
                         />
-                        Verify structured JSON
+                        {t("Verify structured JSON")}
                       </label>
                     </div>
                     <p className="field-hint">
-                      Verification sends a small test request, plus optional
-                      capability checks. Your provider may charge for these
-                      requests.
+                      {t(
+                        "Verification sends a small test request, plus optional capability checks. Your provider may charge for these requests.",
+                      )}
                     </p>
                     <div className="connection-actions">
                       <Button
@@ -1368,7 +1451,7 @@ export default function Connections() {
                         ) : (
                           <CheckCircle2 size={16} />
                         )}
-                        Verify key & model
+                        {t("Verify key & model")}
                       </Button>
                       <Button
                         onClick={() => void action("sync-models")}
@@ -1384,7 +1467,7 @@ export default function Connections() {
                         ) : (
                           <RefreshCw size={15} />
                         )}
-                        Refresh models
+                        {t("Refresh models")}
                       </Button>
                       {selected.status === "connected" &&
                         !selected.requires_reauthorization && (
@@ -1393,9 +1476,11 @@ export default function Connections() {
                             disabled={Boolean(busy) || !canManage}
                           >
                             {busy === "enabled" && <Spinner />}
-                            {selected.enabled
-                              ? "Pause connection"
-                              : "Enable connection"}
+                            {t(
+                              selected.enabled
+                                ? "Pause connection"
+                                : "Enable connection",
+                            )}
                           </Button>
                         )}
                       {provider &&
@@ -1406,7 +1491,7 @@ export default function Connections() {
                             disabled={Boolean(busy) || !canManage}
                           >
                             <KeyRound size={15} />
-                            Replace key
+                            {t("Replace key")}
                           </Button>
                         )}
                       {selected.auth_mode === "account" && (
@@ -1423,7 +1508,7 @@ export default function Connections() {
                           ) : (
                             <ExternalLink size={15} />
                           )}
-                          Authorize again
+                          {t("Authorize again")}
                         </Button>
                       )}
                       <Button
@@ -1436,7 +1521,7 @@ export default function Connections() {
                         }
                       >
                         <Unplug size={15} />
-                        Revoke
+                        {t("Revoke")}
                       </Button>
                     </div>
                   </div>
@@ -1481,22 +1566,25 @@ export default function Connections() {
       )}
       {revoke && selected && (
         <Modal
-          title={`Revoke ${selected.name}?`}
+          title={t("Revoke {name}?", { name: selected.name })}
           onClose={() => setRevoke(false)}
         >
           <p>
-            New requests will no longer use this connection. Requests already
-            sent to the provider cannot be recalled. You can also revoke the key
-            in your provider account.
+            {t(
+              "New requests will no longer use this connection. Requests already sent to the provider cannot be recalled. You can also revoke the key in your provider account.",
+            )}
           </p>
           <div className="modal-actions">
-            <Button onClick={() => setRevoke(false)}>Keep connection</Button>
+            <Button onClick={() => setRevoke(false)}>
+              {t("Keep connection")}
+            </Button>
             <Button
               variant="danger"
               onClick={() => void action("revoke")}
               disabled={Boolean(busy)}
             >
-              {busy === "revoke" && <Spinner />}Revoke connection
+              {busy === "revoke" && <Spinner />}
+              {t("Revoke connection")}
             </Button>
           </div>
         </Modal>

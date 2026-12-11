@@ -56,6 +56,9 @@ test("Spanish review keeps the recommendation and queues the corrected human dec
     data: confirmation,
   });
   expect(rejected.status()).toBe(403);
+  await page
+    .getByRole("combobox", { name: "Language", exact: true })
+    .selectOption("es");
 
   const loaded = page.waitForResponse(
     (response) =>
@@ -130,6 +133,27 @@ test("Spanish review keeps the recommendation and queues the corrected human dec
   await page
     .getByLabel("Motivo de la corrección", { exact: true })
     .fill(confirmation.note);
+  await page
+    .getByRole("combobox", { name: "Idioma", exact: true })
+    .selectOption("ru");
+  await expect(
+    page.getByRole("heading", { name: "Проверка заявок", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("combobox", { name: "Итоговая категория", exact: true }),
+  ).toHaveValue(confirmation.category);
+  await expect(
+    page.getByLabel("Причина исправления", { exact: true }),
+  ).toHaveValue(confirmation.note);
+  await page
+    .getByRole("combobox", { name: "Язык", exact: true })
+    .selectOption("en");
+  await expect(
+    page.getByRole("heading", { name: "Review tickets", exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("combobox", { name: "Language", exact: true })
+    .selectOption("es");
   await expect(
     recommendation.getByText("Facturación", { exact: true }),
   ).toBeVisible();

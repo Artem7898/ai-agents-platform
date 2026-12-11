@@ -6,6 +6,7 @@ import { api, ApiError } from "../lib/api";
 import { useTrial } from "../lib/trial";
 import { useWorkspace } from "../lib/workspace";
 import { Button, ErrorNotice } from "./ui";
+import { useI18n } from "../lib/i18n";
 
 export function AccessHold({
   runId,
@@ -14,6 +15,7 @@ export function AccessHold({
   runId: string;
   onResumed: () => void;
 }) {
+  const { t } = useI18n();
   const { workspace, can } = useWorkspace();
   const { status, refresh } = useTrial();
   const [busy, setBusy] = useState(false);
@@ -50,14 +52,14 @@ export function AccessHold({
     <div className="runs-approval-callout">
       <PauseCircle size={23} />
       <div>
-        <strong>En pausa por acceso o límites</strong>
+        <strong>{t("Paused for access or limits")}</strong>
         <p>
-          Se conserva la misma ejecución, su checkpoint y las aprobaciones. El
-          servidor comprobará el acceso de este proceso y sus permisos
-          originales; no crees otra ejecución.
+          {t(
+            "The existing run, checkpoint and approvals are retained. The server checks its original access and permissions before resuming. Keep using the same run.",
+          )}
         </p>
         <ErrorNotice message={error} />
-        <Link to="/workspace">Consultar acceso y límites</Link>
+        <Link to="/workspace">{t("Check access and limits")}</Link>
       </div>
       <Button
         variant="primary"
@@ -66,15 +68,17 @@ export function AccessHold({
         }
         onClick={resume}
       >
-        {queued
-          ? "Reanudación en cola"
-          : busy
-            ? "Enviando…"
-            : unknown
-              ? "Reintentar la misma petición"
-              : status?.can_execute
-                ? "Reanudar esta ejecución"
-                : "Reintentar acceso"}
+        {t(
+          queued
+            ? "Resume queued"
+            : busy
+              ? "Sending…"
+              : unknown
+                ? "Retry the same request"
+                : status?.can_execute
+                  ? "Resume this run"
+                  : "Retry access",
+        )}
       </Button>
     </div>
   );

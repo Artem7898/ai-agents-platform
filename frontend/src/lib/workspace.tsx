@@ -11,7 +11,9 @@ import {
 import { api, setWorkspaceId } from "./api";
 import { useSession } from "./session";
 import { saasError } from "./local-saas";
+import { useI18n } from "./i18n";
 import { Button, Card, ErrorNotice, Spinner } from "../components/ui";
+import { LanguageSelector } from "../components/LanguageSelector";
 import "../pages/saas.css";
 
 export interface Workspace {
@@ -45,6 +47,7 @@ const WorkspaceContext = createContext<WorkspaceContextValue>(legacy);
 
 /** Keep the actual signed-in actor; a workspace header is only a server-checked scope. */
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
+  const { t } = useI18n();
   const { session } = useSession();
   const enabled = session.local_saas?.enabled === true;
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
@@ -98,6 +101,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   if (!ready)
     return (
       <div className="boot-screen">
+        <header className="guest-language-header">
+          <LanguageSelector />
+        </header>
         {error ? (
           <Card>
             <ErrorNotice message={error} />
@@ -106,7 +112,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
                 refresh().catch((cause) => setError(saasError(cause)))
               }
             >
-              Reintentar acceso al espacio
+              {t("Retry workspace access")}
             </Button>
           </Card>
         ) : (
@@ -132,20 +138,21 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 export const useWorkspace = () => useContext(WorkspaceContext);
 
 export function WorkspaceSelector() {
+  const { t } = useI18n();
   const { enabled, workspace, workspaces, select } = useWorkspace();
   if (!enabled || !workspace) return null;
   return (
     <label className="saas-workspace-selector">
-      <span className="saas-sr-only">Espacio actual</span>
+      <span className="saas-sr-only">{t("Current workspace")}</span>
       <select
-        aria-label="Espacio actual"
         value={workspace.id}
         onChange={(event) => select(event.target.value)}
       >
         {workspaces.map((item) => (
           <option key={item.id} value={item.id}>
-            {item.name}
-            {item.active ? "" : " (closed)"}
+            {item.active
+              ? item.name
+              : t("{name} (closed)", { name: item.name })}
           </option>
         ))}
       </select>

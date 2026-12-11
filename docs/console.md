@@ -4,6 +4,10 @@ English · [Русский](console-ru.md)
 
 The console at `/console/` provides a browser interface for the existing workflow platform. Its light dashboard, purple navigation and card layout follow the supplied AgentOps reference. The cards use workspace data: the application does not populate production counters with the screenshot's example values.
 
+## Interface language
+
+Choose **English**, **Español** or **Русский** in the header, including on the sign-in screen. The console keeps the current page and open forms when you change language. The browser remembers the preference for later visits on the same site. English is the default. The selected language applies to interface text and to displayed dates and quantities. Names, prompts, notes and other authored content appear as entered.
+
 ## Interface preview
 
 [![AgentOps video guide with English and Russian subtitles](presentations/agentops-guide-en-ru/preview.jpg)](agentops-video-guide.md)

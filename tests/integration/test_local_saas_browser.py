@@ -55,6 +55,12 @@ const capture = (filename) => page.screenshot({
   fullPage: true,
   animations: 'disabled',
 });
+async function openInSpanish(path) {
+  await page.goto(url(path));
+  await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('es');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'es');
+  await expect(page.getByRole('combobox', { name: 'Idioma', exact: true })).toHaveValue('es');
+}
 async function noHorizontalOverflow() {
   assert.equal(await page.evaluate(() =>
     document.documentElement.scrollWidth <= window.innerWidth + 1), true);
@@ -67,7 +73,7 @@ async function finish() {
 """
 
 _REGISTER = r"""
-await page.goto(url('/console/'));
+await openInSpanish('/console/');
 await page.getByRole('link', { name: 'Crear cuenta local', exact: true }).click();
 await expect(page.getByRole('heading', {
   name: 'Crear una cuenta de prueba local', exact: true,
@@ -96,7 +102,7 @@ await finish();
 """
 
 _VERIFY_AND_TRIAL = r"""
-await page.goto(url('/console/account/verify'));
+await openInSpanish('/console/account/verify');
 await expect(page.getByRole('heading', { name: 'Verificar una cuenta local', exact: true })).toBeVisible();
 await page.getByLabel(/^Token de un solo uso/).fill(process.env.LOCAL_SAAS_BROWSER_TOKEN);
 const verified = page.waitForResponse((response) =>
@@ -106,10 +112,11 @@ assert.equal((await verified).status(), 200);
 await expect(page.getByRole('status')).toContainText('Verificación local completada');
 await expect(page.getByLabel(/^Token de un solo uso/)).toHaveValue('');
 await page.goto(url('/console/'));
-await page.getByLabel('Username', { exact: true }).fill(process.env.LOCAL_SAAS_BROWSER_USERNAME);
-await page.getByLabel('Password', { exact: true }).fill(process.env.LOCAL_SAAS_BROWSER_PASSWORD);
-await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-await expect(page.getByRole('button', { name: 'New run', exact: true })).toBeDisabled();
+await expect(page.locator('html')).toHaveAttribute('lang', 'es');
+await page.getByLabel('Usuario', { exact: true }).fill(process.env.LOCAL_SAAS_BROWSER_USERNAME);
+await page.getByLabel('Contraseña', { exact: true }).fill(process.env.LOCAL_SAAS_BROWSER_PASSWORD);
+await page.getByRole('button', { name: 'Iniciar sesión', exact: true }).click();
+await expect(page.getByRole('button', { name: 'Nueva ejecución', exact: true })).toBeDisabled();
 await page.goto(url('/console/workspace'));
 await expect(page.getByRole('heading', { name: 'Equipo ficticio de prueba', exact: true })).toBeVisible();
 await expect(page.getByRole('button', { name: 'Activar prueba de 14 días', exact: true })).toBeVisible();
@@ -124,7 +131,7 @@ assert.equal(status.state, 'active');
 assert.equal(status.can_execute, true);
 assert.equal(Date.parse(status.ends_at) - Date.parse(status.starts_at), 14 * 24 * 60 * 60 * 1000);
 await expect(page.getByRole('button', { name: 'Activar prueba de 14 días', exact: true })).toHaveCount(0);
-await expect(page.getByRole('button', { name: 'New run', exact: true })).toBeEnabled();
+await expect(page.getByRole('button', { name: 'Nueva ejecución', exact: true })).toBeEnabled();
 await expect(page.getByText('Ejecuciones aceptadas', { exact: true })).toBeVisible();
 await capture('local-workspace-trial-desktop.png');
 await page.setViewportSize({ width: 390, height: 844 });
@@ -155,7 +162,7 @@ const closeResponse = page.waitForResponse((response) =>
 await page.getByRole('button', { name: 'Confirmar cierre', exact: true }).click();
 assert.equal((await closeResponse).status(), 200);
 await expect(page.getByRole('button', { name: 'Cerrar espacio', exact: true })).toHaveCount(0);
-await expect(page.getByRole('button', { name: 'New run', exact: true })).toBeDisabled();
+await expect(page.getByRole('button', { name: 'Nueva ejecución', exact: true })).toBeDisabled();
 await expect(page.getByRole('button', { name: 'Exportar metadatos', exact: true })).toBeVisible();
 console.log(JSON.stringify({ stage: 'trial-and-closure-verified', real_services_called: false }));
 await finish();

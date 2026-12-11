@@ -1,5 +1,6 @@
 import { useId } from "react";
 import type { WorkflowEdge, WorkflowNode } from "../lib/types";
+import { useI18n } from "../lib/i18n";
 
 export default function WorkflowMini({
   nodes,
@@ -8,6 +9,7 @@ export default function WorkflowMini({
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
 }) {
+  const { t } = useI18n();
   const id = useId().replaceAll(":", "");
   const visible = nodes.slice(0, 10);
   const depth = new Map<string, number>();
@@ -50,7 +52,7 @@ export default function WorkflowMini({
       className="workflow-mini"
       viewBox={`0 0 ${width} 220`}
       role="img"
-      aria-label="Saved workflow graph"
+      aria-label={t("Saved workflow graph")}
     >
       <defs>
         <marker
@@ -104,7 +106,7 @@ export default function WorkflowMini({
                   fill="#9f8128"
                   fontSize="9"
                 >
-                  Human approval
+                  {t("Human approval")}
                 </text>
               </g>
             )}

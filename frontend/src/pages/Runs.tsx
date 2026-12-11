@@ -25,6 +25,7 @@ import {
   useSearchParams,
 } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
+import { useI18n, type Locale } from "../lib/i18n";
 import { useNewRun } from "../lib/run-dialog";
 import {
   Badge,
@@ -110,7 +111,28 @@ const statuses = [
   "failed",
   "cancelled",
 ];
-const number = new Intl.NumberFormat();
+const runStatusLabels: Record<string, string> = {
+  pending: "Pending",
+  running: "Running",
+  waiting_human: "Waiting for approval",
+  waiting_access: "Waiting for access",
+  completed: "Completed",
+  failed: "Failed",
+  cancelled: "Cancelled",
+};
+const eventLabels: Record<string, string> = {
+  status_changed: "Status changed",
+  node_enter: "Node started",
+  node_exit: "Node finished",
+  node_skipped: "Node skipped",
+  node_failed: "Node failed",
+  hitl_waiting: "Waiting for human approval",
+  hitl_resumed: "Resumed after human approval",
+  tool_call: "Tool call",
+  tool_validation_failed: "Tool validation failed",
+  output_validation_failed: "Output validation failed",
+  usage: "Usage",
+};
 
 function errorText(error: unknown) {
   return error instanceof Error
@@ -120,26 +142,39 @@ function errorText(error: unknown) {
 function abortError(error: unknown) {
   return error instanceof Error && error.name === "AbortError";
 }
-function dateText(value?: string) {
+function dateText(locale: Locale, value?: string) {
   const date = value ? new Date(value) : null;
-  return date && Number.isFinite(date.getTime()) ? date.toLocaleString() : "—";
+  return date && Number.isFinite(date.getTime())
+    ? date.toLocaleString(locale)
+    : "—";
 }
-function elapsed(run: Run) {
+function elapsed(run: Run, locale: Locale) {
   const start = new Date(run.created_at).getTime();
   const end = liveStatuses.has(run.status)
     ? Date.now()
     : new Date(run.updated_at).getTime();
   if (!Number.isFinite(start) || !Number.isFinite(end)) return "—";
   const seconds = Math.max(0, Math.round((end - start) / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-  return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
+  const unit = (value: number, unit: "second" | "minute" | "hour") =>
+    new Intl.NumberFormat(locale, {
+      style: "unit",
+      unit,
+      unitDisplay: "narrow",
+    }).format(value);
+  if (seconds < 60) return unit(seconds, "second");
+  if (seconds < 3600)
+    return `${unit(Math.floor(seconds / 60), "minute")} ${unit(seconds % 60, "second")}`;
+  return `${unit(Math.floor(seconds / 3600), "hour")} ${unit(Math.floor((seconds % 3600) / 60), "minute")}`;
 }
-function estimatedCost(cost: string | null, currency: string | null) {
+function estimatedCost(
+  cost: string | null,
+  currency: string | null,
+  locale: Locale,
+) {
   if (cost === null || !currency || !Number.isFinite(Number(cost)))
     return "Not reported";
   try {
-    return new Intl.NumberFormat(undefined, {
+    return new Intl.NumberFormat(locale, {
       style: "currency",
       currency,
       maximumFractionDigits: 6,
@@ -148,12 +183,16 @@ function estimatedCost(cost: string | null, currency: string | null) {
     return `${cost} ${currency}`;
   }
 }
-function safeValue(value: unknown, depth = 0): unknown {
-  if (depth > 8) return "[Nested content truncated]";
+function safeValue(
+  value: unknown,
+  t: ReturnType<typeof useI18n>["t"],
+  depth = 0,
+): unknown {
+  if (depth > 8) return t("[Nested content truncated]");
   if (typeof value === "string")
     return value.length > 12000 ? `${value.slice(0, 12000)}…` : value;
   if (Array.isArray(value))
-    return value.slice(0, 100).map((item) => safeValue(item, depth + 1));
+    return value.slice(0, 100).map((item) => safeValue(item, t, depth + 1));
   if (value !== null && typeof value === "object") {
     return Object.fromEntries(
       Object.entries(value)
@@ -163,17 +202,18 @@ function safeValue(value: unknown, depth = 0): unknown {
           /(?:password|secret|api[_-]?key|authorization|execution[_-]?token|lease[_-]?token|access[_-]?token|refresh[_-]?token|checkpoint|context_snapshot)/i.test(
             key,
           )
-            ? "[Redacted]"
-            : safeValue(item, depth + 1),
+            ? t("[Redacted]")
+            : safeValue(item, t, depth + 1),
         ]),
     );
   }
   return value;
 }
 function JsonBlock({ value }: { value: unknown }) {
+  const { t } = useI18n();
   return (
     <pre className="runs-json">
-      {JSON.stringify(safeValue(value), null, 2) ?? "null"}
+      {JSON.stringify(safeValue(value, t), null, 2) ?? "null"}
     </pre>
   );
 }
@@ -185,6 +225,8 @@ export default function Runs() {
 }
 
 function RunList() {
+  const { locale, t } = useI18n();
+  const number = new Intl.NumberFormat(locale);
   const [searchParams, setSearchParams] = useSearchParams();
   const query = (searchParams.get("search") ?? "").slice(0, 128);
   const requestedStatus = searchParams.get("status") ?? "";
@@ -260,11 +302,11 @@ function RunList() {
   return (
     <div className="runs-page">
       <PageHeader
-        title="Runs / Traces"
-        description="Follow every workflow from queue to result."
+        title={t("Runs / Traces")}
+        description={t("Follow every workflow from queue to result.")}
         actions={
           <Button variant="primary" onClick={() => open()}>
-            <Play size={16} /> New run
+            <Play size={16} /> {t("New run")}
           </Button>
         }
       />
@@ -273,15 +315,15 @@ function RunList() {
           <label className="runs-search">
             <Search size={17} />
             <input
-              aria-label="Search workflows or run IDs"
-              placeholder="Search workflow or run ID…"
+              aria-label={t("Search workflows or run IDs")}
+              placeholder={t("Search workflow or run ID…")}
               maxLength={128}
               value={search}
               onChange={(event) => setSearch(event.target.value)}
             />
           </label>
           <select
-            aria-label="Filter run status"
+            aria-label={t("Filter run status")}
             value={status}
             onChange={(event) => {
               const value = event.target.value;
@@ -296,10 +338,10 @@ function RunList() {
               );
             }}
           >
-            <option value="">All statuses</option>
+            <option value="">{t("All statuses")}</option>
             {statuses.map((value) => (
               <option key={value} value={value}>
-                {value.replaceAll("_", " ")}
+                {t(runStatusLabels[value])}
               </option>
             ))}
           </select>
@@ -307,16 +349,16 @@ function RunList() {
             variant="secondary"
             onClick={() => setRevision((value) => value + 1)}
             disabled={loading}
-            aria-label="Refresh runs"
+            aria-label={t("Refresh runs")}
           >
-            <RefreshCw size={16} /> Refresh
+            <RefreshCw size={16} /> {t("Refresh")}
           </Button>
         </div>
-        {error && <ErrorNotice message={error} />}
+        {error && <ErrorNotice message={t(error)} />}
         {loading && !page ? (
           <div className="runs-loading">
             <Spinner />
-            <span>Loading runs…</span>
+            <span>{t("Loading runs…")}</span>
           </div>
         ) : page?.results.length ? (
           <>
@@ -324,13 +366,13 @@ function RunList() {
               <table className="runs-table">
                 <thead>
                   <tr>
-                    <th scope="col">Run</th>
-                    <th scope="col">Workflow</th>
-                    <th scope="col">Status</th>
-                    <th scope="col">Started</th>
-                    <th scope="col">Elapsed</th>
+                    <th scope="col">{t("Run ID")}</th>
+                    <th scope="col">{t("Workflow")}</th>
+                    <th scope="col">{t("Status")}</th>
+                    <th scope="col">{t("Started")}</th>
+                    <th scope="col">{t("Elapsed")}</th>
                     <th scope="col">
-                      <span className="sr-only">Open</span>
+                      <span className="sr-only">{t("Open run")}</span>
                     </th>
                   </tr>
                 </thead>
@@ -343,28 +385,31 @@ function RunList() {
                         </Link>
                       </td>
                       <td>
-                        <strong>{run.workflow_name ?? "Workflow"}</strong>
+                        <strong>{run.workflow_name ?? t("Workflow")}</strong>
                         <span className="runs-secondary">
                           {run.workflow.slice(0, 8)}
                         </span>
                       </td>
                       <td>
-                        <Badge status={run.status} />
+                        <Badge status={run.status}>
+                          {runStatusLabels[run.status] &&
+                            t(runStatusLabels[run.status])}
+                        </Badge>
                         {run.cancel_requested &&
                           liveStatuses.has(run.status) && (
                             <span className="runs-secondary">
-                              Cancellation requested
+                              {t("Cancellation requested")}
                             </span>
                           )}
                       </td>
                       <td className="runs-nowrap">
-                        {dateText(run.created_at)}
+                        {dateText(locale, run.created_at)}
                       </td>
-                      <td className="runs-nowrap">{elapsed(run)}</td>
+                      <td className="runs-nowrap">{elapsed(run, locale)}</td>
                       <td>
                         <button
                           className="runs-icon-button"
-                          aria-label={`Open run ${run.id}`}
+                          aria-label={t("Open run {id}", { id: run.id })}
                           onClick={() => navigate(`/runs/${run.id}`)}
                         >
                           <ArrowUpRight size={17} />
@@ -377,11 +422,13 @@ function RunList() {
             </div>
             <div className="runs-pagination">
               <span>
-                {number.format(offset + 1)}–
-                {number.format(
-                  Math.min(offset + page.results.length, page.count),
-                )}{" "}
-                of {number.format(page.count)} runs
+                {t("{from}–{to} of {count} runs", {
+                  from: number.format(offset + 1),
+                  to: number.format(
+                    Math.min(offset + page.results.length, page.count),
+                  ),
+                  count: number.format(page.count),
+                })}
               </span>
               <div>
                 <Button
@@ -391,14 +438,14 @@ function RunList() {
                     setOffset((value) => Math.max(0, value - PAGE_SIZE))
                   }
                 >
-                  <ChevronLeft size={15} /> Previous
+                  <ChevronLeft size={15} /> {t("Previous")}
                 </Button>
                 <Button
                   variant="secondary"
                   disabled={!page.next || loading}
                   onClick={() => setOffset((value) => value + PAGE_SIZE)}
                 >
-                  Next <ChevronRight size={15} />
+                  {t("Next")} <ChevronRight size={15} />
                 </Button>
               </div>
             </div>
@@ -409,17 +456,19 @@ function RunList() {
               icon={Activity}
               title={
                 query || status
-                  ? "No matching runs"
-                  : "Your first run starts here"
+                  ? t("No matching runs")
+                  : t("Your first run starts here")
               }
               description={
                 query || status
-                  ? "Try another workflow name, run ID or status."
-                  : "Launch a saved workflow to see its progress, events and token usage."
+                  ? t("Try another workflow name, run ID or status.")
+                  : t(
+                      "Launch a saved workflow to see its progress, events and token usage.",
+                    )
               }
               action={
                 <Button variant="primary" onClick={() => open()}>
-                  Start a run
+                  {t("Start a run")}
                 </Button>
               }
             />
@@ -427,14 +476,18 @@ function RunList() {
         )}
       </Card>
       <p className="runs-footnote">
-        <Clock3 size={13} /> Elapsed time includes queue time. Dates use your
-        browser’s time zone.
+        <Clock3 size={13} />{" "}
+        {t(
+          "Elapsed time includes queue time. Dates use your browser’s time zone.",
+        )}
       </p>
     </div>
   );
 }
 
 function RunDetail({ id }: { id: string }) {
+  const { locale, t } = useI18n();
+  const number = new Intl.NumberFormat(locale);
   const [run, setRun] = useState<Run | null>(null);
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [eventHasMore, setEventHasMore] = useState(false);
@@ -645,11 +698,11 @@ function RunDetail({ id }: { id: string }) {
   return (
     <div className="runs-page">
       <Link className="runs-back" to="/runs">
-        <ArrowLeft size={15} /> All runs
+        <ArrowLeft size={15} /> {t("All runs")}
       </Link>
       <PageHeader
-        title={run?.workflow_name ?? "Run details"}
-        description={`Run ${id}`}
+        title={run?.workflow_name ?? t("Run details")}
+        description={t("Run {id}", { id })}
         actions={
           <>
             <Button
@@ -657,46 +710,50 @@ function RunDetail({ id }: { id: string }) {
               onClick={() => setRevision((value) => value + 1)}
               disabled={loading}
             >
-              <RefreshCw size={15} /> Refresh
+              <RefreshCw size={15} /> {t("Refresh")}
             </Button>
             {run && (
               <Button variant="primary" onClick={() => open(run.workflow)}>
-                <Play size={15} /> Run again
+                <Play size={15} /> {t("Run again")}
               </Button>
             )}
           </>
         }
       />
-      {error && <ErrorNotice message={error} />}
+      {error && <ErrorNotice message={t(error)} />}
       {notice && (
         <div className="runs-notice" role="status">
-          <CheckCircle2 size={17} /> {notice}
+          <CheckCircle2 size={17} /> {t(notice)}
         </div>
       )}
       {loading && !run ? (
         <div className="runs-loading">
           <Spinner />
-          <span>Loading run details…</span>
+          <span>{t("Loading run details…")}</span>
         </div>
       ) : run ? (
         <>
           <div className="runs-detail-summary">
             <Card>
-              <span className="runs-stat-label">Status</span>
-              <Badge status={run.status} />
+              <span className="runs-stat-label">{t("Status")}</span>
+              <Badge status={run.status}>
+                {runStatusLabels[run.status] && t(runStatusLabels[run.status])}
+              </Badge>
               <span className="runs-secondary">
                 {run.cancel_requested
-                  ? "Cancellation requested"
-                  : "Persisted workflow state"}
+                  ? t("Cancellation requested")
+                  : t("Persisted workflow state")}
               </span>
             </Card>
             <Card>
-              <span className="runs-stat-label">Elapsed</span>
-              <strong>{elapsed(run)}</strong>
-              <span className="runs-secondary">Includes time in queue</span>
+              <span className="runs-stat-label">{t("Elapsed")}</span>
+              <strong>{elapsed(run, locale)}</strong>
+              <span className="runs-secondary">
+                {t("Includes time in queue")}
+              </span>
             </Card>
             <Card>
-              <span className="runs-stat-label">Known tokens</span>
+              <span className="runs-stat-label">{t("Known tokens")}</span>
               <strong>
                 {typeof run.usage?.total_tokens === "number"
                   ? number.format(run.usage.total_tokens)
@@ -704,14 +761,18 @@ function RunDetail({ id }: { id: string }) {
               </strong>
               <span className="runs-secondary">
                 {run.usage?.unknown_calls
-                  ? `${number.format(run.usage.unknown_calls)} call(s) awaiting usage`
-                  : "Reported usage only"}
+                  ? t("Calls awaiting usage: {count}", {
+                      count: number.format(run.usage.unknown_calls),
+                    })
+                  : t("Reported usage only")}
               </span>
             </Card>
             <Card>
-              <span className="runs-stat-label">LLM ledger records</span>
+              <span className="runs-stat-label">{t("LLM ledger records")}</span>
               <strong>{calls ? number.format(calls.count) : "—"}</strong>
-              <span className="runs-secondary">Includes denied attempts</span>
+              <span className="runs-secondary">
+                {t("Includes denied attempts")}
+              </span>
             </Card>
           </div>
           {run.status === "waiting_access" && (
@@ -724,11 +785,15 @@ function RunDetail({ id }: { id: string }) {
             <div className="runs-approval-callout">
               <PauseCircle size={23} />
               <div>
-                <strong>Human approval required</strong>
+                <strong>{t("Human approval required")}</strong>
                 <p>
                   {resumeQueued
-                    ? "A response is queued. Waiting for the worker to continue."
-                    : "Review this run, then submit the response needed by the waiting node."}
+                    ? t(
+                        "A response is queued. Waiting for the worker to continue.",
+                      )
+                    : t(
+                        "Review this run, then submit the response needed by the waiting node.",
+                      )}
                 </p>
               </div>
               <Button
@@ -745,7 +810,9 @@ function RunDetail({ id }: { id: string }) {
                 }}
                 disabled={resumeQueued}
               >
-                {resumeUnknown ? "Review response retry" : "Review & respond"}
+                {resumeUnknown
+                  ? t("Review response retry")
+                  : t("Review & respond")}
               </Button>
             </div>
           )}
@@ -754,13 +821,13 @@ function RunDetail({ id }: { id: string }) {
               <div className="runs-section-heading">
                 <div>
                   <h2>
-                    <List size={18} /> Execution timeline
+                    <List size={18} /> {t("Execution timeline")}
                   </h2>
-                  <p>Events are ordered by their saved sequence.</p>
+                  <p>{t("Events are ordered by their saved sequence.")}</p>
                 </div>
                 {liveStatuses.has(run.status) && (
                   <span className="runs-live-label">
-                    <i /> Live
+                    <i /> {t("Live updates")}
                   </span>
                 )}
               </div>
@@ -779,12 +846,16 @@ function RunDetail({ id }: { id: string }) {
                       <details>
                         <summary>
                           <span className="runs-event-title">
-                            {event.type
-                              .replaceAll("_", " ")
-                              .replaceAll(".", " · ")}
+                            {t(
+                              eventLabels[event.type] ??
+                                event.type
+                                  .replaceAll("_", " ")
+                                  .replaceAll(".", " · "),
+                            )}
                           </span>
                           <span className="runs-event-meta">
-                            #{event.sequence} · {dateText(event.timestamp)}
+                            #{number.format(event.sequence)} ·{" "}
+                            {dateText(locale, event.timestamp)}
                           </span>
                         </summary>
                         <JsonBlock value={event.payload} />
@@ -795,8 +866,10 @@ function RunDetail({ id }: { id: string }) {
               ) : (
                 <EmptyState
                   icon={Terminal}
-                  title="No events yet"
-                  description="Events appear after the worker begins processing this run."
+                  title={t("No events yet")}
+                  description={t(
+                    "Events appear after the worker begins processing this run.",
+                  )}
                 />
               )}
               {eventHasMore && (
@@ -805,13 +878,13 @@ function RunDetail({ id }: { id: string }) {
                   onClick={() => void moreEvents()}
                   disabled={eventBusy}
                 >
-                  {eventBusy ? "Loading events…" : "Load next events"}{" "}
+                  {eventBusy ? t("Loading events…") : t("Load next events")}{" "}
                   <ChevronRight size={15} />
                 </Button>
               )}
               {events.length >= 500 && (
                 <p className="runs-footnote">
-                  Showing the latest 500 loaded events.
+                  {t("Showing the latest 500 loaded events.")}
                 </p>
               )}
             </Card>
@@ -819,38 +892,40 @@ function RunDetail({ id }: { id: string }) {
               <Card>
                 <div className="runs-section-heading">
                   <h2>
-                    <FileJson size={18} /> Input & result
+                    <FileJson size={18} /> {t("Input & result")}
                   </h2>
                 </div>
                 <details className="runs-data-section" open>
-                  <summary>Workflow input</summary>
+                  <summary>{t("Workflow input")}</summary>
                   <JsonBlock value={run.input_data} />
                 </details>
                 <details
                   className="runs-data-section"
                   open={run.status === "completed"}
                 >
-                  <summary>Workflow result</summary>
+                  <summary>{t("Workflow result")}</summary>
                   {run.output_data === null ? (
-                    <p className="runs-secondary">No result has been saved.</p>
+                    <p className="runs-secondary">
+                      {t("No result has been saved.")}
+                    </p>
                   ) : (
                     <JsonBlock value={run.output_data} />
                   )}
                 </details>
               </Card>
               <Card>
-                <h2 className="runs-small-heading">Run information</h2>
+                <h2 className="runs-small-heading">{t("Run information")}</h2>
                 <dl className="runs-metadata">
                   <div>
-                    <dt>Started</dt>
-                    <dd>{dateText(run.created_at)}</dd>
+                    <dt>{t("Started")}</dt>
+                    <dd>{dateText(locale, run.created_at)}</dd>
                   </div>
                   <div>
-                    <dt>Last updated</dt>
-                    <dd>{dateText(run.updated_at)}</dd>
+                    <dt>{t("Last updated")}</dt>
+                    <dd>{dateText(locale, run.updated_at)}</dd>
                   </div>
                   <div>
-                    <dt>Workflow</dt>
+                    <dt>{t("Workflow")}</dt>
                     <dd>
                       <Link to="/workflows">
                         {run.workflow_name ?? run.workflow}
@@ -869,8 +944,8 @@ function RunDetail({ id }: { id: string }) {
                   >
                     <Square size={14} />{" "}
                     {run.cancel_requested
-                      ? "Cancellation requested"
-                      : "Cancel run"}
+                      ? t("Cancellation requested")
+                      : t("Cancel run")}
                   </Button>
                 )}
               </Card>
@@ -880,11 +955,12 @@ function RunDetail({ id }: { id: string }) {
             <div className="runs-section-heading">
               <div>
                 <h2>
-                  <Activity size={18} /> LLM call ledger
+                  <Activity size={18} /> {t("LLM call ledger")}
                 </h2>
                 <p>
-                  Provider cost estimates are separate from subscription
-                  invoices. Unknown usage keeps its reservation.
+                  {t(
+                    "Provider cost estimates are separate from subscription invoices. Unknown usage keeps its reservation.",
+                  )}
                 </p>
               </div>
             </div>
@@ -894,12 +970,12 @@ function RunDetail({ id }: { id: string }) {
                   <table className="runs-table">
                     <thead>
                       <tr>
-                        <th scope="col">Node / model</th>
-                        <th scope="col">Status</th>
-                        <th scope="col">Input / output</th>
-                        <th scope="col">Total tokens</th>
-                        <th scope="col">Estimated cost</th>
-                        <th scope="col">Billing period</th>
+                        <th scope="col">{t("Node / model")}</th>
+                        <th scope="col">{t("Status")}</th>
+                        <th scope="col">{t("Input / output")}</th>
+                        <th scope="col">{t("Total tokens")}</th>
+                        <th scope="col">{t("Estimated cost")}</th>
+                        <th scope="col">{t("Billing period")}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -915,8 +991,9 @@ function RunDetail({ id }: { id: string }) {
                             <Badge status={call.status} />
                             {call.reservation_active && (
                               <span className="runs-secondary runs-held">
-                                {number.format(call.reserved_tokens)} tokens
-                                held
+                                {t("Tokens held: {count}", {
+                                  count: number.format(call.reserved_tokens),
+                                })}
                               </span>
                             )}
                           </td>
@@ -931,13 +1008,15 @@ function RunDetail({ id }: { id: string }) {
                           </td>
                           <td>
                             {call.total_tokens === null ? (
-                              <span className="runs-muted">Unknown</span>
+                              <span className="runs-muted">
+                                {t("Usage unknown")}
+                              </span>
                             ) : (
                               number.format(call.total_tokens)
                             )}
                           </td>
                           <td className="runs-nowrap">
-                            {estimatedCost(call.cost, call.currency)}
+                            {t(estimatedCost(call.cost, call.currency, locale))}
                           </td>
                           <td>
                             {call.billing_period ? (
@@ -946,7 +1025,9 @@ function RunDetail({ id }: { id: string }) {
                                 <ArrowUpRight size={12} />
                               </Link>
                             ) : (
-                              <span className="runs-muted">Not attached</span>
+                              <span className="runs-muted">
+                                {t("Not attached")}
+                              </span>
                             )}
                           </td>
                         </tr>
@@ -956,11 +1037,16 @@ function RunDetail({ id }: { id: string }) {
                 </div>
                 <div className="runs-pagination">
                   <span>
-                    {number.format(callOffset + 1)}–
-                    {number.format(
-                      Math.min(callOffset + calls.results.length, calls.count),
-                    )}{" "}
-                    of {number.format(calls.count)} records
+                    {t("{from}–{to} of {count} records", {
+                      from: number.format(callOffset + 1),
+                      to: number.format(
+                        Math.min(
+                          callOffset + calls.results.length,
+                          calls.count,
+                        ),
+                      ),
+                      count: number.format(calls.count),
+                    })}
                   </span>
                   <div>
                     <Button
@@ -972,7 +1058,7 @@ function RunDetail({ id }: { id: string }) {
                       }
                       disabled={callOffset === 0 || loading}
                     >
-                      <ChevronLeft size={14} /> Previous
+                      <ChevronLeft size={14} /> {t("Previous")}
                     </Button>
                     <Button
                       variant="secondary"
@@ -981,7 +1067,7 @@ function RunDetail({ id }: { id: string }) {
                       }
                       disabled={!calls.next || loading}
                     >
-                      Next <ChevronRight size={14} />
+                      {t("Next")} <ChevronRight size={14} />
                     </Button>
                   </div>
                 </div>
@@ -989,8 +1075,10 @@ function RunDetail({ id }: { id: string }) {
             ) : (
               <EmptyState
                 icon={Activity}
-                title="No LLM calls recorded"
-                description="This run may still be queued, or its workflow may not call a language model."
+                title={t("No LLM calls recorded")}
+                description={t(
+                  "This run may still be queued, or its workflow may not call a language model.",
+                )}
               />
             )}
           </Card>
@@ -999,45 +1087,48 @@ function RunDetail({ id }: { id: string }) {
         !loading && (
           <EmptyState
             icon={TriangleAlert}
-            title="Run unavailable"
-            description="The run may not exist or your account may not have access."
-            action={<Link to="/runs">Return to runs</Link>}
+            title={t("Run unavailable")}
+            description={t(
+              "The run may not exist or your account may not have access.",
+            )}
+            action={<Link to="/runs">{t("Return to runs")}</Link>}
           />
         )
       )}
       {cancelOpen && (
         <Modal
-          title="Cancel this run?"
+          title={t("Cancel this run?")}
           onClose={() => {
             if (!commandBusy) setCancelOpen(false);
           }}
         >
           <p className="runs-dialog-copy">
-            The worker will stop at a cancellation checkpoint or timeout.
-            Completed external actions are not undone.
+            {t(
+              "The worker will stop at a cancellation checkpoint or timeout. Completed external actions are not undone.",
+            )}
           </p>
-          {commandError && <ErrorNotice message={commandError} />}
+          {commandError && <ErrorNotice message={t(commandError)} />}
           <div className="runs-dialog-actions">
             <Button
               variant="secondary"
               onClick={() => setCancelOpen(false)}
               disabled={commandBusy}
             >
-              Keep running
+              {t("Keep running")}
             </Button>
             <Button
               variant="danger"
               onClick={() => void command("cancel")}
               disabled={commandBusy}
             >
-              {commandBusy ? "Requesting…" : "Request cancellation"}
+              {commandBusy ? t("Requesting…") : t("Request cancellation")}
             </Button>
           </div>
         </Modal>
       )}
       {resumeOpen && (
         <Modal
-          title="Respond to approval"
+          title={t("Respond to approval")}
           onClose={() => {
             if (!commandBusy) setResumeOpen(false);
           }}
@@ -1050,13 +1141,13 @@ function RunDetail({ id }: { id: string }) {
           >
             {resumeUnknown && (
               <p className="runs-dialog-copy" role="status">
-                The response was interrupted. Retry sends the same approval
-                command with its original input. You can also check the timeline
-                before retrying.
+                {t(
+                  "The response was interrupted. Retry sends the same approval command with its original input. You can also check the timeline before retrying.",
+                )}
               </p>
             )}
             {(run?.waiting_nodes?.length ?? 0) > 1 && (
-              <Field label="Waiting node">
+              <Field label={t("Waiting node")}>
                 <select
                   required
                   value={resumeNode}
@@ -1066,7 +1157,7 @@ function RunDetail({ id }: { id: string }) {
                     resumeKey.current = null;
                   }}
                 >
-                  <option value="">Choose a node</option>
+                  <option value="">{t("Choose a node")}</option>
                   {run?.waiting_nodes?.map((node) => (
                     <option key={node} value={node}>
                       {node}
@@ -1076,8 +1167,10 @@ function RunDetail({ id }: { id: string }) {
               </Field>
             )}
             <Field
-              label="Response JSON"
-              hint="Provide the object expected by this workflow’s approval node."
+              label={t("Response JSON")}
+              hint={t(
+                "Provide the object expected by this workflow’s approval node.",
+              )}
             >
               <textarea
                 className="runs-json-input"
@@ -1092,7 +1185,7 @@ function RunDetail({ id }: { id: string }) {
                 spellCheck={false}
               />
             </Field>
-            {commandError && <ErrorNotice message={commandError} />}
+            {commandError && <ErrorNotice message={t(commandError)} />}
             <div className="runs-dialog-actions">
               <Button
                 type="button"
@@ -1100,14 +1193,14 @@ function RunDetail({ id }: { id: string }) {
                 onClick={() => setResumeOpen(false)}
                 disabled={commandBusy}
               >
-                Back
+                {t("Back")}
               </Button>
               <Button type="submit" variant="primary" disabled={commandBusy}>
                 {commandBusy
-                  ? "Submitting…"
+                  ? t("Submitting…")
                   : resumeUnknown
-                    ? "Retry response"
-                    : "Submit response"}
+                    ? t("Retry response")
+                    : t("Submit response")}
               </Button>
             </div>
           </form>

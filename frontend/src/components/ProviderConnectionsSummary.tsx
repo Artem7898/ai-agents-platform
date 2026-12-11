@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowUpRight, Network, RefreshCw } from "lucide-react";
+import { useI18n } from "../lib/i18n";
 import { useWorkspace } from "../lib/workspace";
 import { Button, Card, Spinner } from "./ui";
 import {
@@ -12,6 +13,7 @@ import {
 import "../pages/connections.css";
 
 export function ProviderConnectionsSummary() {
+  const { t, locale } = useI18n();
   const { can } = useWorkspace();
   const allowed = can("connections_read");
   const [connections, setConnections] = useState<ProviderConnection[]>([]);
@@ -52,75 +54,89 @@ export function ProviderConnectionsSummary() {
   return (
     <Card className="provider-summary-card">
       <div className="card-heading">
-        <h2>Model connections</h2>
+        <h2>{t("Model connections")}</h2>
         <div className="card-tools">
           <Button
             variant="ghost"
-            aria-label="Refresh provider checks"
+            aria-label={t("Refresh provider checks")}
             disabled={loading}
             onClick={() => setRevision((current) => current + 1)}
           >
             <RefreshCw size={15} />
           </Button>
           <Link className="subtle-link" to="/connections">
-            Manage <ArrowUpRight size={14} />
+            {t("Manage")} <ArrowUpRight size={14} />
           </Link>
         </div>
       </div>
       {loading ? (
         <div className="provider-summary-state">
           <Spinner />
-          Loading provider checks…
+          {t("Loading provider checks…")}
         </div>
       ) : error ? (
-        <div className="provider-summary-state">{error}</div>
+        <div className="provider-summary-state">{t(error)}</div>
       ) : !enabled ? (
         <div className="provider-summary-state">
           <Network size={19} />
-          Provider connections need administrator setup.
+          {t("Provider connections need administrator setup.")}
         </div>
       ) : count === 0 ? (
         <div className="provider-summary-state">
           <Network size={19} />
-          <span>Connect a model provider or local service to get started.</span>
+          <span>
+            {t("Connect a model provider or local service to get started.")}
+          </span>
           <Link className="subtle-link" to="/connections">
-            Connect provider <ArrowUpRight size={14} />
+            {t("Connect provider")} <ArrowUpRight size={14} />
           </Link>
         </div>
       ) : (
         <div className="provider-summary-body">
           <div>
-            <strong>{count}</strong>
-            <span>Connections</span>
+            <strong>{count.toLocaleString(locale)}</strong>
+            <span>{t("Connections")}</span>
           </div>
           <div>
-            <strong>{verified}</strong>
+            <strong>{verified.toLocaleString(locale)}</strong>
             <span>
-              Verified & enabled{count > connections.length ? " · loaded" : ""}
+              {t(
+                count > connections.length
+                  ? "Verified & enabled · loaded"
+                  : "Verified & enabled",
+              )}
             </span>
           </div>
           <div>
-            <strong>{failed}</strong>
+            <strong>{failed.toLocaleString(locale)}</strong>
             <span>
-              Failed last check{count > connections.length ? " · loaded" : ""}
+              {t(
+                count > connections.length
+                  ? "Failed last check · loaded"
+                  : "Failed last check",
+              )}
             </span>
           </div>
           <div>
             <strong>
-              {
-                connections.filter((item) => item.fallback_targets?.length)
-                  .length
-              }
+              {connections
+                .filter((item) => item.fallback_targets?.length)
+                .length.toLocaleString(locale)}
             </strong>
             <span>
-              Fallback routes{count > connections.length ? " · loaded" : ""}
+              {t(
+                count > connections.length
+                  ? "Fallback routes · loaded"
+                  : "Fallback routes",
+              )}
             </span>
           </div>
         </div>
       )}
       <p className="provider-summary-note">
-        Provider status reflects the last verification, not continuous
-        availability. Existing runtimes remain available in Settings.
+        {t(
+          "Provider status reflects the last verification, not continuous availability. Existing runtimes remain available in Settings.",
+        )}
       </p>
     </Card>
   );

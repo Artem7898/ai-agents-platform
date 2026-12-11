@@ -10,6 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { useI18n } from "../lib/i18n";
 import { useWorkspace } from "../lib/workspace";
 import { useSession } from "../lib/session";
 import {
@@ -65,12 +66,19 @@ const blank: AgentForm = {
   temperature: 0.7,
   status: "draft",
 };
+const STATUS_LABELS: Record<Agent["status"], string> = {
+  draft: "Draft",
+  active: "Active",
+  archived: "Archived",
+};
+
 const message = (error: unknown) =>
   error instanceof Error
     ? error.message
     : "The request could not be completed.";
 
 export default function Agents() {
+  const { locale, t } = useI18n();
   const { session } = useSession();
   const { workspace, can } = useWorkspace();
   const canManage = can("definitions_manage");
@@ -91,6 +99,7 @@ export default function Agents() {
   const [deleting, setDeleting] = useState<Agent | null>(null);
   const [revision, setRevision] = useState(0);
   const limit = 24;
+  const number = new Intl.NumberFormat(locale);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -233,19 +242,21 @@ export default function Agents() {
   return (
     <div className="as-page">
       <PageHeader
-        title="Agents"
-        description="Give every agent a model, a purpose and a clear set of permissions."
+        title={t("Agents")}
+        description={t(
+          "Give every agent a model, a purpose and a clear set of permissions.",
+        )}
         actions={
           <>
             <Link className="button button-secondary" to="/connections">
-              Model connections
+              {t("Model connections")}
             </Link>
             <Button
               variant="primary"
               onClick={() => openEditor()}
               disabled={!canManage}
             >
-              <Plus size={17} /> New agent
+              <Plus size={17} /> {t("New agent")}
             </Button>
           </>
         }
@@ -256,8 +267,8 @@ export default function Agents() {
             <Bot size={20} />
           </span>
           <div>
-            <strong>{loading || error ? "—" : count}</strong>
-            <span>Configured agents</span>
+            <strong>{loading || error ? "—" : number.format(count)}</strong>
+            <span>{t("Configured agents")}</span>
           </div>
         </Card>
         <Card>
@@ -268,9 +279,9 @@ export default function Agents() {
             <strong>
               {loading || error
                 ? "—"
-                : runtimes.filter((item) => item.enabled).length}
+                : number.format(runtimes.filter((item) => item.enabled).length)}
             </strong>
-            <span>Enabled runtimes · loaded</span>
+            <span>{t("Enabled runtimes · loaded")}</span>
           </div>
         </Card>
         <Card>
@@ -278,38 +289,38 @@ export default function Agents() {
             <ShieldCheck size={20} />
           </span>
           <div>
-            <strong>Allowlisted</strong>
-            <span>Tool access is explicit</span>
+            <strong>{t("Allowlisted")}</strong>
+            <span>{t("Tool access is explicit")}</span>
           </div>
         </Card>
       </div>
       {notice && (
         <div className="as-success" role="status">
-          {notice}
+          {t(notice)}
         </div>
       )}
-      {error && <ErrorNotice message={error} />}
+      {error && <ErrorNotice message={t(error)} />}
       <Card className="as-agents-panel">
         <div className="as-toolbar">
           <label className="as-search">
             <Search size={17} />
             <input
-              aria-label="Filter agents on this page"
-              placeholder="Filter agents on this page…"
+              aria-label={t("Filter agents on this page")}
+              placeholder={t("Filter agents on this page…")}
               value={search}
               onChange={(event) => setSearch(event.target.value)}
             />
           </label>
           <select
-            aria-label="Filter agent status"
+            aria-label={t("Filter agent status")}
             className="as-select as-select-compact"
             value={status}
             onChange={(event) => setStatus(event.target.value)}
           >
-            <option value="all">All statuses</option>
-            <option value="active">Active</option>
-            <option value="draft">Draft</option>
-            <option value="archived">Archived</option>
+            <option value="all">{t("All statuses")}</option>
+            <option value="active">{t("Active")}</option>
+            <option value="draft">{t("Draft")}</option>
+            <option value="archived">{t("Archived")}</option>
           </select>
         </div>
         {loading ? (
@@ -319,11 +330,13 @@ export default function Agents() {
         ) : error ? (
           <EmptyState
             icon={Bot}
-            title="Agent data is unavailable"
-            description="Refresh the list after the connection is restored."
+            title={t("Agent data is unavailable")}
+            description={t(
+              "Refresh the list after the connection is restored.",
+            )}
             action={
               <Button onClick={() => setRevision((value) => value + 1)}>
-                Try again
+                {t("Try again")}
               </Button>
             }
           />
@@ -335,11 +348,13 @@ export default function Agents() {
                   <span className={`as-agent-avatar as-avatar-${index % 3}`}>
                     <Bot size={24} />
                   </span>
-                  <Badge status={agent.status} />
+                  <Badge status={agent.status}>
+                    {t(STATUS_LABELS[agent.status])}
+                  </Badge>
                 </div>
                 <h3>{agent.name}</h3>
                 <p className="as-agent-purpose">
-                  {agent.system_prompt || "No system instructions added."}
+                  {agent.system_prompt || t("No system instructions added.")}
                 </p>
                 <div className="as-agent-facts">
                   <span>
@@ -348,22 +363,26 @@ export default function Agents() {
                   </span>
                   <span>
                     <ShieldCheck size={15} />
-                    {agent.tool_ids.length} tools allowed
+                    {t("{count} tools allowed", {
+                      count: number.format(agent.tool_ids.length),
+                    })}
                   </span>
                 </div>
                 <div className="as-agent-card-bottom">
                   <span>
                     {session?.user?.is_staff && agent.owner !== session.user.id
-                      ? `Owner #${agent.owner ?? "legacy"}`
+                      ? agent.owner == null
+                        ? t("Owner #legacy")
+                        : t("Owner #{id}", { id: agent.owner })
                       : agent.runtime_id
                         ? (runtimes.find((item) => item.id === agent.runtime_id)
-                            ?.name ?? "Managed runtime")
-                        : "Server default"}
+                            ?.name ?? t("Managed runtime"))
+                        : t("Server default")}
                   </span>
                   <div>
                     <button
                       className="as-icon-button"
-                      aria-label={`Edit ${agent.name}`}
+                      aria-label={t("Edit {name}", { name: agent.name })}
                       disabled={!canManage}
                       onClick={() => openEditor(agent)}
                     >
@@ -371,7 +390,7 @@ export default function Agents() {
                     </button>
                     <button
                       className="as-icon-button as-destructive"
-                      aria-label={`Delete ${agent.name}`}
+                      aria-label={t("Delete {name}", { name: agent.name })}
                       disabled={!canManage}
                       onClick={() => {
                         setFormError("");
@@ -390,13 +409,15 @@ export default function Agents() {
             icon={Bot}
             title={
               agents.length
-                ? "No agents match your filters"
-                : "Your first agent starts here"
+                ? t("No agents match your filters")
+                : t("Your first agent starts here")
             }
             description={
               agents.length
-                ? "Try a different name, model or status."
-                : "Create an agent and connect it to a workflow when you are ready."
+                ? t("Try a different name, model or status.")
+                : t(
+                    "Create an agent and connect it to a workflow when you are ready.",
+                  )
             }
             action={
               agents.length ? undefined : (
@@ -405,7 +426,7 @@ export default function Agents() {
                   onClick={() => openEditor()}
                   disabled={!canManage}
                 >
-                  <Plus size={16} /> Create agent
+                  <Plus size={16} /> {t("Create agent")}
                 </Button>
               )
             }
@@ -414,10 +435,14 @@ export default function Agents() {
         <div className="as-pagination">
           <span>
             {error
-              ? "List unavailable"
+              ? t("List unavailable")
               : count
-                ? `${offset + 1}–${Math.min(offset + agents.length, count)} of ${count} agents`
-                : "No agents yet"}
+                ? t("{from}–{to} of {count} agents", {
+                    from: number.format(offset + 1),
+                    to: number.format(Math.min(offset + agents.length, count)),
+                    count: number.format(count),
+                  })
+                : t("No agents yet")}
           </span>
           <div>
             <Button
@@ -425,30 +450,30 @@ export default function Agents() {
               disabled={offset === 0 || loading}
               onClick={() => setOffset((value) => Math.max(0, value - limit))}
             >
-              Previous
+              {t("Previous")}
             </Button>
             <Button
               variant="secondary"
               disabled={offset + limit >= count || loading}
               onClick={() => setOffset((value) => value + limit)}
             >
-              Next
+              {t("Next")}
             </Button>
           </div>
         </div>
       </Card>
       {editor && (
         <Modal
-          title={editor === "new" ? "Create an agent" : "Edit agent"}
+          title={t(editor === "new" ? "Create an agent" : "Edit agent")}
           onClose={() => {
             if (!saving) setEditor(null);
           }}
           wide
         >
           <form className="as-form" onSubmit={save}>
-            {formError && <ErrorNotice message={formError} />}
+            {formError && <ErrorNotice message={t(formError)} />}
             <div className="as-form-row">
-              <Field label="Agent name">
+              <Field label={t("Agent name")}>
                 <input
                   className="as-input"
                   autoFocus
@@ -458,10 +483,10 @@ export default function Agents() {
                   onChange={(event) =>
                     setForm({ ...form, name: event.target.value })
                   }
-                  placeholder="Research Agent"
+                  placeholder={t("Research Agent")}
                 />
               </Field>
-              <Field label="Status">
+              <Field label={t("Status")}>
                 <select
                   className="as-select"
                   value={form.status}
@@ -472,16 +497,18 @@ export default function Agents() {
                     })
                   }
                 >
-                  <option value="draft">Draft</option>
-                  <option value="active">Active</option>
-                  <option value="archived">Archived</option>
+                  <option value="draft">{t("Draft")}</option>
+                  <option value="active">{t("Active")}</option>
+                  <option value="archived">{t("Archived")}</option>
                 </select>
               </Field>
             </div>
             <div className="as-form-row">
               <Field
-                label="Runtime"
-                hint="An agent can use an enabled runtime belonging to its owner."
+                label={t("Runtime")}
+                hint={t(
+                  "An agent can use an enabled runtime belonging to its owner.",
+                )}
               >
                 <select
                   className="as-select"
@@ -497,7 +524,7 @@ export default function Agents() {
                     });
                   }}
                 >
-                  <option value="">Default server configuration</option>
+                  <option value="">{t("Default server configuration")}</option>
                   {availableRuntimes.map((runtime) => (
                     <option key={runtime.id} value={runtime.id}>
                       {runtime.name}
@@ -505,7 +532,7 @@ export default function Agents() {
                   ))}
                 </select>
               </Field>
-              <Field label="Model">
+              <Field label={t("Model")}>
                 <input
                   className="as-input"
                   required
@@ -515,7 +542,7 @@ export default function Agents() {
                   onChange={(event) =>
                     setForm({ ...form, model_name: event.target.value })
                   }
-                  placeholder="Exact model name"
+                  placeholder={t("Exact model name")}
                 />
                 <datalist id="agent-model-options">
                   {selectedRuntime?.allowed_models.map((model) => (
@@ -525,8 +552,10 @@ export default function Agents() {
               </Field>
             </div>
             <Field
-              label="System instructions"
-              hint="Describe the agent’s role, expected output and boundaries."
+              label={t("System instructions")}
+              hint={t(
+                "Describe the agent’s role, expected output and boundaries.",
+              )}
             >
               <textarea
                 className="as-textarea"
@@ -535,12 +564,21 @@ export default function Agents() {
                 onChange={(event) =>
                   setForm({ ...form, system_prompt: event.target.value })
                 }
-                placeholder="You are a research assistant. Cite your sources and flag uncertainty."
+                placeholder={t(
+                  "You are a research assistant. Cite your sources and flag uncertainty.",
+                )}
               />
             </Field>
             <Field
-              label={`Temperature · ${form.temperature.toFixed(1)}`}
-              hint="The selected runtime must support temperature for this setting to be sent."
+              label={t("Temperature · {value}", {
+                value: form.temperature.toLocaleString(locale, {
+                  minimumFractionDigits: 1,
+                  maximumFractionDigits: 1,
+                }),
+              })}
+              hint={t(
+                "The selected runtime must support temperature for this setting to be sent.",
+              )}
             >
               <input
                 className="as-range"
@@ -555,10 +593,11 @@ export default function Agents() {
               />
             </Field>
             <fieldset className="as-fieldset">
-              <legend>Allowed tools</legend>
+              <legend>{t("Allowed tools")}</legend>
               <p className="as-note">
-                Only these tools can be called by this agent. Empty means no
-                tool access.
+                {t(
+                  "Only these tools can be called by this agent. Empty means no tool access.",
+                )}
               </p>
               {tools.length ? (
                 <div className="as-tool-options">
@@ -581,7 +620,7 @@ export default function Agents() {
                       />
                       <span>
                         <strong>{tool.name}</strong>
-                        <small>{tool.description}</small>
+                        <small>{t(tool.description)}</small>
                       </span>
                     </label>
                   ))}
@@ -594,8 +633,8 @@ export default function Agents() {
                   onChange={(event) =>
                     setForm({ ...form, tool_ids: event.target.value })
                   }
-                  aria-label="Allowed tool UUIDs"
-                  placeholder="Tool UUIDs, one per line"
+                  aria-label={t("Allowed tool UUIDs")}
+                  placeholder={t("Tool UUIDs, one per line")}
                 />
               )}
               {selectedTools.length > 0 && (
@@ -605,15 +644,16 @@ export default function Agents() {
                     variant="ghost"
                     onClick={() => setForm({ ...form, tool_ids: "" })}
                   >
-                    Clear tool access
+                    {t("Clear tool access")}
                   </Button>
                 </div>
               )}
             </fieldset>
             {selectedRuntime && !selectedRuntime.capabilities.tools && (
               <p className="as-note">
-                This runtime has tool calling disabled. Remove existing tool IDs
-                before saving.
+                {t(
+                  "This runtime has tool calling disabled. Remove existing tool IDs before saving.",
+                )}
               </p>
             )}
             <div className="as-modal-actions">
@@ -623,10 +663,10 @@ export default function Agents() {
                 disabled={saving}
                 onClick={() => setEditor(null)}
               >
-                Cancel
+                {t("Cancel")}
               </Button>
               <Button type="submit" variant="primary" disabled={saving}>
-                {saving ? "Saving…" : "Save agent"}
+                {t(saving ? "Saving…" : "Save agent")}
               </Button>
             </div>
           </form>
@@ -634,27 +674,29 @@ export default function Agents() {
       )}
       {deleting && (
         <Modal
-          title="Delete agent?"
+          title={t("Delete agent?")}
           onClose={() => {
             if (!saving) setDeleting(null);
           }}
         >
           <div className="as-form">
             <p>
-              Delete <strong>{deleting.name}</strong>? Definitions used by
-              existing records may be protected by the server.
+              {t(
+                "Delete {name}? Definitions used by existing records may be protected by the server.",
+                { name: deleting.name },
+              )}
             </p>
-            {formError && <ErrorNotice message={formError} />}
+            {formError && <ErrorNotice message={t(formError)} />}
             <div className="as-modal-actions">
               <Button
                 variant="secondary"
                 disabled={saving}
                 onClick={() => setDeleting(null)}
               >
-                Keep agent
+                {t("Keep agent")}
               </Button>
               <Button variant="danger" disabled={saving} onClick={remove}>
-                {saving ? "Deleting…" : "Delete agent"}
+                {t(saving ? "Deleting…" : "Delete agent")}
               </Button>
             </div>
           </div>

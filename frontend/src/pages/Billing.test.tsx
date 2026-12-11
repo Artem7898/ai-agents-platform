@@ -1,7 +1,9 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { LanguageSelector } from "../components/LanguageSelector";
 import { api } from "../lib/api";
+import { I18nProvider } from "../lib/i18n";
 import Billing from "./Billing";
 
 const mocks = vi.hoisted(() => ({
@@ -79,4 +81,62 @@ it("does not request billing data for a role without billing read access", async
   await render();
   expect(container.textContent).toContain("Billing access required");
   expect(api).not.toHaveBeenCalled();
+});
+
+it("switches billing labels, dates and currency on existing records", async () => {
+  const issuedAt = "2025-11-28T01:00:00Z";
+  vi.mocked(api).mockImplementation(async (path) =>
+    path.startsWith("billing-invoices/")
+      ? {
+          count: 1,
+          results: [
+            {
+              id: "abcdef12-3456-7890-abcd-ef1234567890",
+              issued_at: issuedAt,
+              kind: "base",
+              status: "paid",
+              amount_minor: 123456,
+              currency: "USD",
+            },
+          ],
+        }
+      : { count: 0, results: [] },
+  );
+  await act(async () => {
+    root.render(
+      <I18nProvider initialLocale="en">
+        <LanguageSelector />
+        <Billing />
+      </I18nProvider>,
+    );
+  });
+  expect(container.querySelector("h2")?.textContent).toBe(
+    "Subscription & billing",
+  );
+  const select = container.querySelector("select")!;
+  for (const [locale, heading, paid] of [
+    ["es", "Suscripción y facturación", "Pagado"],
+    ["ru", "Подписка и расчёты", "Оплачено"],
+  ]) {
+    await act(async () => {
+      select.value = locale;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(container.querySelector("h2")?.textContent).toBe(heading);
+    expect(container.querySelector(".badge-paid")?.textContent).toBe(paid);
+    expect(container.textContent).toContain("abcdef12");
+    expect(container.textContent).toContain(
+      new Intl.DateTimeFormat(locale, {
+        dateStyle: "medium",
+        timeZone: "UTC",
+      }).format(new Date(issuedAt)),
+    );
+    expect(container.textContent).toContain(
+      new Intl.NumberFormat(locale, {
+        style: "currency",
+        currency: "USD",
+      }).format(1234.56),
+    );
+  }
+  expect(api).toHaveBeenCalledTimes(5);
 });

@@ -12,8 +12,12 @@ import {
   Users,
 } from "lucide-react";
 import { Link } from "react-router-dom";
+import { useAlertCopy } from "../lib/alert-copy";
 import { api } from "../lib/api";
+import { duration } from "../lib/format";
+import { useI18n } from "../lib/i18n";
 import { useSession } from "../lib/session";
+import type { DashboardData } from "../lib/types";
 import {
   Badge,
   Button,
@@ -25,36 +29,6 @@ import {
 } from "../components/ui";
 import "./runs-observability.css";
 
-interface Dashboard {
-  generated_at: string;
-  metrics: {
-    active_runs: number;
-    queued_tasks: number;
-    tokens_today: number | null;
-    unknown_usage_calls_today: number;
-    errors_24h: number;
-    system_health: { status: string; label: string; uptime_percent: null };
-  };
-  activity: {
-    hour: string;
-    label: string;
-    completed: number;
-    failed: number;
-  }[];
-  alerts: {
-    id: string;
-    kind: string;
-    title: string;
-    description: string;
-    href: string;
-  }[];
-  knowledge: {
-    configured: boolean;
-    index_status: string;
-    documents_count: null;
-    memory_status: string;
-  };
-}
 interface Operations {
   collected_at: string;
   run_counts: Record<string, number>;
@@ -63,20 +37,14 @@ interface Operations {
   expired_processing_count: number;
   total_tokens: number;
 }
-const format = new Intl.NumberFormat();
 function errorText(error: unknown) {
   return error instanceof Error
     ? error.message
     : "Monitoring data could not be loaded.";
 }
-function age(seconds: number) {
-  if (!Number.isFinite(seconds)) return "—";
-  if (seconds < 60) return `${Math.round(seconds)}s`;
-  if (seconds < 3600)
-    return `${Math.floor(seconds / 60)}m ${Math.round(seconds % 60)}s`;
-  return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
-}
 function StatusList({ values }: { values: Record<string, number> }) {
+  const { locale } = useI18n();
+  const numbers = new Intl.NumberFormat(locale);
   return (
     <dl className="obs-status-list">
       {Object.entries(values).map(([key, value]) => (
@@ -84,7 +52,7 @@ function StatusList({ values }: { values: Record<string, number> }) {
           <dt>
             <Badge status={key} />
           </dt>
-          <dd>{format.format(value)}</dd>
+          <dd>{numbers.format(value)}</dd>
         </div>
       ))}
     </dl>
@@ -92,9 +60,11 @@ function StatusList({ values }: { values: Record<string, number> }) {
 }
 
 export default function Observability() {
+  const { t, locale } = useI18n();
+  const alertCopy = useAlertCopy();
   const { session } = useSession();
   const staff = Boolean(session.user?.is_staff);
-  const [dashboard, setDashboard] = useState<Dashboard | null>(null);
+  const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [operations, setOperations] = useState<Operations | null>(null);
   const [error, setError] = useState("");
   const [operationsError, setOperationsError] = useState("");
@@ -106,7 +76,7 @@ export default function Observability() {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const load = async () => {
       const results = await Promise.allSettled([
-        api<Dashboard>("dashboard/", { signal: controller.signal }),
+        api<DashboardData>("dashboard/", { signal: controller.signal }),
         staff
           ? api<Operations>("operations/", { signal: controller.signal })
           : Promise.resolve(null),
@@ -138,25 +108,43 @@ export default function Observability() {
       clearTimeout(timer);
     };
   }, [staff, revision]);
+  const numbers = new Intl.NumberFormat(locale);
+  const chartTime = new Intl.DateTimeFormat(locale, {
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZone: "UTC",
+  });
+  const activity =
+    dashboard?.activity.map((point) => {
+      const hour = new Date(point.hour);
+      return {
+        ...point,
+        label: Number.isNaN(hour.getTime())
+          ? point.label
+          : chartTime.format(hour),
+      };
+    }) ?? [];
   const ready = dashboard?.metrics.system_health.status === "ready";
   const peak = Math.max(
     1,
-    ...(dashboard?.activity.map((point) =>
-      Math.max(point.completed, point.failed),
-    ) ?? []),
+    ...activity.map((point) => Math.max(point.completed, point.failed)),
   );
   return (
     <div className="obs-page">
       <PageHeader
-        title="Observability"
-        description="Measured activity, queue signals and operational visibility."
+        title={t("Observability")}
+        description={t(
+          "Measured activity, queue signals and operational visibility.",
+        )}
         actions={
           <Button
             variant="secondary"
             onClick={() => setRevision((value) => value + 1)}
             disabled={loading}
           >
-            <RefreshCw size={16} /> Refresh
+            <RefreshCw size={16} />
+            {t("Refresh")}
           </Button>
         }
       />
@@ -164,7 +152,7 @@ export default function Observability() {
       {loading && !dashboard ? (
         <div className="runs-loading">
           <Spinner />
-          <span>Loading monitoring data…</span>
+          <span>{t("Loading monitoring data…")}</span>
         </div>
       ) : dashboard ? (
         <>
@@ -174,8 +162,8 @@ export default function Observability() {
                 <Database size={20} />
               </span>
               <div>
-                <strong>{ready ? "Ready" : "Unavailable"}</strong>
-                <span>API / database readiness</span>
+                <strong>{t(ready ? "Ready" : "Unavailable")}</strong>
+                <span>{t("API / database readiness")}</span>
               </div>
               <span className={`obs-readiness ${ready ? "is-ready" : ""}`} />
             </Card>
@@ -184,8 +172,8 @@ export default function Observability() {
                 <Activity size={20} />
               </span>
               <div>
-                <strong>{format.format(dashboard.metrics.active_runs)}</strong>
-                <span>Your active runs</span>
+                <strong>{numbers.format(dashboard.metrics.active_runs)}</strong>
+                <span>{t("Your active runs")}</span>
               </div>
             </Card>
             <Card>
@@ -193,8 +181,10 @@ export default function Observability() {
                 <Clock3 size={20} />
               </span>
               <div>
-                <strong>{format.format(dashboard.metrics.queued_tasks)}</strong>
-                <span>Your queued tasks</span>
+                <strong>
+                  {numbers.format(dashboard.metrics.queued_tasks)}
+                </strong>
+                <span>{t("Your queued tasks")}</span>
               </div>
             </Card>
             <Card>
@@ -202,8 +192,8 @@ export default function Observability() {
                 <TriangleAlert size={20} />
               </span>
               <div>
-                <strong>{format.format(dashboard.metrics.errors_24h)}</strong>
-                <span>Your failed runs · 24h</span>
+                <strong>{numbers.format(dashboard.metrics.errors_24h)}</strong>
+                <span>{t("Your failed runs · 24h")}</span>
               </div>
             </Card>
           </div>
@@ -211,34 +201,43 @@ export default function Observability() {
             <Card className="obs-activity">
               <div className="runs-section-heading">
                 <div>
-                  <h2>Your run activity</h2>
-                  <p>Completions and failures in the last 24 hours · UTC.</p>
+                  <h2>{t("Your run activity")}</h2>
+                  <p>
+                    {t("Completions and failures in the last 24 hours · UTC.")}
+                  </p>
                 </div>
                 <div className="obs-chart-key">
                   <span>
                     <i />
-                    Completed
+                    {t("Completed")}
                   </span>
                   <span>
                     <i />
-                    Failed
+                    {t("Failed")}
                   </span>
                 </div>
               </div>
-              {dashboard.activity.some(
-                (point) => point.completed || point.failed,
-              ) ? (
+              {activity.some((point) => point.completed || point.failed) ? (
                 <>
                   <div
                     className="obs-bar-chart"
                     role="img"
-                    aria-label="Hourly completed and failed runs in the last 24 hours"
+                    aria-label={t(
+                      "Hourly completed and failed runs in the last 24 hours",
+                    )}
                   >
-                    {dashboard.activity.map((point) => (
+                    {activity.map((point) => (
                       <div
                         className="obs-bar-group"
                         key={point.hour}
-                        title={`${point.label} UTC: ${point.completed} completed, ${point.failed} failed`}
+                        title={t(
+                          "{time} UTC: {completed} completed, {failed} failed",
+                          {
+                            time: point.label,
+                            completed: numbers.format(point.completed),
+                            failed: numbers.format(point.failed),
+                          },
+                        )}
                       >
                         <span
                           style={{
@@ -252,33 +251,29 @@ export default function Observability() {
                     ))}
                   </div>
                   <div className="obs-chart-labels">
-                    <span>{dashboard.activity[0]?.label}</span>
+                    <span>{activity[0]?.label}</span>
                     <span>
-                      {
-                        dashboard.activity[
-                          Math.floor(dashboard.activity.length / 2)
-                        ]?.label
-                      }
+                      {activity[Math.floor(activity.length / 2)]?.label}
                     </span>
-                    <span>{dashboard.activity.at(-1)?.label}</span>
+                    <span>{activity.at(-1)?.label}</span>
                   </div>
                   <details className="obs-chart-data">
-                    <summary>View hourly values</summary>
+                    <summary>{t("View hourly values")}</summary>
                     <div className="runs-table-scroll">
                       <table className="runs-table">
                         <thead>
                           <tr>
-                            <th scope="col">Hour UTC</th>
-                            <th scope="col">Completed</th>
-                            <th scope="col">Failed</th>
+                            <th scope="col">{t("Hour UTC")}</th>
+                            <th scope="col">{t("Completed")}</th>
+                            <th scope="col">{t("Failed")}</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {dashboard.activity.map((point) => (
+                          {activity.map((point) => (
                             <tr key={point.hour}>
                               <td>{point.label}</td>
-                              <td>{point.completed}</td>
-                              <td>{point.failed}</td>
+                              <td>{numbers.format(point.completed)}</td>
+                              <td>{numbers.format(point.failed)}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -289,96 +284,120 @@ export default function Observability() {
               ) : (
                 <EmptyState
                   icon={Activity}
-                  title="No completed activity yet"
-                  description="This chart fills as your workflows complete or fail."
+                  title={t("No completed activity yet")}
+                  description={t(
+                    "This chart fills as your workflows complete or fail.",
+                  )}
                 />
               )}
             </Card>
             <Card>
               <div className="runs-section-heading">
                 <h2>
-                  <ShieldCheck size={18} /> Signals & attention
+                  <ShieldCheck size={18} />
+                  {t("Signals & attention")}
                 </h2>
               </div>
               {dashboard.alerts.length ? (
                 <ul className="obs-alerts">
-                  {dashboard.alerts.map((alert) => (
-                    <li key={alert.id}>
-                      <span
-                        className={`obs-alert-icon obs-alert-${alert.kind}`}
-                      >
-                        {alert.kind === "error" || alert.kind === "warning" ? (
-                          <TriangleAlert size={17} />
-                        ) : (
-                          <Activity size={17} />
-                        )}
-                      </span>
-                      <div>
-                        <strong>{alert.title}</strong>
-                        <p>{alert.description}</p>
-                        {alert.href.startsWith("/") &&
-                          !alert.href.startsWith("//") && (
-                            <Link to={alert.href}>
-                              Review <ArrowUpRight size={13} />
-                            </Link>
+                  {dashboard.alerts.map((alert) => {
+                    const { title, description } = alertCopy(alert);
+                    return (
+                      <li key={alert.id}>
+                        <span
+                          className={`obs-alert-icon obs-alert-${alert.kind}`}
+                        >
+                          {alert.kind === "error" ||
+                          alert.kind === "warning" ? (
+                            <TriangleAlert size={17} />
+                          ) : (
+                            <Activity size={17} />
                           )}
-                      </div>
-                    </li>
-                  ))}
+                        </span>
+                        <div>
+                          <strong>{title}</strong>
+                          <p>{description}</p>
+                          {alert.href.startsWith("/") &&
+                            !alert.href.startsWith("//") && (
+                              <Link to={alert.href}>
+                                {t("Review")} <ArrowUpRight size={13} />
+                              </Link>
+                            )}
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               ) : (
                 <div className="obs-no-alerts">
                   <CheckCircle2 size={29} />
-                  <strong>No attention signals</strong>
-                  <p>No alerts are currently derived from your saved runs.</p>
+                  <strong>{t("No attention signals")}</strong>
+                  <p>
+                    {t("No alerts are currently derived from your saved runs.")}
+                  </p>
                 </div>
               )}
             </Card>
           </div>
           <div className="obs-context-grid">
             <Card>
-              <h2 className="runs-small-heading">Usage visibility</h2>
+              <h2 className="runs-small-heading">{t("Usage visibility")}</h2>
               <div className="obs-usage-value">
                 {dashboard.metrics.tokens_today === null
-                  ? "Awaiting usage"
-                  : format.format(dashboard.metrics.tokens_today)}
-                <span>tokens today · UTC</span>
+                  ? t("Awaiting usage")
+                  : numbers.format(dashboard.metrics.tokens_today)}
+                <span>{t("tokens today · UTC")}</span>
               </div>
               <p className="runs-secondary">
                 {dashboard.metrics.unknown_usage_calls_today
-                  ? `${format.format(dashboard.metrics.unknown_usage_calls_today)} call(s) have unknown usage. Their reservations remain held.`
-                  : "Reported totals only. Estimates are not substituted for missing usage."}
+                  ? t(
+                      "{count} call(s) have unknown usage. Their reservations remain held.",
+                      {
+                        count: numbers.format(
+                          dashboard.metrics.unknown_usage_calls_today,
+                        ),
+                      },
+                    )
+                  : t(
+                      "Reported totals only. Estimates are not substituted for missing usage.",
+                    )}
               </p>
               <Link className="obs-text-link" to="/runs">
-                Inspect run ledgers <ArrowUpRight size={14} />
+                {t("Inspect run ledgers")} <ArrowUpRight size={14} />
               </Link>
             </Card>
             <Card>
-              <h2 className="runs-small-heading">Knowledge integration</h2>
+              <h2 className="runs-small-heading">
+                {t("Knowledge integration")}
+              </h2>
               <div className="obs-integration-status">
                 <Database size={23} />
                 <div>
                   <strong>
-                    {dashboard.knowledge.configured
-                      ? "Search endpoint configured"
-                      : "No search endpoint configured"}
+                    {t(
+                      dashboard.knowledge.configured
+                        ? "Search endpoint configured"
+                        : "No search endpoint configured",
+                    )}
                   </strong>
                   <span>
-                    Index health and document counts are not reported.
+                    {t("Index health and document counts are not reported.")}
                   </span>
                 </div>
               </div>
               <Link className="obs-text-link" to="/knowledge">
-                Knowledge & memory <ArrowUpRight size={14} />
+                {t("Knowledge & memory")} <ArrowUpRight size={14} />
               </Link>
             </Card>
             <Card>
-              <h2 className="runs-small-heading">Infrastructure telemetry</h2>
-              <p className="obs-unreported">Not connected</p>
+              <h2 className="runs-small-heading">
+                {t("Infrastructure telemetry")}
+              </h2>
+              <p className="obs-unreported">{t("Not connected")}</p>
               <p className="runs-secondary">
-                Host CPU, GPU, memory, worker heartbeat and uptime are not
-                measured by this view. Readiness confirms API/database access
-                only.
+                {t(
+                  "Host CPU, GPU, memory, worker heartbeat and uptime are not measured by this view. Readiness confirms API/database access only.",
+                )}
               </p>
             </Card>
           </div>
@@ -388,8 +407,10 @@ export default function Observability() {
           <Card>
             <EmptyState
               icon={TriangleAlert}
-              title="Monitoring unavailable"
-              description="Refresh to try loading your operational summary again."
+              title={t("Monitoring unavailable")}
+              description={t(
+                "Refresh to try loading your operational summary again.",
+              )}
             />
           </Card>
         )
@@ -399,25 +420,34 @@ export default function Observability() {
           <div className="runs-section-heading">
             <div>
               <h2>
-                <Server size={18} /> Platform operations
+                <Server size={18} />
+                {t("Platform operations")}
               </h2>
               <p>
-                Administrator view · all owners. These totals have a different
-                scope from your charts above.
+                {t(
+                  "Administrator view · all owners. These totals have a different scope from your charts above.",
+                )}
               </p>
             </div>
-            <span className="obs-admin-label">Staff only</span>
+            <span className="obs-admin-label">{t("Staff only")}</span>
           </div>
           {operationsError && <ErrorNotice message={operationsError} />}
           {operations ? (
             <>
               <div className="obs-platform-summary">
                 <div>
-                  <span>Oldest pending command</span>
-                  <strong>{age(operations.oldest_pending_age_seconds)}</strong>
+                  <span>{t("Oldest pending command")}</span>
+                  <strong>
+                    {duration(
+                      Number.isFinite(operations.oldest_pending_age_seconds)
+                        ? operations.oldest_pending_age_seconds
+                        : null,
+                      locale,
+                    )}
+                  </strong>
                 </div>
                 <div>
-                  <span>Expired processing leases</span>
+                  <span>{t("Expired processing leases")}</span>
                   <strong
                     className={
                       operations.expired_processing_count
@@ -425,34 +455,40 @@ export default function Observability() {
                         : ""
                     }
                   >
-                    {format.format(operations.expired_processing_count)}
+                    {numbers.format(operations.expired_processing_count)}
                   </strong>
                 </div>
                 <div>
-                  <span>Persisted token totals</span>
-                  <strong>{format.format(operations.total_tokens)}</strong>
+                  <span>{t("Persisted token totals")}</span>
+                  <strong>{numbers.format(operations.total_tokens)}</strong>
                 </div>
               </div>
               <div className="obs-status-grid">
                 <section>
-                  <h3>Workflow runs</h3>
+                  <h3>{t("Workflow runs")}</h3>
                   <StatusList values={operations.run_counts} />
                 </section>
                 <section>
-                  <h3>Queue commands</h3>
+                  <h3>{t("Queue commands")}</h3>
                   <StatusList values={operations.command_counts} />
                 </section>
               </div>
               <p className="runs-footnote">
-                Collected {new Date(operations.collected_at).toLocaleString()}.
-                Queue leases do not establish an idle worker’s health.
+                {t(
+                  "Collected {time}. Queue leases do not establish an idle worker’s health.",
+                  {
+                    time: new Date(operations.collected_at).toLocaleString(
+                      locale,
+                    ),
+                  },
+                )}
               </p>
             </>
           ) : (
             !operationsError && (
               <div className="runs-loading">
                 <Spinner />
-                <span>Loading platform operations…</span>
+                <span>{t("Loading platform operations…")}</span>
               </div>
             )
           )}
@@ -461,15 +497,18 @@ export default function Observability() {
         <div className="obs-access-note">
           <Users size={17} />
           <p>
-            Platform-wide queue statistics are available to workspace
-            administrators. Your personal runs and usage are shown above.
+            {t(
+              "Platform-wide queue statistics are available to workspace administrators. Your personal runs and usage are shown above.",
+            )}
           </p>
         </div>
       )}
       {dashboard && (
         <p className="runs-footnote">
-          <RefreshCw size={12} /> Updates every 15 seconds · last summary{" "}
-          {new Date(dashboard.generated_at).toLocaleTimeString()}
+          <RefreshCw size={12} />{" "}
+          {t("Updates every 15 seconds · last summary {time}", {
+            time: new Date(dashboard.generated_at).toLocaleTimeString(locale),
+          })}
         </p>
       )}
     </div>

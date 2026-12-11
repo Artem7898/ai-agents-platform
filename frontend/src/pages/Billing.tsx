@@ -10,7 +10,8 @@ import {
   ShieldCheck,
   Wallet,
 } from "lucide-react";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
+import { useI18n } from "../lib/i18n";
 import { useSession } from "../lib/session";
 import { useWorkspace } from "../lib/workspace";
 import { TrialPanel } from "../components/TrialPanel";
@@ -92,10 +93,94 @@ type Action =
   | { kind: "renew"; subscription: Subscription }
   | { kind: "close"; period: Period }
   | { kind: "payment"; invoice: Invoice; owner?: number };
-const message = (error: unknown) =>
-  error instanceof Error
-    ? error.message
-    : "The request could not be completed.";
+const billingErrors: Record<string, string> = {
+  account_blocked: "This billing account is blocked.",
+  billing_conflict: "The billing record has changed. Refresh and try again.",
+  billing_disabled:
+    "Subscription enforcement is disabled by the server operator.",
+  invalid_amount: "The invoice amount is invalid.",
+  invalid_configuration:
+    "Billing configuration is invalid. Contact an administrator.",
+  invalid_currency: "The currency code is invalid.",
+  invalid_payment_reference: "The payment reference is invalid.",
+  invalid_period: "The billing period is invalid.",
+  invalid_plan: "This plan is unavailable.",
+  invoice_not_open: "This invoice is no longer open for payment.",
+  not_found: "The billing record was not found.",
+  outstanding_overage: "Settle the outstanding overage before renewing.",
+  payment_conflict: "This payment conflicts with an existing record.",
+  payment_mismatch:
+    "The verified amount or currency does not match the invoice.",
+  period_conflict:
+    "The requested billing period conflicts with an existing period.",
+  period_not_ended: "The billing period has not ended.",
+  plan_conflict: "This plan conflicts with an existing version.",
+  staff_required: "This action requires a platform finance operator.",
+  subscription_canceled: "This subscription is canceled.",
+  subscription_conflict: "This subscription conflicts with an existing record.",
+  unpaid_period: "The base invoice must be paid before closing the period.",
+  usage_unsettled: "Reconcile unresolved usage before closing the period.",
+};
+
+const billingModes: Record<string, string> = {
+  live: "Production",
+  test: "Testing",
+};
+const billingTabs = {
+  invoices: "Invoices",
+  periods: "Periods",
+  payments: "Payments",
+};
+type BillingMessage = {
+  source: string;
+  params?: Record<string, string | number>;
+};
+
+class BillingAmountError extends Error {
+  constructor(
+    readonly currency: string,
+    readonly precision: number,
+  ) {
+    super(
+      "Enter a nonnegative {currency} amount with no more than {precision} decimal places.",
+    );
+  }
+}
+
+function message(error: unknown): BillingMessage {
+  if (error instanceof BillingAmountError)
+    return {
+      source: error.message,
+      params: { currency: error.currency, precision: error.precision },
+    };
+  if (error instanceof ApiError) {
+    const data = error.data;
+    const code =
+      data && typeof data === "object" && "code" in data
+        ? String(data.code)
+        : "";
+    if (Object.hasOwn(billingErrors, code))
+      return { source: billingErrors[code] };
+    if (error.status === 400)
+      return { source: "Review the billing details and try again." };
+    if (error.status === 401 || error.status === 403)
+      return {
+        source: "You do not have permission to perform this billing action.",
+      };
+    if (error.status === 404)
+      return { source: "The billing record was not found." };
+    if (error.status === 429)
+      return { source: "Too many requests. Wait before trying again." };
+    if (error.status >= 500)
+      return { source: "Billing is temporarily unavailable. Try again later." };
+  }
+  return {
+    source:
+      error instanceof Error
+        ? error.message
+        : "The request could not be completed.",
+  };
+}
 const digits = (currency: string) => {
   try {
     return (
@@ -108,16 +193,16 @@ const digits = (currency: string) => {
     return 2;
   }
 };
-function money(value: number, currency: string) {
+function formatMoney(locale: string, value: number, currency: string) {
   const major = value / 10 ** digits(currency);
   try {
-    return new Intl.NumberFormat("en", {
+    return new Intl.NumberFormat(locale, {
       style: "currency",
       currency,
       maximumFractionDigits: digits(currency),
     }).format(major);
   } catch {
-    return `${major.toFixed(digits(currency))} ${currency}`;
+    return `${new Intl.NumberFormat(locale, { minimumFractionDigits: digits(currency), maximumFractionDigits: digits(currency) }).format(major)} ${currency}`;
   }
 }
 function minorUnits(value: string, currency: string) {
@@ -127,23 +212,24 @@ function minorUnits(value: string, currency: string) {
       value,
     )
   )
-    throw new Error(
-      `Enter a nonnegative ${currency} amount with no more than ${precision} decimal places.`,
-    );
+    throw new BillingAmountError(currency, precision);
   const [whole, fraction = ""] = value.split(".");
   const amount = Number(whole + fraction.padEnd(precision, "0"));
   if (!Number.isSafeInteger(amount) || amount > 10 ** 12)
     throw new Error("The amount is outside the supported billing limit.");
   return amount;
 }
-const date = (value: string) =>
-  new Intl.DateTimeFormat("en", {
+export default function Billing() {
+  const { t, locale } = useI18n();
+  const money = (value: number, currency: string) =>
+    formatMoney(locale, value, currency);
+  const dateFormat = new Intl.DateTimeFormat(locale, {
     dateStyle: "medium",
     timeZone: "UTC",
-  }).format(new Date(value));
-const number = (value: number) => new Intl.NumberFormat("en").format(value);
-
-export default function Billing() {
+  });
+  const date = (value: string) => dateFormat.format(new Date(value));
+  const numberFormat = new Intl.NumberFormat(locale);
+  const number = (value: number) => numberFormat.format(value);
   const { session } = useSession();
   const { workspace, can } = useWorkspace();
   const canReadBilling = can("billing_read");
@@ -160,14 +246,14 @@ export default function Billing() {
   const [invoiceOffset, setInvoiceOffset] = useState(0);
   const [paymentOffset, setPaymentOffset] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<BillingMessage | null>(null);
   const [notice, setNotice] = useState("");
   const [revision, setRevision] = useState(0);
   const [tab, setTab] = useState("invoices");
   const [action, setAction] = useState<Action | null>(null);
   const [cap, setCap] = useState("0");
   const [saving, setSaving] = useState(false);
-  const [formError, setFormError] = useState("");
+  const [formError, setFormError] = useState<BillingMessage | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [invoiceLookup, setInvoiceLookup] = useState("");
   const [lookupLoading, setLookupLoading] = useState(false);
@@ -182,7 +268,7 @@ export default function Billing() {
     if (!canReadBilling) return;
     const controller = new AbortController();
     setLoading(true);
-    setError("");
+    setError(null);
     Promise.all([
       api<Page<Plan>>("billing-plans/?limit=100", {
         signal: controller.signal,
@@ -250,7 +336,7 @@ export default function Billing() {
     if (!(next.kind === "payment" ? canAttestPayment : canManageBilling))
       return;
     setAction(next);
-    setFormError("");
+    setFormError(null);
     setConfirmed(false);
     setCap(
       next.kind === "cap"
@@ -275,7 +361,7 @@ export default function Billing() {
     )
       return;
     setSaving(true);
-    setFormError("");
+    setFormError(null);
     try {
       if (action.kind === "subscribe")
         await api("billing-subscriptions/", {
@@ -360,14 +446,14 @@ export default function Billing() {
   async function lookupInvoice(event: FormEvent) {
     event.preventDefault();
     if (!canAttestPayment) return;
-    setError("");
+    setError(null);
     setNotice("");
     if (
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
         invoiceLookup.trim(),
       )
     ) {
-      setError("Enter the complete invoice UUID.");
+      setError({ source: "Enter the complete invoice UUID." });
       return;
     }
     setLookupLoading(true);
@@ -398,12 +484,14 @@ export default function Billing() {
   if (!canReadBilling)
     return (
       <div className="as-page">
-        <PageHeader title="Subscription & billing" />
+        <PageHeader title={t("Subscription & billing")} />
         <Card>
           <EmptyState
             icon={CreditCard}
-            title="Billing access required"
-            description="Contact your workspace owner for access to billing."
+            title={t("Billing access required")}
+            description={t(
+              "Contact your workspace owner for access to billing.",
+            )}
           />
         </Card>
       </div>
@@ -423,15 +511,17 @@ export default function Billing() {
     <div className="as-page">
       <TrialPanel />
       <PageHeader
-        title="Subscription & billing"
-        description="Understand your included usage, spending limits and payment records."
+        title={t("Subscription & billing")}
+        description={t(
+          "Understand your included usage, spending limits and payment records.",
+        )}
         actions={
           <Button
             variant="secondary"
             onClick={() => setRevision((value) => value + 1)}
             disabled={loading}
           >
-            <RefreshCw size={16} /> Refresh
+            <RefreshCw size={16} /> {t("Refresh")}
           </Button>
         }
       />
@@ -440,30 +530,32 @@ export default function Billing() {
         <p>
           <strong>
             {session?.billing?.mode === "live"
-              ? "Live billing records"
-              : "Test billing environment"}
+              ? t("Live billing records")
+              : t("Test billing environment")}
           </strong>{" "}
-          · Payments are verified externally and recorded by an administrator.
-          Checkout and automatic card charges are not connected.
+          ·{" "}
+          {t(
+            "Payments are verified externally and recorded by an administrator. Checkout and automatic card charges are not connected.",
+          )}
         </p>
       </div>
       {!enabled && (
         <div className="as-warning-banner">
           <Info size={20} />
           <p>
-            Subscription enforcement is disabled by the server operator.
-            Starting or renewing a subscription is unavailable; existing records
-            and financial cleanup remain accessible.
+            {t(
+              "Subscription enforcement is disabled by the server operator. Starting or renewing a subscription is unavailable; existing records and financial cleanup remain accessible.",
+            )}
           </p>
         </div>
       )}
       {notice && (
         <div className="as-success" role="status">
           <CheckCircle2 size={18} />
-          {notice}
+          {t(notice)}
         </div>
       )}
-      {error && <ErrorNotice message={error} />}
+      {error && <ErrorNotice message={t(error.source, error.params)} />}
       {loading && !plans.length ? (
         <div className="as-loading">
           <Spinner />
@@ -474,8 +566,8 @@ export default function Billing() {
             <Card>
               <div className="as-card-heading">
                 <div>
-                  <span className="as-eyebrow">Your subscription</span>
-                  <h2>{plan?.name ?? "No active plan"}</h2>
+                  <span className="as-eyebrow">{t("Your subscription")}</span>
+                  <h2>{plan?.name ?? t("No active plan")}</h2>
                 </div>
                 <span className="as-stat-icon">
                   <CreditCard size={23} />
@@ -485,18 +577,24 @@ export default function Billing() {
                 <>
                   <div className="as-plan-current-price">
                     {plan ? money(plan.price_minor, plan.currency) : "—"}
-                    <span>/ calendar month</span>
+                    <span>{t("/ calendar month")}</span>
                   </div>
                   <div className="as-inline-status">
                     <Badge status={subscription.status} />
                     {subscription.cancel_at_period_end && (
-                      <span className="as-note">Cancellation scheduled</span>
+                      <span className="as-note">
+                        {t("Cancellation scheduled")}
+                      </span>
                     )}
                   </div>
                   <p className="as-copy">
                     {currentPeriod
-                      ? `Funded through ${date(currentPeriod.ends_at)} (UTC).`
-                      : "No funded period is currently available. An active label alone does not confirm paid access."}
+                      ? t("Funded through {date} (UTC).", {
+                          date: date(currentPeriod.ends_at),
+                        })
+                      : t(
+                          "No funded period is currently available. An active label alone does not confirm paid access.",
+                        )}
                   </p>
                   <div className="as-button-row">
                     <Button
@@ -510,7 +608,7 @@ export default function Billing() {
                         openAction({ kind: "renew", subscription })
                       }
                     >
-                      Request renewal
+                      {t("Request renewal")}
                     </Button>
                     <Button
                       variant="ghost"
@@ -521,21 +619,22 @@ export default function Billing() {
                         openAction({ kind: "cancel", subscription })
                       }
                     >
-                      Cancel subscription
+                      {t("Cancel subscription")}
                     </Button>
                   </div>
                 </>
               ) : (
                 <p className="as-copy">
-                  Choose a published plan below. Your subscription begins with
-                  an internal invoice and requires a confirmed payment.
+                  {t(
+                    "Choose a published plan below. Your subscription begins with an internal invoice and requires a confirmed payment.",
+                  )}
                 </p>
               )}
             </Card>
             <Card>
               <div className="as-card-title">
                 <Wallet size={20} />
-                <h2>Additional spending limit</h2>
+                <h2>{t("Additional spending limit")}</h2>
               </div>
               <strong className="as-large-value">
                 {currentPeriod && plan
@@ -543,18 +642,19 @@ export default function Billing() {
                   : "—"}
               </strong>
               <p className="as-copy">
-                Maximum extra charge authorized for the current period. Actual
-                usage is preserved; the invoice remains within this limit.
+                {t(
+                  "Maximum extra charge authorized for the current period. Actual usage is preserved; the invoice remains within this limit.",
+                )}
               </p>
               {subscription && plan && (
                 <>
                   <p className="as-note">
-                    New periods:{" "}
-                    {money(
-                      subscription.next_overage_limit_minor,
-                      plan.currency,
-                    )}{" "}
-                    maximum additional charge.
+                    {t("New periods: {amount} maximum additional charge.", {
+                      amount: money(
+                        subscription.next_overage_limit_minor,
+                        plan.currency,
+                      ),
+                    })}
                   </p>
                   <Button
                     variant="secondary"
@@ -563,7 +663,7 @@ export default function Billing() {
                       openAction({ kind: "cap", subscription, plan })
                     }
                   >
-                    Set future limit
+                    {t("Set future limit")}
                   </Button>
                 </>
               )}
@@ -573,7 +673,7 @@ export default function Billing() {
             <Card>
               <div className="as-card-heading">
                 <div>
-                  <h2>Current period usage</h2>
+                  <h2>{t("Current period usage")}</h2>
                   <p>
                     {date(currentPeriod.starts_at)} –{" "}
                     {date(currentPeriod.ends_at)} · UTC
@@ -583,9 +683,13 @@ export default function Billing() {
               </div>
               <div className="as-usage-grid">
                 <div>
-                  <span>Reported tokens</span>
+                  <span>{t("Reported tokens")}</span>
                   <strong>{number(currentPeriod.used_tokens)}</strong>
-                  <small>{number(plan.included_tokens)} included</small>
+                  <small>
+                    {t("{count} included", {
+                      count: number(plan.included_tokens),
+                    })}
+                  </small>
                   <progress
                     max={Math.max(
                       plan.included_tokens,
@@ -593,15 +697,16 @@ export default function Billing() {
                       1,
                     )}
                     value={currentPeriod.used_tokens}
-                    aria-label="Reported token usage"
+                    aria-label={t("Reported token usage")}
                   />
                 </div>
                 <div>
-                  <span>Dispatched requests</span>
+                  <span>{t("Dispatched requests")}</span>
                   <strong>{number(currentPeriod.used_calls)}</strong>
                   <small>
-                    {number(plan.included_requests)} included · retries also
-                    count
+                    {t("{count} included · retries also count", {
+                      count: number(plan.included_requests),
+                    })}
                   </small>
                   <progress
                     max={Math.max(
@@ -610,18 +715,21 @@ export default function Billing() {
                       1,
                     )}
                     value={currentPeriod.used_calls}
-                    aria-label="Dispatched request usage"
+                    aria-label={t("Dispatched request usage")}
                   />
                 </div>
                 <div>
-                  <span>Unsettled reservations</span>
+                  <span>{t("Unsettled reservations")}</span>
                   <strong>{number(currentPeriod.reserved_tokens)}</strong>
                   <small>
-                    Tokens held · {number(currentPeriod.reserved_calls)}{" "}
-                    requests awaiting dispatch
+                    {t("Tokens held · Requests awaiting dispatch: {count}", {
+                      count: number(currentPeriod.reserved_calls),
+                    })}
                   </small>
                   <p className="as-note">
-                    Unknown provider usage remains held until reconciliation.
+                    {t(
+                      "Unknown provider usage remains held until reconciliation.",
+                    )}
                   </p>
                 </div>
               </div>
@@ -630,13 +738,13 @@ export default function Billing() {
           {!subscription && (
             <section>
               <div className="as-section-heading">
-                <h2>Choose a plan</h2>
+                <h2>{t("Choose a plan")}</h2>
                 {canAttestPayment && (
                   <a
                     className="as-text-link"
                     href="/admin/billing/planversion/"
                   >
-                    Manage plan versions →
+                    {t("Manage plan versions →")}
                   </a>
                 )}
               </div>
@@ -652,32 +760,38 @@ export default function Billing() {
                         <h3>{item.name}</h3>
                         <div className="as-plan-current-price">
                           {money(item.price_minor, item.currency)}
-                          <span>/ month</span>
+                          <span>{t("/ month")}</span>
                         </div>
                         <ul className="as-plan-features">
                           <li>
                             <CheckCircle2 size={16} />
-                            {number(item.included_tokens)} tokens included
+                            {t("Included tokens: {count}", {
+                              count: number(item.included_tokens),
+                            })}
                           </li>
                           <li>
                             <CheckCircle2 size={16} />
-                            {number(item.included_requests)} dispatched requests
+                            {t("Dispatched requests: {count}", {
+                              count: number(item.included_requests),
+                            })}
                           </li>
                           <li>
                             <CheckCircle2 size={16} />
-                            {money(
-                              item.overage_per_million_tokens_minor,
-                              item.currency,
-                            )}{" "}
-                            / extra million tokens
+                            {t("{amount} / extra million tokens", {
+                              amount: money(
+                                item.overage_per_million_tokens_minor,
+                                item.currency,
+                              ),
+                            })}
                           </li>
                           <li>
                             <CheckCircle2 size={16} />
-                            {money(
-                              item.overage_per_request_minor,
-                              item.currency,
-                            )}{" "}
-                            / extra request
+                            {t("{amount} / extra request", {
+                              amount: money(
+                                item.overage_per_request_minor,
+                                item.currency,
+                              ),
+                            })}
                           </li>
                         </ul>
                         <Button
@@ -687,7 +801,7 @@ export default function Billing() {
                             openAction({ kind: "subscribe", plan: item })
                           }
                         >
-                          Choose plan
+                          {t("Choose plan")}
                         </Button>
                       </Card>
                     ))}
@@ -696,8 +810,10 @@ export default function Billing() {
                 <Card>
                   <EmptyState
                     icon={CreditCard}
-                    title="No plans published yet"
-                    description="Your administrator can publish a versioned subscription plan with included usage and explicit overage rates."
+                    title={t("No plans published yet")}
+                    description={t(
+                      "Your administrator can publish a versioned subscription plan with included usage and explicit overage rates.",
+                    )}
                   />
                 </Card>
               )}
@@ -708,16 +824,16 @@ export default function Billing() {
               <details className="as-admin-payment">
                 <summary>
                   <ShieldCheck size={18} />
-                  Record a verified payment for another account
+                  {t("Record a verified payment for another account")}
                 </summary>
                 <form className="as-form" onSubmit={lookupInvoice}>
                   <p className="as-note">
-                    Look up the exact invoice from independently verified
-                    payment evidence. The account and environment are checked
-                    before opening the attestation form.
+                    {t(
+                      "Look up the exact invoice from independently verified payment evidence. The account and environment are checked before opening the attestation form.",
+                    )}
                   </p>
                   <div className="as-lookup-row">
-                    <Field label="Invoice UUID">
+                    <Field label={t("Invoice UUID")}>
                       <input
                         className="as-input as-monospace"
                         required
@@ -725,11 +841,11 @@ export default function Billing() {
                         onChange={(event) =>
                           setInvoiceLookup(event.target.value)
                         }
-                        placeholder="Complete invoice identifier"
+                        placeholder={t("Complete invoice identifier")}
                       />
                     </Field>
                     <Button type="submit" disabled={lookupLoading}>
-                      {lookupLoading ? "Looking up…" : "Find invoice"}
+                      {lookupLoading ? t("Looking up…") : t("Find invoice")}
                     </Button>
                   </div>
                 </form>
@@ -740,26 +856,28 @@ export default function Billing() {
             <div
               className="as-tabs as-card-tabs"
               role="tablist"
-              aria-label="Billing history"
+              aria-label={t("Billing history")}
             >
-              {["invoices", "periods", "payments"].map((value) => (
-                <button
-                  key={value}
-                  role="tab"
-                  aria-selected={tab === value}
-                  className={tab === value ? "active" : ""}
-                  onClick={() => setTab(value)}
-                >
-                  {value === "invoices" ? (
-                    <Receipt size={17} />
-                  ) : value === "periods" ? (
-                    <CalendarClock size={17} />
-                  ) : (
-                    <FileCheck2 size={17} />
-                  )}
-                  {value[0].toUpperCase() + value.slice(1)}
-                </button>
-              ))}
+              {(Object.keys(billingTabs) as (keyof typeof billingTabs)[]).map(
+                (value) => (
+                  <button
+                    key={value}
+                    role="tab"
+                    aria-selected={tab === value}
+                    className={tab === value ? "active" : ""}
+                    onClick={() => setTab(value)}
+                  >
+                    {value === "invoices" ? (
+                      <Receipt size={17} />
+                    ) : value === "periods" ? (
+                      <CalendarClock size={17} />
+                    ) : (
+                      <FileCheck2 size={17} />
+                    )}
+                    {t(billingTabs[value])}
+                  </button>
+                ),
+              )}
             </div>
             {tab === "invoices" && (
               <>
@@ -768,13 +886,13 @@ export default function Billing() {
                     <table className="as-data-table">
                       <thead>
                         <tr>
-                          <th>Invoice</th>
-                          <th>Issued</th>
-                          <th>Type</th>
-                          <th>Amount</th>
-                          <th>Status</th>
+                          <th>{t("Invoice")}</th>
+                          <th>{t("Issued")}</th>
+                          <th>{t("Type")}</th>
+                          <th>{t("Amount")}</th>
+                          <th>{t("Status")}</th>
                           <th>
-                            <span className="as-sr-only">Actions</span>
+                            <span className="as-sr-only">{t("Actions")}</span>
                           </th>
                         </tr>
                       </thead>
@@ -789,8 +907,8 @@ export default function Billing() {
                             <td>{date(invoice.issued_at)}</td>
                             <td>
                               {invoice.kind === "base"
-                                ? "Subscription"
-                                : "Metered overage"}
+                                ? t("Subscription")
+                                : t("Metered overage")}
                             </td>
                             <td>
                               <strong>
@@ -801,7 +919,7 @@ export default function Billing() {
                               <Badge status={invoice.status} />
                               {invoice.settlement_kind === "zero_balance" && (
                                 <small className="as-table-detail">
-                                  Zero balance · no payment needed
+                                  {t("Zero balance · no payment needed")}
                                 </small>
                               )}
                             </td>
@@ -815,7 +933,7 @@ export default function Billing() {
                                       openAction({ kind: "payment", invoice })
                                     }
                                   >
-                                    Record payment
+                                    {t("Record payment")}
                                   </Button>
                                 )}
                             </td>
@@ -827,14 +945,17 @@ export default function Billing() {
                 ) : (
                   <EmptyState
                     icon={Receipt}
-                    title="No invoices yet"
-                    description="Subscription and metered overage invoices will appear here."
+                    title={t("No invoices yet")}
+                    description={t(
+                      "Subscription and metered overage invoices will appear here.",
+                    )}
                   />
                 )}
                 <div className="as-pagination">
                   <span>
-                    {invoiceCount} invoice{invoiceCount === 1 ? "" : "s"} ·
-                    amounts in their stated currency
+                    {t("Invoices: {count} · amounts in their stated currency", {
+                      count: number(invoiceCount),
+                    })}
                   </span>
                   <div>
                     <Button
@@ -844,14 +965,14 @@ export default function Billing() {
                         setInvoiceOffset((value) => Math.max(0, value - 20))
                       }
                     >
-                      Previous
+                      {t("Previous")}
                     </Button>
                     <Button
                       variant="secondary"
                       disabled={invoiceOffset + 20 >= invoiceCount || loading}
                       onClick={() => setInvoiceOffset((value) => value + 20)}
                     >
-                      Next
+                      {t("Next")}
                     </Button>
                   </div>
                 </div>
@@ -863,12 +984,12 @@ export default function Billing() {
                   <table className="as-data-table">
                     <thead>
                       <tr>
-                        <th>Period · UTC</th>
-                        <th>Base payment</th>
-                        <th>Reported tokens</th>
-                        <th>Requests</th>
-                        <th>Overage limit</th>
-                        <th>Status</th>
+                        <th>{t("Period · UTC")}</th>
+                        <th>{t("Base payment")}</th>
+                        <th>{t("Reported tokens")}</th>
+                        <th>{t("Requests")}</th>
+                        <th>{t("Overage limit")}</th>
+                        <th>{t("Status")}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -886,7 +1007,7 @@ export default function Billing() {
                               <Badge
                                 status={period.paid_at ? "paid" : "pending"}
                               >
-                                {period.paid_at ? "Paid" : "Unfunded"}
+                                {period.paid_at ? t("Paid") : t("Unfunded")}
                               </Badge>
                             </td>
                             <td>{number(period.used_tokens)}</td>
@@ -901,7 +1022,7 @@ export default function Billing() {
                             </td>
                             <td>
                               {period.closed_at ? (
-                                <Badge status="completed">Closed</Badge>
+                                <Badge status="completed">{t("Closed")}</Badge>
                               ) : ended &&
                                 period.paid_at &&
                                 canManageBilling ? (
@@ -911,11 +1032,11 @@ export default function Billing() {
                                     openAction({ kind: "close", period })
                                   }
                                 >
-                                  Close period
+                                  {t("Close period")}
                                 </Button>
                               ) : (
                                 <Badge status={ended ? "expired" : "active"}>
-                                  {ended ? "Ended" : "Open"}
+                                  {ended ? t("Ended") : t("Open")}
                                 </Badge>
                               )}
                             </td>
@@ -928,8 +1049,10 @@ export default function Billing() {
               ) : (
                 <EmptyState
                   icon={CalendarClock}
-                  title="No billing periods yet"
-                  description="A subscription creates a calendar period with frozen prices and a fixed spending limit."
+                  title={t("No billing periods yet")}
+                  description={t(
+                    "A subscription creates a calendar period with frozen prices and a fixed spending limit.",
+                  )}
                 />
               ))}
             {tab === "payments" && (
@@ -939,11 +1062,11 @@ export default function Billing() {
                     <table className="as-data-table">
                       <thead>
                         <tr>
-                          <th>Payment record</th>
-                          <th>Recorded · UTC</th>
-                          <th>Invoice</th>
-                          <th>Environment</th>
-                          <th>Amount</th>
+                          <th>{t("Payment record")}</th>
+                          <th>{t("Recorded · UTC")}</th>
+                          <th>{t("Invoice")}</th>
+                          <th>{t("Environment")}</th>
+                          <th>{t("Amount")}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -957,7 +1080,9 @@ export default function Billing() {
                               {item.invoice.slice(0, 8)}
                             </td>
                             <td>
-                              <Badge status={item.mode}>{item.mode}</Badge>
+                              <Badge status={item.mode}>
+                                {t(billingModes[item.mode] ?? item.mode)}
+                              </Badge>
                             </td>
                             <td>{money(item.amount_minor, item.currency)}</td>
                           </tr>
@@ -968,13 +1093,17 @@ export default function Billing() {
                 ) : (
                   <EmptyState
                     icon={FileCheck2}
-                    title="No confirmed payments"
-                    description="Externally verified payments recorded by staff will appear here."
+                    title={t("No confirmed payments")}
+                    description={t(
+                      "Externally verified payments recorded by staff will appear here.",
+                    )}
                   />
                 )}
                 <div className="as-pagination">
                   <span>
-                    {paymentCount} payment record{paymentCount === 1 ? "" : "s"}
+                    {t("Payment records: {count}", {
+                      count: number(paymentCount),
+                    })}
                   </span>
                   <div>
                     <Button
@@ -984,14 +1113,14 @@ export default function Billing() {
                         setPaymentOffset((value) => Math.max(0, value - 20))
                       }
                     >
-                      Previous
+                      {t("Previous")}
                     </Button>
                     <Button
                       variant="secondary"
                       disabled={paymentOffset + 20 >= paymentCount || loading}
                       onClick={() => setPaymentOffset((value) => value + 20)}
                     >
-                      Next
+                      {t("Next")}
                     </Button>
                   </div>
                 </div>
@@ -999,31 +1128,44 @@ export default function Billing() {
             )}
           </Card>
           <p className="as-footnote">
-            Internal billing records · Overage is rounded once per period ·
-            Unknown usage must be reconciled before closing.
+            {t(
+              "Internal billing records · Overage is rounded once per period · Unknown usage must be reconciled before closing.",
+            )}
           </p>
         </>
       )}
       {action && (
         <Modal
-          title={actionTitle}
+          title={t(actionTitle)}
           onClose={() => {
             if (!saving) setAction(null);
           }}
         >
           <form className="as-form" onSubmit={submit}>
-            {formError && <ErrorNotice message={formError} />}
+            {formError && (
+              <ErrorNotice message={t(formError.source, formError.params)} />
+            )}
             {action.kind === "subscribe" && (
               <>
                 <p>
-                  <strong>{action.plan.name}</strong> costs{" "}
-                  {money(action.plan.price_minor, action.plan.currency)} per
-                  calendar month. This creates a base invoice; no payment is
-                  collected by this console.
+                  {t(
+                    "{plan} costs {amount} per calendar month. This creates a base invoice; no payment is collected by this console.",
+                    {
+                      plan: action.plan.name,
+                      amount: money(
+                        action.plan.price_minor,
+                        action.plan.currency,
+                      ),
+                    },
+                  )}
                 </p>
                 <Field
-                  label={`Maximum additional charge (${action.plan.currency})`}
-                  hint="Zero means no paid overage. This cap is fixed for the period once created."
+                  label={t("Maximum additional charge ({currency})", {
+                    currency: action.plan.currency,
+                  })}
+                  hint={t(
+                    "Zero means no paid overage. This cap is fixed for the period once created.",
+                  )}
                 >
                   <input
                     className="as-input"
@@ -1036,28 +1178,33 @@ export default function Billing() {
                   />
                 </Field>
                 <p className="as-note">
-                  Rates:{" "}
-                  {money(
-                    action.plan.overage_per_million_tokens_minor,
-                    action.plan.currency,
-                  )}{" "}
-                  per extra million tokens and{" "}
-                  {money(
-                    action.plan.overage_per_request_minor,
-                    action.plan.currency,
-                  )}{" "}
-                  per extra dispatched request.
+                  {t(
+                    "Rates: {tokenRate} per extra million tokens and {requestRate} per extra dispatched request.",
+                    {
+                      tokenRate: money(
+                        action.plan.overage_per_million_tokens_minor,
+                        action.plan.currency,
+                      ),
+                      requestRate: money(
+                        action.plan.overage_per_request_minor,
+                        action.plan.currency,
+                      ),
+                    },
+                  )}
                 </p>
               </>
             )}
             {action.kind === "cap" && (
               <>
                 <p>
-                  This limit applies only when a later period is created.
-                  Existing current or future periods keep their agreed limits.
+                  {t(
+                    "This limit applies only when a later period is created. Existing current or future periods keep their agreed limits.",
+                  )}
                 </p>
                 <Field
-                  label={`Maximum additional charge (${action.plan.currency})`}
+                  label={t("Maximum additional charge ({currency})", {
+                    currency: action.plan.currency,
+                  })}
                 >
                   <input
                     className="as-input"
@@ -1073,25 +1220,27 @@ export default function Billing() {
             )}
             {action.kind === "cancel" && (
               <p>
-                New renewals will stop and unpaid base invoices will be voided.
-                Already funded periods remain usable until they end. Existing
-                overage obligations and unresolved usage are retained.
+                {t(
+                  "New renewals will stop and unpaid base invoices will be voided. Already funded periods remain usable until they end. Existing overage obligations and unresolved usage are retained.",
+                )}
               </p>
             )}
             {action.kind === "renew" && (
               <p>
-                Prepare the next calendar period and its base invoice. The
-                server checks outstanding overage debt first. No payment is
-                collected automatically.
+                {t(
+                  "Prepare the next calendar period and its base invoice. The server checks outstanding overage debt first. No payment is collected automatically.",
+                )}
               </p>
             )}
             {action.kind === "close" && (
               <p>
-                Close {date(action.period.starts_at)} –{" "}
-                {date(action.period.ends_at)} and issue its overage invoice. The
-                period must have ended and all invocation reservations must be
-                settled. The invoice will stay within its authorized spending
-                limit.
+                {t(
+                  "Close {start} – {end} and issue its overage invoice. The period must have ended and all invocation reservations must be settled. The invoice will stay within its authorized spending limit.",
+                  {
+                    start: date(action.period.starts_at),
+                    end: date(action.period.ends_at),
+                  },
+                )}
               </p>
             )}
             {action.kind === "payment" && (
@@ -1099,21 +1248,28 @@ export default function Billing() {
                 <div className="as-warning-banner">
                   <Info size={19} />
                   <p>
-                    This is an operator attestation of an externally verified
-                    payment. It does not contact a payment provider or charge a
-                    card.
+                    {t(
+                      "This is an operator attestation of an externally verified payment. It does not contact a payment provider or charge a card.",
+                    )}
                   </p>
                 </div>
                 <p className="as-note">
-                  Invoice:{" "}
+                  {t("Invoice:")}{" "}
                   <span className="as-monospace">{action.invoice.id}</span>
                   <br />
-                  Owner: #
-                  {action.owner ??
-                    workspace?.owner_id ??
-                    session.user?.id} · {session.billing.mode} environment
+                  {t("Owner: #{owner} · {environment} environment", {
+                    owner:
+                      action.owner ??
+                      workspace?.owner_id ??
+                      session.user?.id ??
+                      "—",
+                    environment: t(
+                      billingModes[session.billing.mode] ??
+                        session.billing.mode,
+                    ),
+                  })}
                 </p>
-                <Field label="Exact invoice amount">
+                <Field label={t("Exact invoice amount")}>
                   <input
                     className="as-input"
                     readOnly
@@ -1123,7 +1279,7 @@ export default function Billing() {
                     )}
                   />
                 </Field>
-                <Field label="Provider identifier">
+                <Field label={t("Provider identifier")}>
                   <input
                     className="as-input"
                     required
@@ -1134,7 +1290,7 @@ export default function Billing() {
                     }
                   />
                 </Field>
-                <Field label="Merchant account identifier">
+                <Field label={t("Merchant account identifier")}>
                   <input
                     className="as-input"
                     required
@@ -1148,7 +1304,7 @@ export default function Billing() {
                     }
                   />
                 </Field>
-                <Field label="External payment ID">
+                <Field label={t("External payment ID")}>
                   <input
                     className="as-input"
                     required
@@ -1163,8 +1319,10 @@ export default function Billing() {
                   />
                 </Field>
                 <Field
-                  label="Verification evidence reference"
-                  hint="Use a non-secret reference. Never include card data or credentials."
+                  label={t("Verification evidence reference")}
+                  hint={t(
+                    "Use a non-secret reference. Never include card data or credentials.",
+                  )}
                 >
                   <input
                     className="as-input"
@@ -1185,8 +1343,9 @@ export default function Billing() {
                     checked={confirmed}
                     onChange={(event) => setConfirmed(event.target.checked)}
                   />
-                  I independently verified this exact payment, amount, currency
-                  and invoice.
+                  {t(
+                    "I independently verified this exact payment, amount, currency and invoice.",
+                  )}
                 </label>
               </>
             )}
@@ -1197,7 +1356,7 @@ export default function Billing() {
                 disabled={saving}
                 onClick={() => setAction(null)}
               >
-                Back
+                {t("Back")}
               </Button>
               <Button
                 type="submit"
@@ -1205,14 +1364,14 @@ export default function Billing() {
                 disabled={saving || (action.kind === "payment" && !confirmed)}
               >
                 {saving
-                  ? "Saving…"
+                  ? t("Saving…")
                   : action.kind === "payment"
-                    ? "Record verified payment"
+                    ? t("Record verified payment")
                     : action.kind === "subscribe"
-                      ? "Create base invoice"
+                      ? t("Create base invoice")
                       : action.kind === "close"
-                        ? "Close period"
-                        : "Confirm"}
+                        ? t("Close period")
+                        : t("Confirm")}
               </Button>
             </div>
           </form>

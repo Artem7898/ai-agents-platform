@@ -302,6 +302,7 @@ def dashboard(user, *, owner_id=None, runs=None, show_billing=True) -> dict:
         alerts.append(
             {
                 "id": "human-approval",
+                "count": waiting,
                 "kind": "warning",
                 "title": f"{waiting} runs need approval",
                 "description": "Open waiting runs to review the saved request.",
@@ -312,6 +313,7 @@ def dashboard(user, *, owner_id=None, runs=None, show_billing=True) -> dict:
         alerts.append(
             {
                 "id": "failed-runs",
+                "count": failed,
                 "kind": "error",
                 "title": f"{failed} failed runs in 24 hours",
                 "description": "Inspect the trace before retrying external effects.",
@@ -322,6 +324,7 @@ def dashboard(user, *, owner_id=None, runs=None, show_billing=True) -> dict:
         alerts.append(
             {
                 "id": "unknown-usage",
+                "count": usage["unknown"],
                 "kind": "warning",
                 "title": f"{usage['unknown']} calls have unknown usage",
                 "description": "Reported totals remain unknown until accounting is reconciled.",
@@ -339,6 +342,7 @@ def dashboard(user, *, owner_id=None, runs=None, show_billing=True) -> dict:
         alerts.append(
             {
                 "id": "overage-due",
+                "count": due,
                 "kind": "warning",
                 "title": f"{due} overage invoices await payment",
                 "description": "Existing overage can prevent new paid admissions.",

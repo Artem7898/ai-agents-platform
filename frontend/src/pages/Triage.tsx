@@ -21,6 +21,7 @@ import {
   Spinner,
 } from "../components/ui";
 import { api, ApiError } from "../lib/api";
+import { useI18n } from "../lib/i18n";
 import "./triage.css";
 
 export type TriageCategory =
@@ -90,71 +91,94 @@ const terminalStatuses = new Set([
   "expired",
 ]);
 const statusLabels: Record<string, string> = {
-  pending: "En cola",
-  created: "Creada",
-  queued: "En cola",
-  running: "En curso",
-  waiting: "Pendiente de revisión",
-  waiting_for_approval: "Pendiente de revisión",
-  waiting_approval: "Pendiente de revisión",
-  waiting_human: "En revisión humana",
-  paused: "En pausa",
-  succeeded: "Completada",
-  completed: "Completada",
-  failed: "Fallida",
-  cancelled: "Cancelada",
-  canceled: "Cancelada",
-  expired: "Caducada",
+  pending: "Queued",
+  created: "Created",
+  queued: "Queued",
+  running: "In progress",
+  waiting: "Awaiting review",
+  waiting_for_approval: "Awaiting review",
+  waiting_approval: "Awaiting review",
+  waiting_human: "Under human review",
+  paused: "Paused",
+  succeeded: "Completed",
+  completed: "Completed",
+  failed: "Failed",
+  cancelled: "Cancelled",
+  canceled: "Cancelled",
+  expired: "Expired",
+};
+const categoryLabels: Record<TriageCategory, string> = {
+  Facturación: "Billing and payments",
+  Acceso: "Access",
+  "Soporte técnico": "Technical support",
+  Otros: "Other",
 };
 
 function statusLabel(run: TriageRun) {
   if (run.classification_failure)
     return run.manual_review
-      ? "Derivada a revisión manual"
-      : "Requiere revisión manual";
-  if (run.waiting_for_approval) return "Pendiente de revisión";
+      ? "Sent for manual review"
+      : "Manual review required";
+  if (run.waiting_for_approval) return "Awaiting review";
   return statusLabels[run.status] ?? run.status;
 }
 
 function requestError(error: unknown, saving: boolean) {
   if (error instanceof ApiError) {
     if (error.status === 0)
-      return "No se pudo conectar con el servidor. Comprueba tu conexión y vuelve a intentarlo.";
+      return "Could not connect to the server. Check your connection and try again.";
     if (error.status === 401 || error.status === 403)
-      return "Tu sesión o tus permisos no permiten esta acción. Vuelve a iniciar sesión si es necesario.";
+      return "Your session or permissions do not allow this action. Sign in again if needed.";
     if (error.status === 409)
-      return "La solicitud cambió o ya recibió una decisión. Actualiza para comprobar su estado.";
+      return "The ticket changed or a decision was already submitted. Refresh to check its status.";
   }
   return saving
-    ? "No se pudo guardar la decisión. Tus cambios se conservan; puedes volver a intentarlo."
-    : "No se pudieron actualizar las solicitudes. Vuelve a intentarlo.";
+    ? "The decision could not be saved. Your changes are still available. Try again."
+    : "Could not refresh the tickets. Try again.";
 }
 
 const receiptLabels: Record<string, string> = {
-  id: "Identificador del recibo",
-  receipt_id: "Identificador del recibo",
-  idempotency_key: "Clave de guardado",
-  payload_hash: "Huella de la decisión",
-  ticket_id: "Solicitud",
-  run_id: "Ejecución",
-  category: "Categoría definitiva",
-  final_category: "Categoría definitiva",
-  note: "Nota del operador",
-  operator_note: "Nota del operador",
-  approved: "Confirmada",
-  saved_at: "Fecha de guardado",
-  created_at: "Fecha de creación",
-  saved: "Guardado",
+  id: "Receipt ID",
+  receipt_id: "Receipt ID",
+  idempotency_key: "Save key",
+  payload_hash: "Decision fingerprint",
+  ticket_id: "Ticket",
+  run_id: "Run ID",
+  category: "Final category",
+  final_category: "Final category",
+  note: "Operator note",
+  operator_note: "Operator note",
+  approved: "Confirmed",
+  saved_at: "Saved at",
+  created_at: "Created at",
+  saved: "Saved",
 };
 
-function receiptValue(value: unknown): string {
+function receiptValue(
+  key: string,
+  value: unknown,
+  { locale, t }: ReturnType<typeof useI18n>,
+): string {
   if (value === null || value === undefined || value === "") return "—";
-  if (value === true) return "Sí";
-  if (value === false) return "No";
+  if (value === true) return t("Yes");
+  if (value === false) return t("No");
+  if (typeof value === "string") {
+    if (
+      (key === "category" || key === "final_category") &&
+      Object.hasOwn(categoryLabels, value)
+    )
+      return t(categoryLabels[value as TriageCategory]);
+    if (key === "saved_at" || key === "created_at") {
+      const date = new Date(value);
+      if (Number.isFinite(date.getTime())) return date.toLocaleString(locale);
+    }
+  }
   return typeof value === "object" ? JSON.stringify(value) : String(value);
 }
 
 export default function Triage() {
+  const i18n = useI18n();
+  const { locale, t } = i18n;
   const [data, setData] = useState<TriageRunsResponse | null>(null);
   const [selectedId, setSelectedId] = useState("");
   const selectedRef = useRef("");
@@ -223,7 +247,7 @@ export default function Triage() {
                 ...current[run.id],
                 submitted: false,
                 error:
-                  "La autorización anterior fue revocada. Revisa el estado y envía una nueva decisión explícita.",
+                  "The previous authorization was revoked. Check the status and submit a new decision.",
               },
             }));
           }
@@ -323,12 +347,12 @@ export default function Triage() {
       action === "confirm" &&
       (!category || !data.categories.includes(category))
     ) {
-      updateDraft({ error: "Selecciona una categoría válida." });
+      updateDraft({ error: "Choose a valid category." });
       return;
     }
     if (action !== "confirm" && !draft.note.trim()) {
       updateDraft({
-        error: "Explica el motivo de la derivación o del rechazo.",
+        error: "Explain why you are handing off or rejecting this ticket.",
       });
       return;
     }
@@ -408,43 +432,42 @@ export default function Triage() {
   );
 
   return (
-    <div className="triage-page" lang="es">
+    <div className="triage-page">
       <PageHeader
-        title="Revisar solicitudes"
-        description="Confirma o corrige la categoría propuesta. Deriva a revisión manual las solicitudes donde falló la clasificación."
+        title={t("Review tickets")}
+        description={t(
+          "Confirm or correct the proposed category. Send tickets with failed classifications for manual review.",
+        )}
         actions={
           <Button
             onClick={() => setRefreshCycle((current) => current + 1)}
             disabled={refreshing}
-            aria-label="Actualizar solicitudes"
+            aria-label={t("Refresh tickets")}
           >
             <RefreshCw size={16} aria-hidden="true" />
-            Actualizar
+            {t("Refresh")}
           </Button>
         }
       />
       {data?.enabled && (
-        <div
-          className="triage-view-controls"
-          aria-label="Vistas de solicitudes"
-        >
+        <div className="triage-view-controls" aria-label={t("Ticket views")}>
           <Button
             aria-pressed={scope === "queue"}
             onClick={() => selectScope("queue")}
           >
-            Pendientes
+            {t("Pending review")}
           </Button>
           <Button
             aria-pressed={scope === "manual"}
             onClick={() => selectScope("manual")}
           >
-            Revisión manual
+            {t("Manual review")}
           </Button>
           <Button
             aria-pressed={scope === "history"}
             onClick={() => selectScope("history")}
           >
-            Historial
+            {t("History")}
           </Button>
           <Button
             disabled={refreshing || previousCursors.length === 0}
@@ -454,7 +477,7 @@ export default function Triage() {
               setSelectedId("");
             }}
           >
-            Página anterior
+            {t("Previous page")}
           </Button>
           <Button
             disabled={refreshing || !data.next_cursor}
@@ -464,22 +487,24 @@ export default function Triage() {
               setSelectedId("");
             }}
           >
-            Página siguiente
+            {t("Next page")}
           </Button>
         </div>
       )}
-      <ErrorNotice message={loadError} />
+      <ErrorNotice message={t(loadError)} />
       {loading ? (
         <Card className="triage-loading">
           <Spinner />
-          <span>Cargando solicitudes…</span>
+          <span>{t("Loading tickets…")}</span>
         </Card>
       ) : data && !data.enabled ? (
         <Card>
           <EmptyState
             icon={Info}
-            title="La demostración de solicitudes está desactivada"
-            description="El administrador debe activar la demostración para que aparezcan las solicitudes y sus decisiones."
+            title={t("Ticket review is disabled")}
+            description={t(
+              "An administrator must enable ticket review before tickets and decisions can appear here.",
+            )}
           />
         </Card>
       ) : data && data.results.length === 0 && !selected ? (
@@ -488,17 +513,21 @@ export default function Triage() {
             icon={ClipboardCheck}
             title={
               scope === "history"
-                ? "No hay ejecuciones terminadas"
+                ? t("No finished runs")
                 : scope === "manual"
-                  ? "No hay solicitudes pendientes de revisión manual"
-                  : "No hay solicitudes para revisar"
+                  ? t("No tickets awaiting manual review")
+                  : t("No tickets to review")
             }
             description={
               scope === "history"
-                ? "Las ejecuciones completadas, fallidas o canceladas aparecerán aquí."
+                ? t("Completed, failed and cancelled runs appear here.")
                 : scope === "manual"
-                  ? "Las solicitudes cuya clasificación agote las correcciones automáticas aparecerán aquí."
-                  : "Aquí aparecerán tus ejecuciones que esperan una decisión. Actualiza la lista cuando el modelo haya propuesto un resultado."
+                  ? t(
+                      "Tickets appear here after automatic classification retries are exhausted.",
+                    )
+                  : t(
+                      "Runs awaiting your decision appear here. Refresh the list after the model proposes a result.",
+                    )
             }
           />
         </Card>
@@ -507,26 +536,32 @@ export default function Triage() {
           <div className="triage-demo-note">
             <Info size={18} aria-hidden="true" />
             <p>
-              <strong>Demostración con solicitudes ficticias.</strong> El modelo
-              propone una categoría; tú decides cuál se guarda.
+              <strong>{t("Human review required.")}</strong>{" "}
+              {t(
+                "The model proposes a category. You decide which category is saved.",
+              )}
             </p>
           </div>
           <div className="triage-layout">
             <Card className="triage-inbox">
               <div className="triage-section-heading">
-                <h3>Solicitudes</h3>
-                <span>{data!.results.length}</span>
+                <h3>{t("Tickets")}</h3>
+                <span>{data!.results.length.toLocaleString(locale)}</span>
               </div>
               <p className="triage-inbox-description">
                 {scope === "queue"
-                  ? "Pendientes por antigüedad de espera. Las completadas están en Historial."
+                  ? t(
+                      "Tickets awaiting review, oldest first. Finished runs are in History.",
+                    )
                   : scope === "manual"
-                    ? "Solicitudes con clasificación fallida, ordenadas desde el fallo más antiguo."
-                    : "Ejecuciones terminadas, separadas de la cola de revisión."}
+                    ? t(
+                        "Tickets with failed classification, oldest failure first.",
+                      )
+                    : t("Finished runs that have left the review queue.")}
               </p>
               <ul
                 className="triage-run-list"
-                aria-label="Solicitudes disponibles"
+                aria-label={t("Available tickets")}
               >
                 {data!.results.map((run) => (
                   <li key={run.id}>
@@ -537,12 +572,12 @@ export default function Triage() {
                     >
                       <span className="triage-run-top">
                         <strong>
-                          {run.ticket_id || "Solicitud sin referencia"}
+                          {run.ticket_id || t("Ticket without a reference")}
                         </strong>
                         {run.receipt ? (
                           <CheckCheck
                             size={17}
-                            aria-label="Con recibo guardado"
+                            aria-label={t("Has a saved receipt")}
                           />
                         ) : (
                           <ArrowRight size={16} aria-hidden="true" />
@@ -550,9 +585,11 @@ export default function Triage() {
                       </span>
                       <span className="triage-run-preview">{run.text}</span>
                       <span className="triage-run-bottom">
-                        <span>{statusLabel(run)}</span>
-                        {run.classification && (
-                          <span>{run.classification.category}</span>
+                        <span>{t(statusLabel(run))}</span>
+                        {run.classification?.category && (
+                          <span>
+                            {t(categoryLabels[run.classification.category])}
+                          </span>
                         )}
                       </span>
                     </button>
@@ -564,25 +601,27 @@ export default function Triage() {
               <Card className="triage-request-card">
                 <div className="triage-detail-heading">
                   <div>
-                    <span className="triage-eyebrow">ENTRADA FICTICIA</span>
-                    <h3>{selected.ticket_id || "Solicitud sin referencia"}</h3>
+                    <span className="triage-eyebrow">{t("Ticket input")}</span>
+                    <h3>
+                      {selected.ticket_id || t("Ticket without a reference")}
+                    </h3>
                   </div>
                   <Badge status={selected.status}>
-                    {statusLabel(selected)}
+                    {t(statusLabel(selected))}
                   </Badge>
                 </div>
                 <p className="triage-request-text">{selected.text}</p>
                 <dl className="triage-run-metadata">
                   <div>
-                    <dt>ID de ejecución</dt>
+                    <dt>{t("Run ID")}</dt>
                     <dd>
                       <code>{selected.id}</code>
                     </dd>
                   </div>
                   <div>
-                    <dt>Estado</dt>
+                    <dt>{t("Status")}</dt>
                     <dd>
-                      <code>{selected.status}</code>
+                      {t(statusLabels[selected.status] ?? selected.status)}
                     </dd>
                   </div>
                 </dl>
@@ -593,17 +632,20 @@ export default function Triage() {
                     <Sparkles size={20} aria-hidden="true" />
                   </span>
                   <div>
-                    <span className="triage-eyebrow">PROPUESTA DEL MODELO</span>
-                    <h3>Recomendación</h3>
+                    <span className="triage-eyebrow">
+                      {t("Model proposal")}
+                    </span>
+                    <h3>{t("Recommendation")}</h3>
                   </div>
                 </div>
                 {selected.classification ? (
                   <>
                     <span className="triage-category">
-                      {selected.classification.category ??
-                        (selected.classification.outcome === "reject"
-                          ? "Propuesta: rechazar"
-                          : "Propuesta: revisión humana")}
+                      {selected.classification.category
+                        ? t(categoryLabels[selected.classification.category])
+                        : selected.classification.outcome === "reject"
+                          ? t("Proposed action: reject")
+                          : t("Proposed action: human review")}
                     </span>
                     <p className="triage-reason">
                       {selected.classification.reason}
@@ -611,14 +653,17 @@ export default function Triage() {
                   </>
                 ) : selected.classification_failure ? (
                   <p className="triage-copy">
-                    El modelo no devolvió una clasificación válida tras agotar
-                    las correcciones automáticas.
+                    {t(
+                      "The model did not return a valid classification after automatic retries.",
+                    )}
                   </p>
                 ) : (
                   <p className="triage-copy">
                     {terminalStatuses.has(selected.status)
-                      ? "La ejecución terminó sin una clasificación disponible."
-                      : "La clasificación aún no está disponible. El estado se actualizará automáticamente."}
+                      ? t("The run ended without a classification.")
+                      : t(
+                          "The classification is not available yet. Status updates automatically.",
+                        )}
                   </p>
                 )}
               </Card>
@@ -628,34 +673,36 @@ export default function Triage() {
                     <ClipboardCheck size={20} aria-hidden="true" />
                   </span>
                   <div>
-                    <span className="triage-eyebrow">REVISIÓN HUMANA</span>
-                    <h3>Tu decisión</h3>
+                    <span className="triage-eyebrow">{t("Human review")}</span>
+                    <h3>{t("Your decision")}</h3>
                   </div>
                 </div>
                 {selected.review_actor?.revoked && (
                   <p className="triage-copy" role="alert">
-                    La autorización anterior fue revocada. Hace falta una nueva
-                    decisión explícita.
+                    {t(
+                      "The previous authorization was revoked. A new decision is required.",
+                    )}
                   </p>
                 )}
                 {selected.classification_failure ? (
                   <div className="triage-decision-form">
                     {selected.manual_review ? (
                       <p role="status" className="triage-copy">
-                        Derivación a revisión manual registrada.
+                        {t("Manual review handoff recorded.")}
                       </p>
                     ) : (
                       <>
                         <p className="triage-copy">
-                          Lee la solicitud y registra su derivación para que se
-                          gestione manualmente.
+                          {t(
+                            "Read the ticket and record the handoff for manual review.",
+                          )}
                         </p>
-                        <ErrorNotice message={draft.error} />
+                        <ErrorNotice message={t(draft.error)} />
                         <Button
                           onClick={() => void saveDecision("manual-review", {})}
                           disabled={busy || draft.submitted}
                         >
-                          Derivar a revisión manual
+                          {t("Send for manual review")}
                         </Button>
                       </>
                     )}
@@ -665,9 +712,9 @@ export default function Triage() {
                     className="triage-decision-form"
                     onSubmit={submitDecision}
                   >
-                    <ErrorNotice message={draft.error} />
+                    <ErrorNotice message={t(draft.error)} />
                     {selected.schema_version === 2 && (
-                      <Field label="Acción del operador">
+                      <Field label={t("Operator action")}>
                         <select
                           value={draft.action}
                           onChange={(event) =>
@@ -679,11 +726,15 @@ export default function Triage() {
                           }
                           disabled={busy}
                         >
-                          <option value="confirm">Confirmar categoría</option>
-                          <option value="handoff">
-                            Derivar a atención humana
+                          <option value="confirm">
+                            {t("Confirm category")}
                           </option>
-                          <option value="reject">Rechazar sin guardar</option>
+                          <option value="handoff">
+                            {t("Hand off to a human")}
+                          </option>
+                          <option value="reject">
+                            {t("Reject without saving")}
+                          </option>
                         </select>
                       </Field>
                     )}
@@ -691,8 +742,10 @@ export default function Triage() {
                     draft.action !== "confirm" ? (
                       <>
                         <Field
-                          label="Motivo de la decisión"
-                          hint="Obligatorio. Esta acción no escribe en el destino."
+                          label={t("Decision reason")}
+                          hint={t(
+                            "Required. This action does not write to the destination.",
+                          )}
                         >
                           <textarea
                             value={draft.note}
@@ -707,15 +760,15 @@ export default function Triage() {
                         </Field>
                         <Button type="submit" variant="primary" disabled={busy}>
                           {busy
-                            ? "Enviando…"
+                            ? t("Submitting…")
                             : draft.action === "handoff"
-                              ? "Derivar a atención humana"
-                              : "Rechazar sin guardar"}
+                              ? t("Hand off to a human")
+                              : t("Reject without saving")}
                         </Button>
                       </>
                     ) : draft.correcting ? (
                       <>
-                        <Field label="Categoría definitiva">
+                        <Field label={t("Final category")}>
                           <select
                             ref={correctionSelect}
                             value={draft.category}
@@ -729,14 +782,16 @@ export default function Triage() {
                           >
                             {data!.categories.map((category) => (
                               <option key={category} value={category}>
-                                {category}
+                                {t(categoryLabels[category])}
                               </option>
                             ))}
                           </select>
                         </Field>
                         <Field
-                          label="Motivo de la corrección"
-                          hint="Opcional. Esta nota se enviará con tu decisión."
+                          label={t("Correction reason")}
+                          hint={t(
+                            "Optional. This note will be sent with your decision.",
+                          )}
                         >
                           <textarea
                             value={draft.note}
@@ -759,7 +814,7 @@ export default function Triage() {
                             ) : (
                               <Check size={17} aria-hidden="true" />
                             )}
-                            {busy ? "Enviando…" : "Guardar corrección"}
+                            {busy ? t("Submitting…") : t("Save correction")}
                           </Button>
                           <Button
                             onClick={() =>
@@ -767,14 +822,14 @@ export default function Triage() {
                             }
                             disabled={busy}
                           >
-                            Cancelar
+                            {t("Cancel")}
                           </Button>
                         </div>
                       </>
                     ) : (
                       <>
                         <p className="triage-copy">
-                          ¿Es correcta la categoría propuesta?
+                          {t("Is the proposed category correct?")}
                         </p>
                         <div className="triage-actions">
                           <Button
@@ -787,7 +842,7 @@ export default function Triage() {
                             ) : (
                               <Check size={17} aria-hidden="true" />
                             )}
-                            {busy ? "Enviando…" : "Confirmar"}
+                            {busy ? t("Submitting…") : t("Confirm")}
                           </Button>
                           <Button
                             onClick={() =>
@@ -796,7 +851,7 @@ export default function Triage() {
                             disabled={busy}
                           >
                             <Pencil size={16} aria-hidden="true" />
-                            Corregir
+                            {t("Correct category")}
                           </Button>
                         </div>
                       </>
@@ -808,28 +863,39 @@ export default function Triage() {
                     <div>
                       <strong>
                         {selected.receipt
-                          ? "Decisión registrada"
-                          : "Decisión recibida"}
+                          ? t("Decision recorded")
+                          : t("Decision received")}
                       </strong>
                       <p>
                         {selected.confirmation?.approved === false
-                          ? "La decisión deriva o rechaza la solicitud sin escritura externa."
+                          ? t(
+                              "The ticket was handed off or rejected without writing to an external system.",
+                            )
                           : selected.receipt
-                            ? "El recibo guardado está disponible a continuación."
-                            : "Esperando el recibo guardado por el servidor."}
+                            ? t("The saved receipt is available below.")
+                            : t("Waiting for the server to save the receipt.")}
                       </p>
                       {selected.confirmation?.category && (
                         <p>
-                          Categoría definitiva: {selected.confirmation.category}
+                          {t("Final category: {category}", {
+                            category: t(
+                              categoryLabels[selected.confirmation.category],
+                            ),
+                          })}
                         </p>
                       )}
                       {selected.confirmation?.note && (
-                        <p>Nota: {selected.confirmation.note}</p>
+                        <p>
+                          {t("Note: {note}", {
+                            note: selected.confirmation.note,
+                          })}
+                        </p>
                       )}
                       {selected.review_actor && (
                         <p>
-                          Última decisión enviada por:{" "}
-                          {selected.review_actor.username}
+                          {t("Last decision submitted by: {name}", {
+                            name: selected.review_actor.username,
+                          })}
                         </p>
                       )}
                     </div>
@@ -837,8 +903,10 @@ export default function Triage() {
                 ) : (
                   <p className="triage-copy">
                     {terminalStatuses.has(selected.status)
-                      ? "Esta ejecución no tiene una revisión pendiente."
-                      : "La revisión estará disponible cuando el modelo termine de clasificar la solicitud."}
+                      ? t("This run is not awaiting review.")
+                      : t(
+                          "Review will be available after the model classifies the ticket.",
+                        )}
                   </p>
                 )}
               </Card>
@@ -850,14 +918,14 @@ export default function Triage() {
                     <FileText size={20} aria-hidden="true" />
                   </span>
                   <div>
-                    <span className="triage-eyebrow">RESULTADO PERSISTIDO</span>
+                    <span className="triage-eyebrow">{t("Stored result")}</span>
                     <h3>
                       {selected.receipt
-                        ? "Recibo guardado"
+                        ? t("Receipt saved")
                         : selected.classification_failure ||
                             selected.confirmation?.approved === false
-                          ? "Sin escritura externa"
-                          : "Recibo pendiente"}
+                          ? t("No external write")
+                          : t("Receipt pending")}
                     </h3>
                   </div>
                 </div>
@@ -866,19 +934,27 @@ export default function Triage() {
                     {Object.entries(selected.receipt).map(([key, value]) => (
                       <div key={key}>
                         <dt>
-                          {receiptLabels[key] ?? key.replaceAll("_", " ")}
+                          {receiptLabels[key]
+                            ? t(receiptLabels[key])
+                            : key.replaceAll("_", " ")}
                         </dt>
-                        <dd>{receiptValue(value)}</dd>
+                        <dd>{receiptValue(key, value, i18n)}</dd>
                       </div>
                     ))}
                   </dl>
                 ) : (
                   <p className="triage-copy">
                     {selected.classification_failure
-                      ? "La derivación manual se registra sin crear un recibo."
+                      ? t(
+                          "Manual handoff is recorded without creating a receipt.",
+                        )
                       : selected.confirmation?.approved === false
-                        ? "Esta decisión no autoriza el guardado en el destino."
-                        : "El recibo aparecerá aquí cuando el servidor complete y guarde la decisión."}
+                        ? t(
+                            "This decision does not authorize saving to the destination.",
+                          )
+                        : t(
+                            "The receipt appears when the server completes and saves the decision.",
+                          )}
                   </p>
                 )}
               </Card>
@@ -886,8 +962,9 @@ export default function Triage() {
           </div>
           {pollStopped && (
             <p className="triage-poll-note" role="status">
-              Se pausó la actualización automática. Pulsa «Actualizar» para
-              consultar el estado más reciente.
+              {t(
+                "Automatic refresh paused. Select Refresh to check the latest status.",
+              )}
             </p>
           )}
         </>

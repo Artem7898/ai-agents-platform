@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../lib/api";
+import { I18nProvider, useI18n, type Locale } from "../lib/i18n";
 import LocalAccount from "./LocalAccount";
 
 const mocks = vi.hoisted(() => ({
@@ -22,15 +23,25 @@ vi.mock("../lib/workspace", () => ({
 }));
 let container: HTMLDivElement;
 let root: Root;
+let setLocale: (locale: Locale) => void;
+
+function LocaleControl() {
+  setLocale = useI18n().setLocale;
+  return null;
+}
+
 async function render(
   mode: Parameters<typeof LocalAccount>[0]["mode"],
   path = "/account/register",
 ) {
   await act(async () => {
     root.render(
-      <MemoryRouter initialEntries={[path]}>
-        <LocalAccount mode={mode} />
-      </MemoryRouter>,
+      <I18nProvider initialLocale="es">
+        <LocaleControl />
+        <MemoryRouter initialEntries={[path]}>
+          <LocalAccount mode={mode} />
+        </MemoryRouter>
+      </I18nProvider>,
     );
   });
 }
@@ -65,6 +76,8 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  localStorage.removeItem("agentops.locale");
+  document.cookie = "agentops_locale=; Path=/console; Max-Age=0";
   vi.unstubAllGlobals();
 });
 
@@ -138,6 +151,35 @@ describe("local account onboarding", () => {
       "El token no es válido",
     );
     expect(container.textContent).not.toContain("Private-test-password-749!");
+  });
+  it("updates open forms and errors when the language changes without discarding inputs", async () => {
+    vi.mocked(api).mockRejectedValue(
+      new ApiError(400, "Invalid or expired token"),
+    );
+    await render("reset-confirm");
+    await fill(0, "same-local-token");
+    await fill(1, "Private-test-password-749!");
+    await act(async () => setLocale("en"));
+    expect(container.querySelector("h1")?.textContent).toBe(
+      "Choose a new password",
+    );
+    expect(container.querySelector("input")?.value).toBe("same-local-token");
+    expect(
+      container.querySelector<HTMLInputElement>('input[type="password"]')
+        ?.value,
+    ).toBe("Private-test-password-749!");
+
+    await submit();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "The token is invalid, expired or already used.",
+    );
+    await act(async () => setLocale("ru"));
+    expect(container.querySelector("h1")?.textContent).toBe(
+      "Задать новый пароль",
+    );
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Токен недействителен, просрочен или уже использован.",
+    );
   });
   it("requires sign-in before accepting an invitation", async () => {
     await render("invitation");

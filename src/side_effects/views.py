@@ -1,12 +1,15 @@
 """A standalone review surface with explicit snapshots and verified feedback."""
 
+from urllib.parse import urlencode
 from uuid import UUID
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
-from django.http import Http404, HttpResponseRedirect
+from django.http import Http404, HttpResponseBadRequest, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, render
+from django.urls import reverse
 from django.utils import timezone
+from django.utils.cache import patch_vary_headers
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_http_methods
@@ -25,9 +28,17 @@ from .api import (
     require_personal_workspace,
 )
 from .models import HumanDecision
+from .review_copy import (
+    DEFAULT_LOCALE,
+    LANGUAGE_OPTIONS,
+    LOCALE_COOKIE,
+    is_supported_locale,
+    operation_label,
+    page_copy,
+)
 
 
-def _decision_notice(request, operation):
+def _decision_notice(request, operation, copy):
     """A URL flag is not evidence that an action was recorded or queued."""
     raw = request.GET.get("decision_id")
     if not raw or operation is None:
@@ -45,24 +56,66 @@ def _decision_notice(request, operation):
     if decision is None:
         return None
     if decision.result == "held":
-        return (
-            "Удержание сохранено. Новые попытки платформы остановлены, пока операция удерживается. "
-            "Внешний результат может оставаться неизвестным."
-        )
+        return copy["decision_held"]
     if decision.result == "queued" and operation.pending_decision_id == decision.pk:
-        return (
-            "Решение записано и ожидает проверки worker. "
-            "Нажатие кнопки само по себе не отправляет письмо."
-        )
+        return copy["decision_queued"]
     outcome = HumanDecision.objects.filter(request_id=decision.pk).first()
     result = outcome.result if outcome else decision.result
     if result == "denied":
-        return "Решение обработано: повтор не разрешён текущей политикой или полномочиями."
+        return copy["decision_denied"]
     if result == "superseded":
-        return "Решение заменено новыми доказательствами или более поздним решением."
+        return copy["decision_superseded"]
     if result == "stale":
-        return "Решение не применено: его версия состояния устарела."
-    return "Решение сохранено. Проверьте актуальное состояние операции ниже."
+        return copy["decision_stale"]
+    return copy["decision_saved"]
+
+
+def _is_bounded_form(request):
+    if request.content_type not in {"application/x-www-form-urlencoded", "multipart/form-data"}:
+        return False
+    try:
+        return 0 <= int(request.META.get("CONTENT_LENGTH", "0") or "0") <= 8192
+    except ValueError:
+        return False
+
+
+def _locale_query(operation_id, decision_id):
+    """Keep only the identifiers understood by the review page."""
+    try:
+        query = {"operation_id": str(UUID(operation_id or ""))}
+    except ValueError:
+        return {}
+    try:
+        query["decision_id"] = str(UUID(decision_id or ""))
+    except ValueError:
+        pass
+    return query
+
+
+def _change_locale(request, locale, copy):
+    requested = request.POST.get("locale", "")
+    if not is_supported_locale(requested):
+        return _headers(
+            HttpResponseBadRequest(copy["invalid_locale"], content_type="text/plain"), locale
+        )
+    target = reverse("external-operation-review-console")
+    query = _locale_query(request.POST.get("operation_id"), request.POST.get("decision_id"))
+    response = HttpResponseRedirect(f"{target}?{urlencode(query)}" if query else target)
+    response.set_cookie(
+        LOCALE_COOKIE,
+        requested,
+        max_age=31_536_000,
+        path="/console",
+        secure=request.is_secure(),
+        samesite="Lax",
+    )
+    return _headers(response, requested)
+
+
+def _localized_row(locale, row):
+    row["state_label"] = operation_label(locale, row["state_label"])
+    row["next_step"] = operation_label(locale, row["next_step"])
+    return row
 
 
 @never_cache
@@ -71,9 +124,26 @@ def _decision_notice(request, operation):
 def review_console(request):
     if not getattr(settings, "SIDE_EFFECTS_ENABLED", False):
         raise Http404
+    locale = request.COOKIES.get(LOCALE_COOKIE, DEFAULT_LOCALE)
+    if not is_supported_locale(locale):
+        locale = DEFAULT_LOCALE
+    copy = page_copy(locale)
+    bounded_post = request.method == "POST" and _is_bounded_form(request)
+    if bounded_post and request.POST.get("ui_action") == "locale":
+        return _change_locale(request, locale, copy)
+    context = {
+        "copy": copy,
+        "languages": LANGUAGE_OPTIONS,
+        "locale": locale,
+        "locale_query": _locale_query(
+            request.GET.get("operation_id"), request.GET.get("decision_id")
+        ),
+    }
     if not request.user.is_authenticated or not request.user.is_active:
-        response = render(request, "side_effects/review.html", {"signed_out": True}, status=401)
-        return _headers(response)
+        response = render(
+            request, "side_effects/review.html", {**context, "signed_out": True}, status=401
+        )
+        return _headers(response, locale)
     try:
         require_personal_workspace(request)
     except (APIException, ValueError):
@@ -87,11 +157,7 @@ def review_console(request):
     form_decision = ""
     if request.method == "POST":
         try:
-            if (
-                request.content_type
-                not in {"application/x-www-form-urlencoded", "multipart/form-data"}
-                or int(request.META.get("CONTENT_LENGTH", "0") or "0") > 8192
-            ):
+            if not bounded_post:
                 raise ValueError
             form_reason = request.POST.get("reason", "")[:512]
             form_decision = request.POST.get("decision", "")
@@ -111,36 +177,29 @@ def review_console(request):
                 return _headers(
                     HttpResponseRedirect(
                         f"/console/side-effects/?operation_id={selected}&decision_id={decision.pk}"
-                    )
+                    ),
+                    locale,
                 )
-            error, status = "Решение отклонено текущей политикой или состоянием операции.", 409
+            error, status = copy["error_denied"], 409
         except (ValidationError, ValueError):
-            error, status = (
-                "Проверьте команду и версию состояния. Введённый текст сохранён в форме.",
-                422,
-            )
+            error, status = copy["error_invalid"], 422
         except PermissionDenied:
-            error, status = (
-                "Для решений требуется роль проверяющего. Обратитесь к администратору.",
-                403,
-            )
+            error, status = copy["error_permission"], 403
         except (NotFound, Http404):
             raise Http404 from None
         except CommandError as exc:
             status = exc.status_code
-            error = (
-                "Состояние изменилось. Ниже показаны свежие данные. "
-                "Проверьте их и явно выберите действие ещё раз; введённый текст сохранён."
-                if status == 409
-                else "Команда не принята. Введённый текст сохранён в форме."
-            )
+            error = copy["error_stale" if status == 409 else "error_rejected"]
     elif request.GET.get("operation_id"):
         try:
             selected = UUID(request.GET["operation_id"])
         except ValueError:
             raise Http404 from None
     query = operations_for(request.user)
-    rows = [operation_row(row) for row in query.order_by("-created_at", "-pk")[:100]]
+    rows = [
+        _localized_row(locale, operation_row(row))
+        for row in query.order_by("-created_at", "-pk")[:100]
+    ]
     model = None
     operation = None
     if selected:
@@ -148,7 +207,14 @@ def review_console(request):
     elif rows:
         model = query.get(pk=rows[0]["id"])
     if model is not None:
-        operation = operation_detail(model)
+        operation = _localized_row(locale, operation_detail(model))
+        for event in operation["transitions"]:
+            event["reason_label"] = operation_label(locale, event["reason_label"])
+        for option in operation["review_options"]:
+            option["label"] = operation_label(locale, option["label"])
+            option["explanation"] = operation_label(locale, option["explanation"])
+    if request.method == "POST" and selected:
+        context["locale_query"] = {"operation_id": str(selected)}
     can_review = request.user.has_perm(REVIEW_PERMISSION)
     options = operation["review_options"] if operation else []
     # A stale submission never silently changes the requested action. Keep its
@@ -165,13 +231,14 @@ def review_console(request):
         request,
         "side_effects/review.html",
         {
+            **context,
             "rows": rows,
             "operation": operation,
             "metrics": metrics_for(request.user),
             "can_review": can_review,
             "reviewable": any(option["enabled"] for option in options),
             "error": error,
-            "notice": _decision_notice(request, model) if request.method == "GET" else None,
+            "notice": _decision_notice(request, model, copy) if request.method == "GET" else None,
             "list_truncated": query.count() > 100,
             "rendered_at": rendered_at,
             "refresh_url": f"?operation_id={model.pk}" if model else "/console/side-effects/",
@@ -181,13 +248,15 @@ def review_console(request):
         },
         status=status,
     )
-    return _headers(response)
+    return _headers(response, locale)
 
 
-def _headers(response):
+def _headers(response, locale):
     response["Content-Security-Policy"] = (
         "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; "
         "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     )
+    response["Content-Language"] = locale
     response["Referrer-Policy"] = "same-origin"
+    patch_vary_headers(response, ("Cookie",))
     return response

@@ -12,6 +12,7 @@ import { useTrial } from "./trial";
 import { useNavigate } from "react-router-dom";
 import { ArrowUpRight, Play } from "lucide-react";
 import { api, ApiError } from "./api";
+import { useI18n } from "./i18n";
 import type { Paginated, Workflow } from "./types";
 import {
   Button,
@@ -26,6 +27,7 @@ const RunDialogContext = createContext<{
   open: (workflowId?: string) => void;
 } | null>(null);
 export function NewRunProvider({ children }: { children: ReactNode }) {
+  const { t } = useI18n();
   const navigate = useNavigate();
   const { workspace, can } = useWorkspace();
   const { status: trial } = useTrial();
@@ -135,14 +137,15 @@ export function NewRunProvider({ children }: { children: ReactNode }) {
       {children}
       {visible && (
         <Modal
-          title="Start a new run"
+          title={t("Start a new run")}
           onClose={() => {
             if (!busy) setVisible(false);
           }}
         >
           <p className="modal-description">
-            Run a saved workflow with a new input. Execution starts when a
-            worker picks up the command.
+            {t(
+              "Run a saved workflow with a new input. Execution starts when a worker picks up the command.",
+            )}
           </p>
           {loading ? (
             <div className="loading-block">
@@ -151,8 +154,10 @@ export function NewRunProvider({ children }: { children: ReactNode }) {
           ) : workflows.length === 0 ? (
             <EmptyState
               icon={Play}
-              title="Create your first workflow"
-              description="A saved workflow is needed before starting a run."
+              title={t("Create your first workflow")}
+              description={t(
+                "A saved workflow is needed before starting a run.",
+              )}
               action={
                 <Button
                   variant="primary"
@@ -161,7 +166,7 @@ export function NewRunProvider({ children }: { children: ReactNode }) {
                     navigate("/workflows");
                   }}
                 >
-                  Open workflow builder <ArrowUpRight size={16} />
+                  {t("Open workflow builder")} <ArrowUpRight size={16} />
                 </Button>
               }
             />
@@ -170,19 +175,19 @@ export function NewRunProvider({ children }: { children: ReactNode }) {
               <ErrorNotice message={error} />
               {unknown && (
                 <div className="notice">
-                  The response was interrupted. Retrying sends the same command
-                  safely. You can also check Runs before starting another
-                  request.
+                  {t(
+                    "The response was interrupted. Retrying sends the same command safely. You can also check Runs before starting another request.",
+                  )}
                 </div>
               )}
-              <Field label="Workflow">
+              <Field label={t("Workflow")}>
                 <select
                   value={selected}
                   onChange={(event) => setSelected(event.target.value)}
                   disabled={busy || unknown}
                   required
                 >
-                  <option value="">Select a workflow</option>
+                  <option value="">{t("Select a workflow")}</option>
                   {workflows.map((workflow) => (
                     <option value={workflow.id} key={workflow.id}>
                       {workflow.name} · v{workflow.version}
@@ -191,8 +196,10 @@ export function NewRunProvider({ children }: { children: ReactNode }) {
                 </select>
               </Field>
               <Field
-                label="Input JSON"
-                hint="Only a JSON object is accepted. Keep API keys and credentials out of workflow inputs."
+                label={t("Input JSON")}
+                hint={t(
+                  "Only a JSON object is accepted. Keep API keys and credentials out of workflow inputs.",
+                )}
               >
                 <textarea
                   className="code-input"
@@ -205,11 +212,11 @@ export function NewRunProvider({ children }: { children: ReactNode }) {
               </Field>
               <div className="modal-actions">
                 <Button disabled={busy} onClick={() => setVisible(false)}>
-                  Cancel
+                  {t("Cancel")}
                 </Button>
                 <Button variant="primary" type="submit" disabled={busy}>
                   {busy ? <Spinner /> : <Play size={16} />}
-                  {unknown ? "Retry request" : "Start run"}
+                  {t(unknown ? "Retry request" : "Start run")}
                 </Button>
               </div>
             </form>

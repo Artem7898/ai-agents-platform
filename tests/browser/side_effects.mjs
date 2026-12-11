@@ -32,6 +32,19 @@ try {
   const first = await context.newPage();
   const stale = await context.newPage();
   const url = `${config.base_url}/console/side-effects/?operation_id=${config.operation_id}`;
+  const initial = await first.goto(url);
+  assert.equal(initial.headers()["content-language"], "en");
+  await first.getByLabel("Language", { exact: true }).selectOption("es");
+  await first.getByRole("button", { name: "Apply language" }).click();
+  await first.getByRole("heading", { name: "Operaciones externas", exact: true }).waitFor();
+  assert.equal(first.url(), url);
+  assert.equal(await first.locator("html").getAttribute("lang"), "es");
+  await first.reload();
+  await first.getByRole("heading", { name: "Operaciones externas", exact: true }).waitFor();
+  await first.getByLabel("Idioma", { exact: true }).selectOption("ru");
+  await first.getByRole("button", { name: "Aplicar idioma" }).click();
+  await first.getByRole("heading", { name: "Внешние операции", exact: true }).waitFor();
+  assert.equal(await first.locator("html").getAttribute("lang"), "ru");
   for (const page of [first, stale]) {
     const response = await page.goto(`${url}&queued=1`);
     assert.equal(response.status(), 200);
@@ -43,7 +56,7 @@ try {
       !(await page.locator("body").innerText()).includes(config.full_recipient),
     );
     assert.ok(
-      await page.locator('input[name="csrfmiddlewaretoken"]').inputValue(),
+      await page.locator('form:has(#decision) input[name="csrfmiddlewaretoken"]').inputValue(),
     );
     assert.equal(await page.getByRole("status").count(), 0);
     assert.equal(
@@ -134,6 +147,7 @@ try {
       forged_flash_ignored: true,
       reason_preserved_on_stale: true,
       hold_feedback_verified: true,
+      preferred_language_persisted: true,
     }),
   );
 } finally {

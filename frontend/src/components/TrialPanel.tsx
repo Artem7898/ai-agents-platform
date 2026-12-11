@@ -3,22 +3,23 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Clock3, RefreshCw } from "lucide-react";
 import { api } from "../lib/api";
+import { useI18n } from "../lib/i18n";
 import { useTrial } from "../lib/trial";
 import { useWorkspace } from "../lib/workspace";
 import { Badge, Button, Card, ErrorNotice, Spinner } from "./ui";
 import "../pages/saas.css";
 
-function remaining(endsAt: string | null, now: number) {
-  if (!endsAt) return "14 días desde la activación";
-  const minutes = Math.max(
-    0,
-    Math.min(14 * 24 * 60, Math.ceil((Date.parse(endsAt) - now) / 60_000)),
-  );
-  return minutes
-    ? `${Math.floor(minutes / 1440)}d ${Math.floor((minutes % 1440) / 60)}h ${minutes % 60}m restantes`
-    : "Prueba finalizada";
-}
+const trialStateLabels = {
+  not_started: "Trial not started",
+  active: "Trial active",
+  expired: "Trial expired",
+  exhausted: "Trial limit reached",
+  paid: "Paid access",
+  legacy: "Legacy access",
+};
+
 export function TrialPanel() {
+  const { t, locale } = useI18n();
   const { enabled, workspace } = useWorkspace();
   const { status, loading, error, refresh } = useTrial();
   const [now, setNow] = useState(Date.now());
@@ -31,6 +32,31 @@ export function TrialPanel() {
   }, [status?.ends_at]);
   if (!enabled || !workspace || workspace.enrollment_mode !== "managed")
     return null;
+  const numbers = new Intl.NumberFormat(locale);
+  const currency = new Intl.NumberFormat(locale, {
+    style: "currency",
+    currency: "USD",
+  });
+  const formatDuration = (value: number, unit: "day" | "hour" | "minute") =>
+    new Intl.NumberFormat(locale, {
+      style: "unit",
+      unit,
+      unitDisplay: "narrow",
+    }).format(value);
+  function remaining(endsAt: string | null) {
+    if (!endsAt) return t("14 days from activation");
+    const minutes = Math.max(
+      0,
+      Math.min(14 * 24 * 60, Math.ceil((Date.parse(endsAt) - now) / 60_000)),
+    );
+    return minutes
+      ? t("{days} {hours} {minutes} remaining", {
+          days: formatDuration(Math.floor(minutes / 1440), "day"),
+          hours: formatDuration(Math.floor((minutes % 1440) / 60), "hour"),
+          minutes: formatDuration(minutes % 60, "minute"),
+        })
+      : t("Trial expired");
+  }
   const start = async () => {
     setBusy(true);
     setActionError("");
@@ -52,19 +78,19 @@ export function TrialPanel() {
   }[] = status
     ? [
         {
-          label: "Ejecuciones aceptadas",
+          label: "Accepted runs",
           used: status.usage.runs,
           reserved: 0,
           limit: status.limits.runs,
         },
         {
-          label: "Intentos físicos del modelo",
+          label: "Model request attempts",
           used: status.usage.calls,
           reserved: status.usage.reserved_calls,
           limit: status.limits.calls,
         },
         {
-          label: "Tokens declarados",
+          label: "Reported tokens",
           used: status.usage.tokens,
           reserved: status.usage.reserved_tokens,
           limit: status.limits.tokens,
@@ -77,7 +103,7 @@ export function TrialPanel() {
     status.usage.reserved_platform_cost_minor !== undefined
   )
     quotas.push({
-      label: "Presupuesto de modelos de la plataforma",
+      label: "Platform model budget",
       used: status.usage.platform_cost_minor,
       reserved: status.usage.reserved_platform_cost_minor,
       limit: status.limits.platform_cost_minor,
@@ -87,31 +113,26 @@ export function TrialPanel() {
     <Card className="saas-card">
       <div className="saas-card-header">
         <div>
-          <h2>Prueba y acceso de ejecución</h2>
+          <h2>{t("Trial and execution access")}</h2>
           <p>
             <Clock3 size={15} />{" "}
             {status?.state === "paid"
-              ? "Acceso financiado vigente"
-              : remaining(status?.ends_at ?? null, now)}
+              ? t("Paid access is active")
+              : remaining(status?.ends_at ?? null)}
           </p>
         </div>
         <div className="saas-actions">
           {status && (
             <Badge status={workspace.active ? status.state : "canceled"}>
-              {workspace.active
-                ? {
-                    not_started: "Sin activar",
-                    active: "Activa",
-                    expired: "Finalizada",
-                    exhausted: "Límite agotado",
-                    paid: "Acceso financiado",
-                    legacy: "Anterior",
-                  }[status.state]
-                : "Espacio cerrado"}
+              {t(
+                workspace.active
+                  ? trialStateLabels[status.state]
+                  : "Workspace closed",
+              )}
             </Badge>
           )}
           <Button
-            aria-label="Actualizar acceso de prueba"
+            aria-label={t("Refresh trial access")}
             disabled={loading || busy}
             onClick={() => refresh()}
           >
@@ -126,30 +147,29 @@ export function TrialPanel() {
         <>
           {status.ends_at && (
             <p className="muted">
-              Finaliza {new Date(status.ends_at).toLocaleString()} · el servidor
-              aplica el plazo UTC
+              {t("Ends {date} · the server enforces the UTC deadline", {
+                date: new Date(status.ends_at).toLocaleString(locale),
+              })}
             </p>
           )}
-          {status.reason && <p role="status">{saasReason(status.reason)}</p>}
+          {status.reason && <p role="status">{t(saasReason(status.reason))}</p>}
           <dl className="saas-quota-grid">
             {quotas.map((quota) => {
               const format = (value: number) =>
                 quota.money
-                  ? new Intl.NumberFormat(undefined, {
-                      style: "currency",
-                      currency: "USD",
-                    }).format(value / 100)
-                  : new Intl.NumberFormat().format(value);
+                  ? currency.format(value / 100)
+                  : numbers.format(value);
               return (
                 <div className="saas-quota" key={quota.label}>
-                  <dt>{quota.label}</dt>
+                  <dt>{t(quota.label)}</dt>
                   <dd>
                     {format(quota.used)} / {format(quota.limit)}
                   </dd>
                   {quota.reserved > 0 && (
                     <small>
-                      {format(quota.reserved)} reservados, incluido el uso sin
-                      resolver
+                      {t("Reserved, including unresolved usage: {amount}", {
+                        amount: format(quota.reserved),
+                      })}
                     </small>
                   )}
                 </div>
@@ -157,34 +177,43 @@ export function TrialPanel() {
             })}
           </dl>
           <p className="muted">
-            Hasta {status.limits.members} miembros
+            {t("Members allowed: {count}", {
+              count: numbers.format(status.limits.members),
+            })}
             {status.limits.workflows
-              ? ` · ${status.limits.workflows} definición de workflow`
-              : ""}{" "}
-            · {status.limits.concurrent_commands} comando en ejecución a la vez.
-            Esperar a una persona no ocupa un turno de ejecución.
+              ? ` · ${t("Workflow definitions: {count}", { count: numbers.format(status.limits.workflows) })}`
+              : ""}
+            {" · "}
+            {t(
+              "Concurrent commands: {count}. Waiting for human input does not occupy an execution slot.",
+              {
+                count: numbers.format(status.limits.concurrent_commands),
+              },
+            )}
           </p>
           <p className="saas-local-notice">
-            El propietario de la clave paga los cargos del proveedor BYOK por
-            separado. Se mantienen los límites de peticiones y tokens de la
-            plataforma. Este piloto local no cobra tarjetas ni envía correo.
+            {t(
+              "The key owner pays BYOK provider charges separately. Platform request and token limits still apply. This local pilot does not charge cards or send email.",
+            )}
           </p>
           {status.can_start && workspace.role === "owner" && (
             <Button variant="primary" onClick={start} disabled={busy}>
-              {busy ? <Spinner /> : "Activar prueba de 14 días"}
+              {busy ? <Spinner /> : t("Start the 14-day trial")}
             </Button>
           )}
           {(!workspace.active || !status.can_execute) && !status.can_start && (
             <p className="saas-scope-notice">
-              La ejecución está en pausa. Se conservan los procesos y las
-              aprobaciones. Restaura el acceso antes de reanudar la misma
-              ejecución.
+              {t(
+                "Execution is paused. Runs and approvals are preserved. Restore access to resume the same run.",
+              )}
             </p>
           )}
           <div className="saas-actions">
-            <Link to="/workspace">Espacio y miembros</Link>
+            <Link to="/workspace">{t("Workspace and members")}</Link>
             <small className="muted">
-              Política {status.policy_version} · verificación local
+              {t("Policy {version} · local verification", {
+                version: status.policy_version,
+              })}
             </small>
           </div>
         </>
