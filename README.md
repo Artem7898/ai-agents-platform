@@ -65,6 +65,30 @@ The optional [external-operation ledger](docs/side-effects.md) records logical i
 
 [Recovery Safety + Independent Evidence + Human-Centered UX audit](docs/audits/recovery-evidence-ux.md) separates existing functionality, completed gaps and deferred real-provider work. The optional path adds a versioned transition journal, fresh-proof collector/offline verifier, clearer operator review and read-only overdue monitoring. [Reproduce the local proof](docs/recovery-evidence-demo.md); it checks a separate synthetic receiver and does not certify real email delivery.
 
+## Independent Evidence Review
+
+AI Agents Platform has a publicly available, limited
+independent evidence integrity review conducted by
+BeyondGlobal / 0XCON under Operation OPEN PROOF.
+
+**Assessment classification:**
+LIMITED DOCUMENTATION REVIEW — RECOVERY NOT
+INDEPENDENTLY TESTED
+
+The review independently verified published SHA-256
+commitments, evidence provenance references, and a
+digest-only negative control.
+
+It did not independently reproduce worker crash recovery,
+execute the upstream semantic verifier, or assess real
+provider exactly-once guarantees or production security.
+
+[View the pinned OPEN PROOF evidence release](https://github.com/Kushmanmb/0xcon-public-evidence/tree/91d6a6c22d69c0a82e5f275266bfd5bc85c28e13c23faa3e912fa247b9dd80e7/ai-agents-platform)
+
+Independent reviewer: BeyondGlobal / 0XCON
+
+Publication: December 2026
+
 ## Local setup
 
 Install [uv](https://docs.astral.sh/uv/), Node.js 24 and Docker with Compose, then:
