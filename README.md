@@ -23,6 +23,20 @@ acceptance checks documented in the roadmap audit.
 
 The [AgentOps console](docs/console.md) at `/console/` uses Django sessions for the dashboard, agent and workflow management, run inspection and billing views. Build the frontend before serving the console, or use the application Docker build. Choose **English**, **Español** or **Русский** at sign-in or in the header. The browser remembers this preference. Switching the interface language leaves ticket text and prompts unchanged.
 
+## Start Testing in 2 Minutes
+
+With Python 3.12 installed, run the offline verifier from the root of your checkout or the extracted repository ZIP. It uses Python's standard library and runs without Docker, a database, or API keys. [Download the repository ZIP](https://github.com/Artem7898/ai-agents-platform/archive/refs/heads/main.zip)
+
+```sh
+python3 -I scripts/verify_effects_evidence.py docs/evidence/recovery-audit/bundle --expected-manifest-sha256 8d2331a30c26f2099e121eb4c8421c09046529650d65b2401f0bdcd7c72248e2
+```
+
+On Windows, use `py -3.12` in place of `python3`. A successful check prints `"verified": true` and `"cases": 5`. The verifier checks the integrity and consistency of the published synthetic recovery evidence. To run a fresh crash and recovery scenario, follow the [reproduction guide](docs/recovery-evidence-demo.md).
+
+If the check fails, include your OS, Python version, commit or download URL, exact command, exit code, and output with sensitive details removed. [Report a verifier bug](https://github.com/Artem7898/ai-agents-platform/issues/new)
+
+For suspected vulnerabilities, use the private reporting channel in the [security policy](SECURITY.md#reporting-a-vulnerability).
+
 ## Choose a local scenario
 
 | Scenario | Scope and limits |
