@@ -41,6 +41,7 @@ For suspected vulnerabilities, use the private reporting channel in the [securit
 
 | Scenario | Scope and limits |
 | --- | --- |
+| [Browser sandbox](docs/console.md#browser-sandbox) | Open the host’s sandbox URL, create a temporary test account, run a synthetic workflow and check why a retry is blocked after a lost response. Testers need no installation or API keys. |
 | [Standard setup](#local-setup) | Start PostgreSQL, web and a separate worker. Sign in with an existing Django account. The example environment disables self-registration, billing, triage demos, local helpdesk intake, commercial triage and external operations. |
 | [Local onboarding](docs/local-saas.md) | A development-only mode uses an encrypted local outbox for confirmation. It sends no email. A verified workspace owner explicitly starts the 14-day trial. Trial limits apply even when billing is off. |
 | [Ticket triage](#ticket-triage-demo) | The meeting script prepares a local operator and fictional tickets. Keep demo receipts separate from evidence of delivery to a customer's system. |

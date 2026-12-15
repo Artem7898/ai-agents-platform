@@ -17,6 +17,7 @@ x-app: &app
     DJANGO_SETTINGS_MODULE: config.settings.prod_compose
     APP_IMAGE_REF: ${APP_IMAGE:?}
     APP_RELEASE_SHA: ${APP_RELEASE_SHA:-}
+    APP_DEPLOYED_AT: ${APP_DEPLOYED_AT:-}
     SECRET_KEY: ${SECRET_KEY:?Set a securely generated production SECRET_KEY}
     DATABASE_URL: ${APP_DATABASE_URL:?Set the restricted application DATABASE_URL with TLS}
     REDIS_URL: ${REDIS_URL:?Set the authenticated Redis TLS URL}

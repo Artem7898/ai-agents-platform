@@ -2,6 +2,7 @@
 
 import json
 import uuid
+from importlib.metadata import version
 from io import BytesIO
 
 import pytest
@@ -70,6 +71,23 @@ def test_browser_login_rotates_csrf_uses_httponly_session_and_mints_no_api_token
     assert post(client, "/console/api/logout/", {}, csrf).status_code == 403
     assert post(client, "/console/api/logout/", {}, body["csrf_token"]).status_code == 200
     assert client.get("/console/api/agents/").status_code == 401
+
+
+def test_build_info_is_available_only_after_signing_in(account, monkeypatch):
+    monkeypatch.setenv("APP_RELEASE_SHA", "a" * 40)
+    monkeypatch.setenv("APP_DEPLOYED_AT", "2026-12-11T15:30:00Z")
+    client = Client()
+
+    assert client.get("/console/api/session/").json()["build_info"] is None
+    client.force_login(account)
+    response = client.get("/console/api/session/")
+
+    assert "no-store" in response["Cache-Control"]
+    assert response.json()["build_info"] == {
+        "git_sha": "a" * 40,
+        "version": version("ai-agents-platform"),
+        "deployed_at": "2026-12-11T15:30:00Z",
+    }
 
 
 @pytest.mark.parametrize("is_staff", [False, True])

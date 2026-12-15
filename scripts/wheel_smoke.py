@@ -58,6 +58,7 @@ def main() -> None:
                 "<= set(get_commands()), 'Recovery verification commands missing'; "
                 "from django.template.loader import get_template; "
                 "get_template('side_effects/review.html'); "
+                "get_template('sandbox/index.html'); "
                 "from src.agents.tool_registry import ToolRegistry; "
                 "assert not any(s.name == 'record_demo_email_intent' "
                 "for s in ToolRegistry.get_specs()), 'Opt-in tool enabled by default'; "

@@ -1,0 +1,710 @@
+{% load tz %}
+<!doctype html>
+<html lang="{{ locale }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="color-scheme" content="light">
+  <title>{{ copy.page_title }} · AgentOps</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #19182c;
+      --text: #36374a;
+      --muted: #555669;
+      --page: #f7f8fc;
+      --panel: #fff;
+      --line: #dfe2ec;
+      --indigo: #4338ca;
+      --indigo-deep: #3529a8;
+      --indigo-light: #eceaff;
+      --violet-line: #d8d3fe;
+      --complete: #116344;
+      --complete-bg: #e6f6ee;
+      --hold: #795019;
+      --hold-bg: #fff2d9;
+      --danger: #8b302c;
+      --danger-bg: #fef1ef;
+      --radius: 1rem;
+      --shadow: 0 1px 2px rgb(23 25 53 / .038), 0 7px 22px rgb(23 25 53 / .035);
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--page);
+      font: 1rem / 1.55 system-ui, sans-serif;
+    }
+    p, h1, h2, h3, ol, dl, dd { margin: 0; }
+    a { color: var(--indigo); }
+    :focus-visible {
+      outline: 3px solid var(--indigo);
+      outline-offset: 3px;
+    }
+    code, time, .numeric {
+      font-variant-numeric: tabular-nums;
+    }
+    code {
+      font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+      overflow-wrap: anywhere;
+    }
+    .screen-reader {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+    }
+    .skip-link {
+      position: absolute;
+      z-index: 1;
+      inset: .5rem auto auto .5rem;
+      padding: .6rem .85rem;
+      border-radius: .5rem;
+      background: var(--panel);
+      transform: translateY(-150%);
+    }
+    .skip-link:focus { transform: none; }
+    .container {
+      width: min(100% - 4rem, 74rem);
+      margin-inline: auto;
+    }
+    .topbar {
+      background: var(--panel);
+      border-bottom: 1px solid var(--line);
+    }
+    .topbar-inner {
+      display: flex;
+      min-height: 4.375rem;
+      align-items: center;
+      justify-content: space-between;
+      gap: .75rem 1.25rem;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: .65rem;
+      font-size: 1.08rem;
+      font-weight: 750;
+      letter-spacing: -.035em;
+    }
+    .brand-mark {
+      display: grid;
+      place-items: center;
+      width: 2.1rem;
+      height: 2.1rem;
+      border-radius: .65rem;
+      background: var(--indigo);
+      color: #fff;
+      font-family: ui-monospace, monospace;
+      font-size: .87rem;
+      letter-spacing: -.14em;
+      padding-inline-end: .11rem;
+    }
+    .topbar-actions, .language-links {
+      display: flex;
+      align-items: center;
+      gap: .5rem;
+    }
+    .language-links {
+      padding: .23rem;
+      gap: .2rem;
+      border: 1px solid var(--line);
+      border-radius: .7rem;
+      background: var(--page);
+    }
+    .language-links a {
+      padding: .35rem .64rem;
+      border-radius: .46rem;
+      color: var(--text);
+      text-decoration: none;
+      font-size: .82rem;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+    .language-links a:hover { background: var(--panel); }
+    .language-links a[aria-current] {
+      color: var(--indigo-deep);
+      background: var(--indigo-light);
+    }
+    main { padding-block: 2.8rem 2rem; }
+    .hero {
+      display: grid;
+      grid-template-columns: 1fr minmax(13rem, 18rem);
+      align-items: end;
+      gap: 1.15rem 2rem;
+      margin-block-end: 1.7rem;
+    }
+    .environment {
+      display: inline-flex;
+      align-items: center;
+      gap: .45rem;
+      border: 1px solid var(--violet-line);
+      border-radius: 999px;
+      background: var(--indigo-light);
+      color: var(--indigo-deep);
+      padding: .24rem .62rem;
+      font-size: .8rem;
+      font-weight: 690;
+    }
+    .environment::before {
+      content: "";
+      width: .43rem;
+      height: .43rem;
+      border-radius: 50%;
+      background: var(--indigo);
+    }
+    h1 {
+      margin-block: .7rem .55rem;
+      font-size: clamp(2rem, 4vw, 3.35rem);
+      line-height: 1.1;
+      letter-spacing: -.055em;
+      overflow-wrap: anywhere;
+    }
+    .hero p {
+      max-width: 43rem;
+      color: var(--muted);
+      font-size: 1.06rem;
+    }
+    .scope {
+      align-self: end;
+      border-inline-start: 2px solid var(--violet-line);
+      padding-inline-start: .9rem;
+      color: var(--muted);
+      font-size: .87rem;
+    }
+    .error {
+      margin-block-end: 1.15rem;
+      padding: .8rem 1rem;
+      border: 1px solid #f0c4bf;
+      border-radius: .75rem;
+      background: var(--danger-bg);
+      color: var(--danger);
+    }
+    .overview {
+      display: grid;
+      grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+      gap: 1.05rem;
+      align-items: start;
+    }
+    .card {
+      min-width: 0;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--panel);
+      box-shadow: var(--shadow);
+    }
+    .card-heading {
+      padding: 1.2rem 1.35rem 1.02rem;
+    }
+    .card-heading h2 {
+      font-size: 1.17rem;
+      letter-spacing: -.025em;
+    }
+    .card-heading p {
+      margin-block-start: .2rem;
+      color: var(--muted);
+      font-size: .89rem;
+    }
+    .steps {
+      list-style: none;
+      padding: 0 1.35rem 1.15rem;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: .45rem;
+      color: var(--muted);
+    }
+    .steps li {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: .38rem;
+      min-width: 0;
+      color: var(--muted);
+      font-size: .79rem;
+      font-weight: 640;
+      line-height: 1.35;
+      overflow-wrap: anywhere;
+    }
+    .steps li:not(:last-child)::after {
+      position: absolute;
+      content: "";
+      height: 1px;
+      background: var(--line);
+      inset: .8rem 0 auto 2rem;
+    }
+    .step-number {
+      display: grid;
+      place-items: center;
+      width: 1.65rem;
+      height: 1.65rem;
+      border-radius: 50%;
+      background: var(--page);
+      border: 1px solid var(--line);
+      font-size: .75rem;
+      font-weight: 760;
+    }
+    .steps [aria-current] { color: var(--indigo-deep); }
+    .steps [aria-current] .step-number {
+      background: var(--indigo);
+      border-color: var(--indigo);
+      color: #fff;
+    }
+    .steps .done .step-number {
+      background: var(--complete-bg);
+      border-color: var(--complete-bg);
+      color: var(--complete);
+    }
+    .action-area {
+      margin: 0 .8rem .8rem;
+      padding: 1.15rem 1.2rem 1.24rem;
+      border: 1px solid var(--violet-line);
+      border-radius: .8rem;
+      background: linear-gradient(135deg, #f3f1ff, #faf9ff 76%);
+    }
+    .action-area.is-blocked {
+      border-color: #ebd4a2;
+      background: #fffbf1;
+    }
+    .action-area h3 {
+      font-size: clamp(1.22rem, 2.5vw, 1.52rem);
+      letter-spacing: -.03em;
+      line-height: 1.2;
+    }
+    .action-area p {
+      margin-block-start: .5rem;
+      max-width: 38rem;
+      color: var(--text);
+      font-size: .93rem;
+    }
+    .action-area form, .action-area > .button {
+      margin-block-start: .9rem;
+    }
+    .action-area p.reset-hint { margin-block-start: .75rem; }
+    .button {
+      display: inline-block;
+      max-width: 100%;
+      padding: .62rem .92rem;
+      border: 1px solid var(--indigo);
+      border-radius: .55rem;
+      background: var(--indigo);
+      color: #fff;
+      font: 690 .88rem / 1.32 system-ui, sans-serif;
+      text-align: center;
+      cursor: pointer;
+    }
+    .button:hover { background: var(--indigo-deep); }
+    .button-secondary {
+      background: var(--panel);
+      border-color: var(--line);
+      color: var(--text);
+      white-space: nowrap;
+    }
+    .button-secondary:hover { background: var(--page); }
+    .button:disabled {
+      background: #eeedf2;
+      color: #5e5d70;
+      border-color: #dddae5;
+      cursor: default;
+    }
+    .state-heading {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: .3rem .7rem;
+    }
+    .tester {
+      color: var(--muted);
+      font-size: .78rem;
+      overflow-wrap: anywhere;
+    }
+    .state-body { padding: 0 1.35rem 1.1rem; }
+    .state-block {
+      padding-block: .72rem;
+      border-top: 1px solid var(--line);
+    }
+    .state-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: .35rem .65rem;
+    }
+    .state-row h3 { font-size: .91rem; }
+    .status {
+      display: inline-block;
+      padding: .18rem .47rem;
+      border-radius: .4rem;
+      color: var(--muted);
+      background: #f0f1f6;
+      font-size: .75rem;
+      font-weight: 730;
+    }
+    .status-complete {
+      color: var(--complete);
+      background: var(--complete-bg);
+    }
+    .status-unknown {
+      color: var(--hold);
+      background: var(--hold-bg);
+    }
+    .identity {
+      margin-block-start: .45rem;
+      color: var(--muted);
+      font-size: .76rem;
+    }
+    .identity code {
+      display: block;
+      color: var(--text);
+      font-size: .74rem;
+    }
+    .counters {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: .55rem;
+      margin-block: .25rem .8rem;
+    }
+    .counters > div {
+      padding: .53rem .67rem;
+      border-radius: .55rem;
+      background: var(--page);
+    }
+    .counters dt, .policy-label {
+      color: var(--muted);
+      font-size: .75rem;
+    }
+    .counters dd {
+      font-size: 1.13rem;
+      font-weight: 740;
+    }
+    .policy-label { margin-block: .4rem .7rem; }
+    .policy-label code {
+      color: var(--text);
+      background: var(--page);
+      border-radius: .29rem;
+      padding: .12rem .3rem;
+    }
+    .workflow-explanation {
+      border-top: 1px solid var(--line);
+      padding-block-start: .72rem;
+      color: var(--muted);
+      font-size: .8rem;
+    }
+    .journal { margin-block-start: 1.05rem; }
+    .journal .card-heading { border-bottom: 1px solid var(--line); }
+    .journal-layout {
+      display: grid;
+      grid-template-columns: 3.5rem minmax(8rem, 1fr) minmax(0, 2.05fr) minmax(9rem, 1fr);
+      align-items: start;
+      gap: .75rem .95rem;
+    }
+    .column-headings {
+      padding: .6rem 1.35rem;
+      color: var(--muted);
+      font-size: .75rem;
+      font-weight: 700;
+      background: var(--page);
+    }
+    .journal-list {
+      list-style: none;
+      padding: 0;
+    }
+    .journal-entry {
+      padding: .66rem 1.35rem .74rem;
+      border-top: 1px solid var(--line);
+    }
+    .journal-entry:first-child { border-top: 0; }
+    .entry-version {
+      justify-self: start;
+      min-width: 2rem;
+      padding: .16rem .42rem;
+      border-radius: .4rem;
+      background: var(--page);
+      color: var(--muted);
+      font-size: .8rem;
+      font-weight: 700;
+      text-align: center;
+    }
+    .entry-state, .entry-code {
+      padding-block: .05rem;
+      font-size: .79rem;
+    }
+    .entry-code { color: var(--indigo-deep); }
+    .journal-entry .entry-explanation {
+      margin-block-start: .12rem;
+      color: var(--muted);
+      font-size: .8rem;
+    }
+    .journal-entry time {
+      color: var(--muted);
+      font-size: .75rem;
+      overflow-wrap: anywhere;
+    }
+    .journal-empty {
+      margin: .9rem 1.35rem 1.05rem;
+      padding: .72rem .9rem;
+      border: 1px dashed var(--line);
+      border-radius: .6rem;
+      color: var(--muted);
+      font-size: .89rem;
+    }
+    .build-info {
+      padding-block: .3rem 1.4rem;
+      color: var(--muted);
+      font-size: .76rem;
+    }
+    .build-info h2 {
+      font-size: .78rem;
+      font-weight: 760;
+      color: var(--text);
+    }
+    .build-info dl {
+      display: flex;
+      flex-wrap: wrap;
+      gap: .35rem 1.65rem;
+      margin-block-start: .25rem;
+    }
+    .build-info dl > div {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: .4rem;
+      min-width: 0;
+    }
+    .build-info dd { max-width: 100%; overflow-wrap: anywhere; }
+    .build-info code { color: var(--text); }
+    @media (max-width: 55rem) {
+      .container { width: calc(100% - 2rem); }
+      main { padding-block-start: 2rem; }
+      .overview { grid-template-columns: minmax(0, 1fr); }
+      .hero { grid-template-columns: minmax(0, 1fr); }
+      .scope { max-width: 38rem; }
+    }
+    @media (max-width: 40rem) {
+      .topbar-inner { flex-wrap: wrap; padding-block: .6rem; }
+      .topbar-actions { flex-wrap: wrap; }
+      .journal-layout { grid-template-columns: 2rem minmax(0, 1fr); }
+      .column-headings { display: none; }
+      .journal-entry { gap: .3rem .65rem; }
+      .journal-entry > .entry-state { align-self: center; }
+      .journal-entry > .entry-reason, .journal-entry > time { grid-column: 2; }
+      .card-heading, .state-body, .journal-entry { padding-inline: 1rem; }
+      .journal-empty { margin-inline: 1rem; }
+      .steps { padding-inline: 1rem; }
+    }
+    @media (max-width: 25rem) {
+      .steps li { font-size: .72rem; }
+      .action-area { padding-inline: .9rem; }
+    }
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">{{ copy.skip }}</a>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">&gt;_</span>AgentOps</div>
+      <div class="topbar-actions">
+        <nav class="language-links" aria-label="{{ copy.languages }}">
+          <a href="?lang=en" lang="en" hreflang="en"{% if locale == "en" %} aria-current="page"{% endif %}>English</a>
+          <a href="?lang=es" lang="es" hreflang="es"{% if locale == "es" %} aria-current="page"{% endif %}>Español</a>
+          <a href="?lang=ru" lang="ru" hreflang="ru"{% if locale == "ru" %} aria-current="page"{% endif %}>Русский</a>
+        </nav>
+        {% if user.is_authenticated %}
+          <form method="post" action="">
+            {% csrf_token %}
+            <button type="submit" class="button button-secondary" name="action" value="reset">{{ copy.reset }}</button>
+          </form>
+        {% endif %}
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="container" tabindex="-1">
+    <div class="hero">
+      <div>
+        <span class="environment">{{ copy.environment }}</span>
+        <h1>{{ copy.page_title }}</h1>
+        <p>{{ copy.intro }}</p>
+      </div>
+      <aside class="scope">{{ copy.scope }}</aside>
+    </div>
+
+    {% if error %}
+      <p class="error" role="alert">
+        {% if error in copy.errors %}
+          {% for code, message in copy.errors.items %}{% if code == error %}{{ message }}{% endif %}{% endfor %}
+        {% else %}
+          {{ copy.errors.unavailable }}
+        {% endif %}
+      </p>
+    {% endif %}
+
+    <div class="overview">
+      <section id="scenario" class="card" aria-labelledby="scenario-heading">
+        <header class="card-heading"><h2 id="scenario-heading">{{ copy.scenario }}</h2></header>
+        <ol class="steps" aria-label="{{ copy.steps }}">
+          <li{% if user.is_authenticated %} class="done"{% else %} aria-current="step"{% endif %}>
+            <span class="step-number" aria-hidden="true">1</span>{{ copy.step_account }}
+          </li>
+          <li{% if operation %} class="done"{% elif user.is_authenticated %}{% if not run or run.status == "pending" %} aria-current="step"{% endif %}{% endif %}>
+            <span class="step-number" aria-hidden="true">2</span>{{ copy.step_run }}
+          </li>
+          <li{% if retry_blocked or operation.state == "outcome_unknown" %} class="done"{% elif operation.state == "intent_recorded" or operation.state == "dispatching" %} aria-current="step"{% endif %}>
+            <span class="step-number" aria-hidden="true">3</span>{{ copy.step_fault }}
+          </li>
+          <li{% if retry_blocked %} class="done"{% elif operation.state == "outcome_unknown" %} aria-current="step"{% endif %}>
+            <span class="step-number" aria-hidden="true">4</span>{{ copy.step_retry }}
+          </li>
+        </ol>
+        <div class="action-area{% if retry_blocked %} is-blocked{% endif %}">
+          {% if not user.is_authenticated %}
+            <h3>{{ copy.register_title }}</h3>
+            <p>{{ copy.register_description }}</p>
+            <form method="post" action="">
+              {% csrf_token %}
+              <button type="submit" class="button" name="action" value="register">{{ copy.register }}</button>
+            </form>
+          {% elif retry_blocked %}
+            <div role="status">
+              <h3>{{ copy.denied_title }}</h3>
+              <p id="denial-reason">{{ copy.denied_description }}</p>
+            </div>
+            <button type="button" class="button" aria-describedby="denial-reason" disabled>{{ copy.retry }}</button>
+            <p class="reset-hint">{{ copy.reset_hint }}</p>
+          {% elif operation.state == "intent_recorded" or operation.state == "dispatching" %}
+            <h3>{{ copy.fault_title }}</h3>
+            <p>{{ copy.fault_description }}</p>
+            <form method="post" action="">
+              {% csrf_token %}
+              <button type="submit" class="button" name="action" value="fault">{{ copy.fault }}</button>
+            </form>
+          {% elif operation.state == "outcome_unknown" %}
+            <h3>{{ copy.retry_title }}</h3>
+            <p>{{ copy.retry_description }}</p>
+            <form method="post" action="">
+              {% csrf_token %}
+              <button type="submit" class="button" name="action" value="retry">{{ copy.retry }}</button>
+            </form>
+          {% elif not run or run.status == "pending" and not operation %}
+            <h3>{{ copy.run_title }}</h3>
+            <p>{{ copy.run_description }}</p>
+            <form method="post" action="">
+              {% csrf_token %}
+              <button type="submit" class="button" name="action" value="run">{{ copy.run }}</button>
+            </form>
+          {% else %}
+            <h3>{{ copy.paused_title }}</h3>
+            <p>{{ copy.reset_hint }}</p>
+          {% endif %}
+        </div>
+      </section>
+
+      <section id="recorded-state" class="card" aria-labelledby="state-heading">
+        <header class="card-heading state-heading">
+          <h2 id="state-heading">{{ copy.state_title }}</h2>
+          <span class="tester">{{ copy.tester_label }} · {% if user.is_authenticated %}<code>{{ user.username }}</code>{% else %}{{ copy.guest }}{% endif %}</span>
+        </header>
+        <div class="state-body">
+          <div class="state-block">
+            <div class="state-row">
+              <h3>{{ copy.workflow }}</h3>
+              <span class="status{% if run.status == "completed" %} status-complete{% endif %}">
+                {% if not run %}
+                  {{ copy.not_created }}
+                {% elif run.status in copy.run_states %}
+                  {% for code, label in copy.run_states.items %}{% if code == run.status %}{{ label }}{% endif %}{% endfor %}
+                {% else %}
+                  {{ run.status }}
+                {% endif %}
+              </span>
+            </div>
+            {% if run %}
+              <div class="identity">{{ copy.run_id }}<code id="run-id">{{ run.pk }}</code></div>
+            {% endif %}
+          </div>
+          <div class="state-block">
+            <div class="state-row">
+              <h3>{{ copy.operation }}</h3>
+              <span class="status{% if operation.state == "outcome_unknown" %} status-unknown{% elif operation.state == "accepted" %} status-complete{% endif %}">
+                {% if not operation %}
+                  {{ copy.not_created }}
+                {% elif operation.state in copy.operation_states %}
+                  {% for code, label in copy.operation_states.items %}{% if code == operation.state %}{{ label }}{% endif %}{% endfor %}
+                {% else %}
+                  {{ operation.state }}
+                {% endif %}
+              </span>
+            </div>
+            {% if operation %}
+              <div class="identity">{{ copy.operation_id }}<code id="operation-id">{{ operation.pk }}</code></div>
+            {% endif %}
+          </div>
+          {% if operation %}
+            <dl class="policy-label">
+              <div class="state-row"><dt>{{ copy.policy }}</dt><dd><code>{{ operation.policy }}</code></dd></div>
+            </dl>
+            <dl class="counters">
+              <div><dt>{{ copy.attempts }}</dt><dd class="numeric" id="dispatch-attempts">{{ operation.attempt_count }}</dd></div>
+              <div><dt>{{ copy.checks }}</dt><dd class="numeric" id="reconciliation-checks">{{ operation.reconciliation_count }}</dd></div>
+            </dl>
+          {% endif %}
+          <p class="workflow-explanation">{{ copy.workflow_explanation }}</p>
+        </div>
+      </section>
+    </div>
+
+    <section id="operation-journal" class="card journal" aria-labelledby="journal-heading">
+      <header class="card-heading">
+        <h2 id="journal-heading">{{ copy.journal }}</h2>
+        <p>{{ copy.journal_description }}</p>
+      </header>
+      {% if transitions %}
+        <div class="journal-layout column-headings" aria-hidden="true">
+          <span>{{ copy.journal_version }}</span>
+          <span>{{ copy.journal_state }}</span>
+          <span>{{ copy.journal_reason }}</span>
+          <span>{{ copy.journal_time }}</span>
+        </div>
+        <ol class="journal-list" aria-label="{{ copy.journal }}">
+          {% for transition in transitions %}
+            <li class="journal-layout journal-entry">
+              <span class="numeric entry-version"><span class="screen-reader">{{ copy.journal_version }} </span>{{ transition.state_version }}</span>
+              <div class="entry-state">
+                <span class="screen-reader">{{ copy.journal_state }} </span>
+                <code class="status{% if transition.to_state == "outcome_unknown" %} status-unknown{% endif %}">{{ transition.to_state }}</code>
+              </div>
+              <div class="entry-reason">
+                <span class="screen-reader">{{ copy.journal_reason }} </span>
+                <code class="entry-code">{{ transition.reason_code }}</code>
+                <p class="entry-explanation">
+                  {% if transition.reason_code in copy.reasons %}
+                    {% for code, explanation in copy.reasons.items %}{% if code == transition.reason_code %}{{ explanation }}{% endif %}{% endfor %}
+                  {% else %}
+                    {{ copy.journal_generic }}
+                  {% endif %}
+                </p>
+              </div>
+              <time datetime="{{ transition.created_at|utc|date:'c' }}"><span class="screen-reader">{{ copy.journal_time }} </span>{{ transition.created_at|utc|date:"Y-m-d H:i:s" }}</time>
+            </li>
+          {% endfor %}
+        </ol>
+      {% else %}
+        <p class="journal-empty">{{ copy.journal_empty }}</p>
+      {% endif %}
+    </section>
+  </main>
+
+  <footer class="container build-info" aria-labelledby="build-heading">
+    <h2 id="build-heading">{{ copy.build }}</h2>
+    <dl>
+      <div><dt>{{ copy.build_version }}</dt><dd>{{ build.version|default:copy.build_unknown }}</dd></div>
+      <div><dt>{{ copy.build_commit }}</dt><dd><code>{{ build.git_sha|default:copy.build_unknown }}</code></dd></div>
+      <div><dt>{{ copy.build_deployed }}</dt><dd>{% if build.deployed_at %}<time datetime="{{ build.deployed_at }}">{{ build.deployed_at }}</time>{% else %}{{ copy.build_unknown }}{% endif %}</dd></div>
+    </dl>
+  </footer>
+</body>
+</html>

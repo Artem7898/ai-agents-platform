@@ -8,7 +8,7 @@ The profile enables `LLM_MASK_CONTACTS_FOR_ALL_CALLS` so outbound model requests
 
 ## Prepare the deployment
 
-- Pull or load the verified release image before startup. Use its registry digest in `APP_IMAGE`. A locally built immutable image ID is also accepted. Set `APP_RELEASE_SHA` to the verified source revision for the deployment report.
+- Pull or load the verified release image before startup. Use its registry digest in `APP_IMAGE`. A locally built immutable image ID is also accepted. Set `APP_RELEASE_SHA` to the verified source revision for the deployment report and console. Optionally set `APP_DEPLOYED_AT` to the recorded rollout time in ISO 8601 with a time zone. **Settings → Profile → Build information** shows this metadata and displays the rollout date in UTC.
 - Create a dedicated PostgreSQL database with a migration login and a restricted application login. Set their passwords through the database provider's secret workflow. Use authenticated TLS with `sslmode=verify-full` for both URLs. Both long-lived services use the same restricted login. [PostgreSQL role provisioning](../postgres/README.md)
 - Provision shared Redis on a private network with an authenticated `rediss://` URL. The profile requires certificate and hostname verification. PostgreSQL uses the CA bundle in the application image. Install any private service CA as a trusted CA in the image and retain system trust.
 - Configure a TLS reverse proxy on the Docker host and restrict direct access to the application port. Replace the sample hostname and certificate paths. The proxy overwrites forwarding headers and passes only the intended hostname. Review host firewall, trusted local users and Docker network access. [Nginx example](nginx.example.conf)

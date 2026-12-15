@@ -2,6 +2,7 @@
 
 import os
 
+from django.conf import settings
 from django.core.asgi import get_asgi_application
 
 from src.api.security import secure_application
@@ -11,6 +12,8 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings.dev")
 
 def build_apps():
     django_app = get_asgi_application()
+    if getattr(settings, "BROWSER_SANDBOX", False):
+        return django_app, None
     # Model-backed routers must be imported after Django's app registry is ready.
     from src.api.fastapi.application import create_application
 
@@ -31,4 +34,5 @@ async def dispatch(scope, receive, send):
         await send({"type": "websocket.close", "code": 1008})
 
 
-application = secure_application(dispatch)
+# A sandbox serves only its dedicated Django URL configuration.
+application = secure_application(django_app if fastapi_app is None else dispatch)

@@ -85,6 +85,8 @@ The UUID and evidence identifiers above are synthetic. Use the actual invoice an
 
 Payment uniqueness covers provider, merchant account, mode and external payment ID. Repeating the same matching attestation is idempotent; reusing evidence for another invoice or changing its financial facts produces a conflict. An invoice can have at most one confirmed payment. The receipt records the staff actor and timestamp. Owners can inspect their payment amount, currency, mode and time; staff-only external evidence identifiers are omitted from owner responses.
 
+The server assigns invoice issue and payment times. The invoice API returns `issued_at` and `paid_at` in UTC, with `null` for an unpaid invoice's payment time. The console shows invoice issue and payment record times to the second in UTC. For example, `2026-12-15T09:00:00+09:00` and `2026-12-15T00:00:00Z` represent the same instant. Payment identity still uses the provider, merchant account, mode and payment ID.
+
 ## Calendar periods, renewals and cancellation
 
 Periods are monthly UTC intervals with a preserved day-of-month anchor. A subscription beginning January 31 can end February 28 and then March 31; it is not modeled as repeated 30-day windows. A restart after a gap begins at the new current time and establishes a new anchor rather than billing an invented past interval. Each created period retains its plan, timestamps and consent cap.

@@ -5,6 +5,11 @@ export interface User {
   last_name: string;
   is_staff: boolean;
 }
+export interface BuildInfo {
+  git_sha: string | null;
+  version: string | null;
+  deployed_at: string | null;
+}
 export interface Session {
   local_saas?: {
     enabled: boolean;
@@ -18,6 +23,7 @@ export interface Session {
   user: User | null;
   environment: "development" | "production";
   timezone: string;
+  build_info?: BuildInfo | null;
   billing: {
     enabled: boolean;
     mode: "test" | "live";
