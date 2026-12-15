@@ -128,6 +128,7 @@ it("switches billing labels, dates and currency on existing records", async () =
     expect(container.textContent).toContain(
       new Intl.DateTimeFormat(locale, {
         dateStyle: "medium",
+        timeStyle: "medium",
         timeZone: "UTC",
       }).format(new Date(issuedAt)),
     );
@@ -139,4 +140,50 @@ it("switches billing labels, dates and currency on existing records", async () =
     );
   }
   expect(api).toHaveBeenCalledTimes(5);
+});
+
+it("renders equal invoice instants identically and distinguishes different times in UTC", async () => {
+  const issuedAt = [
+    "2026-12-15T09:00:00+09:00",
+    "2026-12-15T00:00:00Z",
+    "2026-12-15T09:00:01+09:00",
+  ];
+  vi.mocked(api).mockImplementation(async (path) =>
+    path.startsWith("billing-invoices/")
+      ? {
+          count: issuedAt.length,
+          results: issuedAt.map((value, index) => ({
+            id: `invoice-${index}`,
+            issued_at: value,
+            kind: "base",
+            status: "paid",
+            amount_minor: 100,
+            currency: "USD",
+          })),
+        }
+      : { count: 0, results: [] },
+  );
+  await act(async () => {
+    root.render(
+      <I18nProvider initialLocale="en">
+        <Billing />
+      </I18nProvider>,
+    );
+  });
+
+  const formatter = new Intl.DateTimeFormat("en", {
+    dateStyle: "medium",
+    timeStyle: "medium",
+    timeZone: "UTC",
+  });
+  const same = formatter.format(Date.UTC(2026, 11, 15, 0, 0, 0));
+  const later = formatter.format(Date.UTC(2026, 11, 15, 0, 0, 1));
+  expect(container.textContent).toContain("Issued · UTC");
+  expect(
+    Array.from(
+      container.querySelectorAll("tbody time"),
+      (time) => time.textContent,
+    ),
+  ).toEqual([same, same, later]);
+  expect(same).not.toBe(later);
 });

@@ -1,0 +1,11 @@
+"""The lab has no admin, general execution, billing or provider routes."""
+
+from django.urls import path
+from django.views.generic import RedirectView
+
+from .views import sandbox
+
+urlpatterns = [
+    path("", RedirectView.as_view(url="/sandbox/", permanent=False)),
+    path("sandbox/", sandbox, name="sandbox"),
+]

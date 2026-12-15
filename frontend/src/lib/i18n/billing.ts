@@ -50,10 +50,10 @@ export default {
     "Закрыть расчётный период?",
   ],
   "Close period": ["Cerrar período", "Закрыть период"],
-  "Close {start} – {end} and issue its overage invoice. The period must have ended and all invocation reservations must be settled. The invoice will stay within its authorized spending limit.":
+  "Close {start} – {end} (UTC) and issue its overage invoice. The period must have ended and all invocation reservations must be settled. The invoice will stay within its authorized spending limit.":
     [
-      "Cierra el período del {start} al {end} y emite la factura por uso adicional. El período debe haber terminado y todas las reservas de uso deben estar liquidadas. La factura respetará el límite de gasto autorizado.",
-      "Закройте период с {start} по {end} и выставьте счёт за дополнительное использование. Период должен завершиться, а все резервы вызовов должны быть урегулированы. Сумма счёта не превысит согласованный лимит расходов.",
+      "Cierra el período del {start} al {end} (UTC) y emite la factura por uso adicional. El período debe haber terminado y todas las reservas de uso deben estar liquidadas. La factura respetará el límite de gasto autorizado.",
+      "Закройте период с {start} по {end} (UTC) и выставьте счёт за дополнительное использование. Период должен завершиться, а все резервы вызовов должны быть урегулированы. Сумма счёта не превысит согласованный лимит расходов.",
     ],
   "Complete invoice identifier": [
     "Identificador completo de la factura",
@@ -146,7 +146,7 @@ export default {
     "Facturas: {count} · importes en la moneda indicada",
     "Счета: {count} · суммы в указанной валюте",
   ],
-  Issued: ["Fecha de emisión", "Дата выставления"],
+  "Issued · UTC": ["Fecha de emisión · UTC", "Дата выставления · UTC"],
   "Legacy access": ["Acceso anterior", "Доступ по прежним правилам"],
   "Live billing records": [
     "Registros de facturación de producción",

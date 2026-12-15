@@ -3,6 +3,7 @@
 import re
 from collections.abc import Mapping
 from copy import copy
+from datetime import UTC
 from typing import Any, cast
 
 from django.conf import settings
@@ -143,6 +144,9 @@ class SubscriptionSerializer(serializers.ModelSerializer):
 
 
 class InvoiceSerializer(serializers.ModelSerializer):
+    issued_at = serializers.DateTimeField(read_only=True, default_timezone=UTC)
+    paid_at = serializers.DateTimeField(read_only=True, default_timezone=UTC, allow_null=True)
+
     class Meta:
         model = Invoice
         fields = (

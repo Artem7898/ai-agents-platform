@@ -1,4 +1,8 @@
 export default {
+  "Build information": ["Información de la compilación", "Сведения о сборке"],
+  "Build version": ["Versión de la compilación", "Версия сборки"],
+  "Git SHA": ["SHA de Git", "SHA Git"],
+  "Deployment date": ["Fecha de despliegue", "Дата развёртывания"],
   "Manage your profile, account security and approved model connections.": [
     "Gestiona tu perfil, la seguridad de la cuenta y las conexiones de modelos aprobadas.",
     "Управляйте профилем, безопасностью аккаунта и одобренными подключениями к моделям.",

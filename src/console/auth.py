@@ -26,6 +26,7 @@ from rest_framework.authtoken.models import Token
 
 from src.agents.knowledge import search_profile_configured
 from src.billing.permissions import is_platform_finance_account
+from src.core.build_info import build_info
 
 _MAX_BODY = 20_480
 _LOGIN_WINDOW = 300
@@ -102,6 +103,7 @@ def _session_payload(request):
         },
         "environment": "development" if settings.DEBUG else "production",
         "timezone": settings.TIME_ZONE,
+        "build_info": build_info() if authenticated else None,
         "local_saas": {
             "enabled": local_saas_enabled,
             "managed": local_managed,

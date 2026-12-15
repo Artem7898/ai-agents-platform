@@ -8,6 +8,42 @@ The console at `/console/` provides a browser interface for the existing workflo
 
 Choose **English**, **Español** or **Русский** in the header, including on the sign-in screen. The console keeps the current page and open forms when you change language. The browser remembers the preference for later visits on the same site. English is the default. The selected language applies to interface text and to displayed dates and quantities. Names, prompts, notes and other authored content appear as entered.
 
+## Browser sandbox
+
+A host can offer an isolated exercise at `/sandbox/` on a separate origin. Ask the host for its URL. Testers need only a browser with cookies enabled. The page works without JavaScript, an email address, a password or an API key. Choose English, Spanish or Russian in the header.
+
+1. **Create test account** signs you in as a new synthetic tester. The server assigns one fixed notification workflow.
+2. **Run synthetic workflow** executes the real workflow engine and its outbox for this run. The workflow completes when the intent is recorded. No delivery has been confirmed.
+3. **Simulate lost response** starts one dispatch attempt and lets its three-second lease expire. Reload the page to inspect the same operation ID and the `outcome_unknown` entry.
+4. **Check retry safety** requests a conditional retry. A simulated observation leaves the outcome unknown. The strict policy records `retry_denied`, the current state becomes `review_required`, and the attempt count stays at one. The earlier `retry_authorized` entry records the request for review. It grants no permission to send without evidence.
+5. **Reset session** signs you out. A new registration starts a fresh exercise. Sessions last up to an hour or until the web process restarts.
+
+The lab uses a real PostgreSQL journal. It simulates a missing response by withholding acknowledgement. It makes no provider request, kills no worker and sends no email or payment. For a separate process-crash experiment, use the [recovery guide](recovery-evidence-demo.md).
+
+### Hosting the exercise
+
+From the repository root on a host with Git, Docker Compose v2, OpenSSL, curl and a POSIX shell, run
+
+```sh
+sh deploy/sandbox/start.sh
+```
+
+The launcher builds the committed Git revision, generates a temporary database password, starts a dedicated PostgreSQL instance, applies migrations and checks the gateway at `http://127.0.0.1:18086/sandbox/`. Build and image downloads require network access. To use a different port, set `SANDBOX_PORT`. If your build proxy uses a private CA, set `SANDBOX_BUILD_CA` to its trusted certificate bundle.
+
+Only the gateway publishes a loopback port. The application and database use internal networks. The sandbox uses a separate settings module and URL configuration. It exposes no admin panel, arbitrary execution API or infrastructure controls. Keep the standard application and worker on their own database.
+
+To invite testers, use a separate HTTPS hostname behind a trusted reverse proxy. Set `SANDBOX_HTTPS=1` and, for example, `SANDBOX_ALLOWED_HOSTS='["127.0.0.1","lab.example.org"]'` before starting. Preserve the Host header, terminate TLS at the proxy, restrict access to invited testers and limit requests there. The application sees a shared gateway address. Keep the single web process and avoid connecting other workers. The launcher does not publish a public site.
+
+Stop the lab and discard its in-memory database, including all synthetic users and history, with
+
+```sh
+docker compose --env-file /dev/null -p agentops-browser-sandbox -f deploy/sandbox/compose.yaml down
+```
+
+## Build information
+
+In the regular console, open **Settings → Profile → Build information**. The sandbox shows the same details below the journal. Version comes from the installed package. Set `APP_RELEASE_SHA` to the full revision and `APP_DEPLOYED_AT` to the actual rollout time with a UTC offset. A source checkout can also supply its Git HEAD. Missing values display as unavailable. The sandbox launcher supplies both fields automatically.
+
 ## Interface preview
 
 [![AgentOps video guide with English and Russian subtitles](presentations/agentops-guide-en-ru/preview.jpg)](agentops-video-guide.md)

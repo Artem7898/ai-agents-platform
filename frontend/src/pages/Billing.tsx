@@ -228,6 +228,12 @@ export default function Billing() {
     timeZone: "UTC",
   });
   const date = (value: string) => dateFormat.format(new Date(value));
+  const timestampFormat = new Intl.DateTimeFormat(locale, {
+    dateStyle: "medium",
+    timeStyle: "medium",
+    timeZone: "UTC",
+  });
+  const timestamp = (value: string) => timestampFormat.format(new Date(value));
   const numberFormat = new Intl.NumberFormat(locale);
   const number = (value: number) => numberFormat.format(value);
   const { session } = useSession();
@@ -887,7 +893,7 @@ export default function Billing() {
                       <thead>
                         <tr>
                           <th>{t("Invoice")}</th>
-                          <th>{t("Issued")}</th>
+                          <th>{t("Issued · UTC")}</th>
                           <th>{t("Type")}</th>
                           <th>{t("Amount")}</th>
                           <th>{t("Status")}</th>
@@ -904,7 +910,11 @@ export default function Billing() {
                                 {invoice.id.slice(0, 8)}
                               </span>
                             </td>
-                            <td>{date(invoice.issued_at)}</td>
+                            <td>
+                              <time dateTime={invoice.issued_at}>
+                                {timestamp(invoice.issued_at)}
+                              </time>
+                            </td>
                             <td>
                               {invoice.kind === "base"
                                 ? t("Subscription")
@@ -1075,7 +1085,11 @@ export default function Billing() {
                             <td className="as-monospace" title={item.id}>
                               {item.id.slice(0, 8)}
                             </td>
-                            <td>{date(item.recorded_at)}</td>
+                            <td>
+                              <time dateTime={item.recorded_at}>
+                                {timestamp(item.recorded_at)}
+                              </time>
+                            </td>
                             <td className="as-monospace" title={item.invoice}>
                               {item.invoice.slice(0, 8)}
                             </td>
@@ -1235,7 +1249,7 @@ export default function Billing() {
             {action.kind === "close" && (
               <p>
                 {t(
-                  "Close {start} – {end} and issue its overage invoice. The period must have ended and all invocation reservations must be settled. The invoice will stay within its authorized spending limit.",
+                  "Close {start} – {end} (UTC) and issue its overage invoice. The period must have ended and all invocation reservations must be settled. The invoice will stay within its authorized spending limit.",
                   {
                     start: date(action.period.starts_at),
                     end: date(action.period.ends_at),

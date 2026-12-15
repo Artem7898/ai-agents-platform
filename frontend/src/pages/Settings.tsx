@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   KeyRound,
   LockKeyhole,
+  Package,
   Pencil,
   Plus,
   Server,
@@ -110,6 +111,8 @@ export default function Settings() {
   const canManageRuntimes =
     Boolean(session.user?.is_staff) && can("connections_manage");
   const user = session?.user;
+  const build = session.build_info;
+  const deployedAt = build?.deployed_at ? new Date(build.deployed_at) : null;
   const [tab, setTab] = useState("profile");
   const [firstName, setFirstName] = useState(user?.first_name ?? "");
   const [lastName, setLastName] = useState(user?.last_name ?? "");
@@ -465,6 +468,43 @@ export default function Settings() {
                 "Contact your administrator to provision accounts or change workspace permissions.",
               )}
             </p>
+          </Card>
+          <Card>
+            <div className="as-card-title">
+              <Package size={20} />
+              <h2>{t("Build information")}</h2>
+            </div>
+            <dl className="as-definition-list">
+              <div>
+                <dt>{t("Build version")}</dt>
+                <dd>{build?.version ?? t("Unavailable")}</dd>
+              </div>
+              <div>
+                <dt>{t("Git SHA")}</dt>
+                <dd>
+                  {build?.git_sha ? (
+                    <code className="as-build-sha">{build.git_sha}</code>
+                  ) : (
+                    t("Unavailable")
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt>{t("Deployment date")}</dt>
+                <dd>
+                  {deployedAt && Number.isFinite(deployedAt.getTime()) ? (
+                    <time dateTime={build?.deployed_at ?? undefined}>
+                      {new Intl.DateTimeFormat(locale, {
+                        dateStyle: "medium",
+                        timeZone: "UTC",
+                      }).format(deployedAt)}
+                    </time>
+                  ) : (
+                    t("Unavailable")
+                  )}
+                </dd>
+              </div>
+            </dl>
           </Card>
         </section>
       )}

@@ -1,0 +1,85 @@
+name: agentops-browser-sandbox
+
+services:
+  sandbox-db:
+    image: postgres:16-bookworm
+    environment:
+      POSTGRES_DB: agentops_sandbox
+      POSTGRES_USER: sandbox
+      POSTGRES_PASSWORD: ${SANDBOX_DB_PASSWORD:-}
+    tmpfs:
+      - /var/lib/postgresql/data:size=512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sandbox -d agentops_sandbox"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  web:
+    image: agentops-browser-sandbox-web:latest
+    pull_policy: never
+    networks: [default, lab]
+    depends_on:
+      sandbox-db:
+        condition: service_healthy
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.sandbox
+      SANDBOX_DATABASE_URL: postgresql://sandbox:${SANDBOX_DB_PASSWORD:-}@sandbox-db:5432/agentops_sandbox
+      APP_RELEASE_SHA: ${APP_RELEASE_SHA:-}
+      APP_DEPLOYED_AT: ${APP_DEPLOYED_AT:-}
+      ALLOWED_HOSTS: ${SANDBOX_ALLOWED_HOSTS:-["localhost","127.0.0.1"]}
+      SANDBOX_HTTPS: ${SANDBOX_HTTPS:-0}
+    command:
+      - sh
+      - -ec
+      - |
+        python manage.py migrate --noinput
+        exec uvicorn config.asgi:application --host 0.0.0.0 --port 8000 --workers 1 --lifespan off --no-proxy-headers --limit-concurrency 64
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import json, os, urllib.request
+          headers = {"Host": json.loads(os.environ["ALLOWED_HOSTS"])[0], "X-Forwarded-Proto": "https"}
+          request = urllib.request.Request("http://127.0.0.1:8000/sandbox/", headers=headers)
+          with urllib.request.urlopen(request, timeout=3) as response:
+              assert response.status == 200
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+  # Only the HTTP gateway can see the host. The app and DB have no
+  # external network, and the gateway does not join the database network.
+  gateway:
+    image: caddy:2.11.8-alpine@sha256:3db3a09e418f86a8fce8de4bc0026fccd2b4cd925aef00cc7d843d9fdc75e442
+    user: "${SANDBOX_UID:-1000}:${SANDBOX_GID:-1000}"
+    networks: [lab, ingress]
+    depends_on:
+      web:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${SANDBOX_PORT:-18086}:8080"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    environment:
+      SANDBOX_SCHEME: ${SANDBOX_SCHEME:-http}
+      NO_PROXY: web,localhost,127.0.0.1
+      no_proxy: web,localhost,127.0.0.1
+    read_only: true
+    tmpfs: [/config, /data, /tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+networks:
+  default:
+    internal: true
+  lab:
+    internal: true
+  ingress:

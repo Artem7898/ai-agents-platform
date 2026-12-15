@@ -1,11 +1,12 @@
 """Billing APIs bind owners, consent and payment evidence on the server."""
 
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from cryptography.fernet import Fernet
 from django.contrib.auth import get_user_model
+from django.utils import timezone
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
 
@@ -209,6 +210,37 @@ def test_only_staff_can_attest_exact_payment_and_owner_receipt_hides_evidence(id
     assert bob.get(f"/api/v1/billing-payments/{receipt_id}/").status_code == 404
     assert bob.get("/api/v1/billing-payments/").json()["count"] == 0
     assert staff.delete(f"/api/v1/billing-payments/{receipt_id}/").status_code == 405
+
+
+@pytest.mark.parametrize(
+    ("timestamp", "utc_timestamp"),
+    [
+        ("2026-12-15T09:00:00+09:00", "2026-12-15T00:00:00Z"),
+        ("2026-12-15T00:00:00Z", "2026-12-15T00:00:00Z"),
+        ("2026-12-15T09:00:01+09:00", "2026-12-15T00:00:01Z"),
+    ],
+)
+def test_invoice_timestamps_are_canonical_utc(
+    identities, plan, monkeypatch, timestamp, utc_timestamp
+):
+    owner, client = identities["alice"]
+    _, staff = identities["staff"]
+    period = start(client, plan)
+    invoice_id = period["invoices"][0]["id"]
+    instant = datetime.fromisoformat(timestamp)
+    Invoice.objects.filter(pk=invoice_id).update(issued_at=instant)
+    monkeypatch.setattr(services.timezone, "now", lambda: instant)
+    assert pay(staff, invoice_id).status_code == 200
+
+    with timezone.override("Asia/Tokyo"):
+        detail = client.get(f"/api/v1/billing-invoices/{invoice_id}/")
+        assert detail.status_code == 200
+        assert detail.json()["issued_at"] == detail.json()["paid_at"] == utc_timestamp
+
+        browser = browser_client(owner)
+        period_detail = browser.get(f"/console/api/billing-periods/{period['id']}/")
+        assert period_detail.status_code == 200
+        assert period_detail.json()["invoices"] == [detail.json()]
 
 
 @pytest.mark.parametrize("base", ["/api/v1/", "/console/api/"])

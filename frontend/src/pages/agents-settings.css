@@ -498,6 +498,9 @@
   color: #595061;
   text-align: right;
 }
+.as-build-sha {
+  overflow-wrap: anywhere;
+}
 .as-text-link {
   display: inline-flex;
   align-items: center;
