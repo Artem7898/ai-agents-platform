@@ -6,6 +6,20 @@ The optional external-operation ledger preserves unknown provider outcomes acros
 
 The ledger tracks workflow command execution separately from the outcome in the external system. If the provider accepts a request and the worker exits before recording the result, acceptance can remain possible even when the checkpoint is missing. The operation retains its unknown outcome and goes through reconciliation before a permitted retry.
 
+## Solana transfer prototype
+
+With Python 3.12 or later, run this optional demo from the repository root. The `solana` extra installs `solders==0.29.0` for the in-memory LiteSVM simulator. Installing dependencies may require internet access.
+
+```sh
+uv run --frozen --extra solana python manage.py solana_demo --count 4
+```
+
+`--count` accepts 1 through 4 and defaults to 4. The default run signs and executes four System Program test transfers of 1,000,000, 2,000,000, 3,000,000 and 4,000,000 lamports to fresh synthetic addresses, totaling 10,000,000 lamports. The JSON report includes each transaction’s signature, amount, fee and recipient balance, plus the payer’s starting and ending balances.
+
+`src.side_effects.providers.solana.SolanaAdapter` implements the existing `send` and `reconcile` contract. The demo checks each signature against the VM history and repeats the request with the same intent key. It verifies that the payer was debited only once per transfer, including fees. Each adapter accepts up to 64 distinct intents. State and replay protection last only for the lifetime of the adapter instance. They provide no persistent or on-chain guarantee.
+
+The demo generates an ephemeral signer in process and accepts no real keys. Transfers use synthetic funds and execute without validators or network calls. The prototype runs separately from existing workflows, the external-operation worker, billing and the browser sandbox.
+
 ## Compatibility and scope
 
 `SIDE_EFFECTS_ENABLED=false` is the default. The existing `run_workflow`, `resume_workflow`, checkpoint, run snapshot, [triage](triage-demo.md) and subscription and billing contracts remain in place. The new behavior applies only to a tool or new workflow that explicitly opts in. Saved run definitions retain their original content.
