@@ -11,7 +11,8 @@ Open `src/console/templates/sandbox/platform.html` in a browser with JavaScript 
 1. Start on the dashboard. English is the default. Switch to Español or Русский at any point. Explore the simulated provider, set the agent’s token limit and inspect the review workflow.
 2. Open **ES-001** from the [original video](agentops-video-guide.md). The customer reports a duplicate charge. Change the suggested **Access** category to **Billing** and explicitly approve the decision. Repeat the request and check that only one receipt exists.
 3. Confirm **Billing** for **ES-B02**, correct **ES-B08** to technical support, hand off **ES-B19** for clarification and reject **ES-B11** as unsolicited advertising. Handoff and rejection create no receipts.
-4. Simulate a lost notification response and check why the retry is blocked. Review simulated usage and reset the demo for a new session.
+4. In **Recovery**, run the synthetic workflow, simulate a lost response and check retry safety. Once the retry is blocked, reload the page and select **Export JSON**. The report contains one `dispatching` event followed by `outcome_unknown` and `retry_denied`. Check that `recovery.dispatch_attempts` is `1` and `recovery.retry_blocked` is `true`.
+5. You can download the same report from **Runs & traces**, even with no tickets. In that case, `results` is empty. Starting a new recovery exercise clears its history and keeps the ticket results. Review simulated usage and reset the demo for a new session.
 
 All examples are synthetic. The demo creates no platform account, makes no model calls and writes no platform records. It keeps progress in `localStorage` when available. Otherwise, progress lasts until you reload or close the page. The original [browser sandbox](#browser-sandbox) remains available at `/sandbox/`.
 

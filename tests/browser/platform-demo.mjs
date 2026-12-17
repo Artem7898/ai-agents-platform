@@ -68,13 +68,18 @@ async function fitsViewport(page) {
   );
 }
 
+async function downloadReport(page) {
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.locator("#export").click(),
+  ]);
+  return JSON.parse(readFileSync(await download.path(), "utf8"));
+}
+
 async function checkExport(page, firstReceipt, note) {
-  const download = page.waitForEvent("download");
-  await page.locator("#export").click();
-  const report = JSON.parse(
-    readFileSync(await (await download).path(), "utf8"),
-  );
+  const report = await downloadReport(page);
   assert.equal(report.synthetic, true);
+  assert.ok(!Object.hasOwn(report, "recovery"));
   assert.deepEqual(
     report.results.map((r) => [
       r.ticket_id,
@@ -107,6 +112,33 @@ async function checkExport(page, firstReceipt, note) {
   assert.ok(receipts.every(Boolean));
   assert.equal(new Set(receipts).size, 3);
   assert.ok(report.results.slice(-2).every((row) => row.receipt_id === null));
+  return report.results;
+}
+
+async function checkBlockedExport(page, results) {
+  await page.reload();
+  assert.equal(await page.locator("#dispatch-count").innerText(), "1");
+  assert.equal(await page.locator("#check-retry, #lose-response").count(), 0);
+  const report = await downloadReport(page);
+  assert.equal(report.synthetic, true);
+  assert.deepEqual(report.results, results);
+  assert.equal(report.recovery.policy, "strict");
+  assert.equal(report.recovery.retry_blocked, true);
+  assert.equal(report.recovery.dispatch_attempts, 1);
+  assert.deepEqual(report.recovery.events, [
+    "intent_recorded",
+    "dispatching",
+    "outcome_unknown",
+    "retry_denied",
+  ]);
+  assert.deepEqual(
+    await page.locator("#recovery-history code").allTextContents(),
+    report.recovery.events,
+  );
+  // Downloading again, including via Runs, must never advance the exercise.
+  assert.deepEqual(await downloadReport(page), report);
+  await navigate(page, "runs");
+  assert.deepEqual(await downloadReport(page), report);
 }
 
 try {
@@ -203,6 +235,7 @@ try {
   assert.equal(await dashboard(page), 3);
   assert.match(await page.locator("#new-run").innerText(), /[а-я]/i);
   await fitsViewport(page);
+  let results;
   for (const name of [
     "agents",
     "workflow",
@@ -212,7 +245,7 @@ try {
     "workspace",
   ]) {
     await navigate(page, name);
-    if (name === "runs") await checkExport(page, id, note);
+    if (name === "runs") results = await checkExport(page, id, note);
     assert.equal(
       await page
         .locator('[aria-current="page"][data-page]')
@@ -227,6 +260,10 @@ try {
   const history = page.locator("#recovery-history");
   assert.match(await history.innerText(), /outcome_unknown/);
   await page.reload();
+  const unknown = await downloadReport(page);
+  assert.equal(unknown.recovery.retry_blocked, false);
+  assert.equal(unknown.recovery.dispatch_attempts, 1);
+  assert.equal(unknown.recovery.events.at(-1), "outcome_unknown");
   await page.locator("#check-retry").click();
   assert.match(await history.innerText(), /retry_denied/);
   assert.equal(await page.locator("#dispatch-count").innerText(), "1");
@@ -235,12 +272,33 @@ try {
     path: path.join(output, "platform-recovery-ru.png"),
     fullPage: true,
   });
+  await checkBlockedExport(page, results);
+  await navigate(page, "recovery");
+  await page.locator("#again").click();
+  await navigate(page, "runs");
+  assert.deepEqual(await downloadReport(page), { synthetic: true, results });
   await navigate(page, "dashboard");
   await page.locator("#reset-demo").click();
   await page.locator("#confirm-reset").click();
   assert.equal(await dashboard(page), 0);
   await page.reload();
   assert.equal(await dashboard(page), 0);
+  // A standalone exercise requires no ticket, approval or receipt.
+  await navigate(page, "recovery");
+  await page.locator("#run-notification").click();
+  const queued = await downloadReport(page);
+  assert.deepEqual(queued.recovery.events, ["intent_recorded"]);
+  assert.equal(queued.recovery.dispatch_attempts, 0);
+  await page.locator("#lose-response").click();
+  await page.locator("#check-retry").click();
+  await checkBlockedExport(page, []);
+  await navigate(page, "recovery");
+  await page.locator("#again").click();
+  await page.reload();
+  assert.equal(await page.locator("#dispatch-count").innerText(), "0");
+  assert.equal(await page.locator("#recovery-history code").count(), 0);
+  await navigate(page, "runs");
+  assert.equal(await page.locator("#export").count(), 0);
   await page.goto(url + "#lang=es");
   await page.reload();
   assert.equal(await page.locator("html").getAttribute("lang"), "es");

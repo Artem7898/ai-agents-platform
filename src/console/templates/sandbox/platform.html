@@ -1616,15 +1616,32 @@
  ${link("runs", tr(sections.runs))}</div>`;
       }
 
+      const exportButton = () =>
+        button("export", t("Export JSON", "Exportar JSON", "Скачать JSON"), "secondary");
+
+      function recoveryReport() {
+        // The persisted v1 step indexes a fixed simulation. Reading it never dispatches a message.
+        const events = [["intent_recorded"], ["dispatching", "outcome_unknown"], ["retry_denied"]]
+          .slice(0, state.recovery)
+          .flat();
+        return {
+          policy: "strict",
+          dispatch_attempts: events.filter((code) => code === "dispatching").length,
+          retry_blocked: events.includes("retry_denied"),
+          events,
+        };
+      }
+
       function runs() {
         const keys = allRuns().reverse();
-        if (!keys.length)
+        if (!keys.length && !state.recovery)
           return `<section class="card stack">${chip("runs")}<h2>${t("No runs yet", "Sin ejecuciones", "Запусков пока нет")}</h2>
  <p>${t("Run a ticket to see its recommendation, operator decision and receipt.", "Ejecuta una solicitud para ver la recomendación, la decisión y el recibo.", "Запустите обработку заявки. Здесь появятся рекомендация, решение и квитанция.")}</p>
  <div><button class="primary" data-case="ES-001">${icon("play")} ${t("Run ES-001", "Ejecutar ES-001", "Запустить ES-001")}</button></div></section>`;
         return `<div class="head"><h2>${t("Run history", "Historial de ejecuciones", "История запусков")}</h2>
  <div class="row">${badge(`${saved().length} · ${t("Receipts", "Recibos", "Квитанции")}`, "ok")}
- ${button("export", t("Export JSON", "Exportar JSON", "Скачать JSON"), "secondary")}</div></div>
+ ${exportButton()}</div></div>
+ ${state.recovery ? `<div class="card head">${link("recovery", tr(sections.recovery))}<code>${recoveryReport().events.at(-1)}</code></div>` : ""}
  ${keys
    .map((id) => {
      const run = state.runs[id],
@@ -1681,44 +1698,42 @@
       }
       function recovery() {
         const step = state.recovery;
-        const events = [
-          [
+        const report = recoveryReport();
+        const messages = {
+          intent_recorded: [
             t("Notification queued", "Aviso en cola", "Уведомление в очереди"),
             t(
               "A synthetic message is ready for dispatch.",
               "El aviso simulado está preparado para el envío.",
               "Тестовое сообщение подготовлено к отправке.",
             ),
-            "intent_recorded",
           ],
-          [
+          dispatching: [
             t("Dispatch started", "Envío iniciado", "Попытка отправки"),
             t(
               "One attempt recorded for this intent.",
               "Un intento registrado para esta operación.",
               "Для операции зафиксирована одна попытка.",
             ),
-            "dispatching",
           ],
-          [
+          outcome_unknown: [
             t("Response lost", "Respuesta perdida", "Ответ потерян"),
             t(
               "The provider may have accepted the request. No proof of rejection is available.",
               "El proveedor puede haber aceptado la solicitud. No hay prueba de rechazo.",
               "Провайдер мог принять запрос. Подтверждения отказа нет.",
             ),
-            "outcome_unknown",
           ],
-          [
+          retry_denied: [
             t("Retry blocked", "Reintento bloqueado", "Повтор заблокирован"),
             t(
               "The operator must check the provider history before any retry.",
               "El operador debe comprobar el historial del proveedor antes de reintentar.",
               "Перед повтором оператор должен сверить историю у провайдера.",
             ),
-            "retry_denied",
           ],
-        ];
+        };
+        const history = report.events.map((code) => [...messages[code], code]);
         const buttons = [
           button(
             "run-notification",
@@ -1750,17 +1765,17 @@
  <h2>${t("Lost notification response", "Respuesta de aviso perdida", "Потеря ответа на уведомление")}</h2>
  <p>${t("Run the notification exercise from the original sandbox. This simulation sends no email.", "Prueba el aviso del entorno original. Esta simulación no envía correos.", "Повторите сценарий уведомления из исходного стенда. В симуляции письма не отправляются.")}</p>
  ${facts([
-   [t("Policy", "Política", "Политика"), "strict"],
+   [t("Policy", "Política", "Политика"), report.policy],
    [
      t("Dispatch attempts", "Intentos de envío", "Попытки отправки"),
-     `<span id="dispatch-count">${step >= 2 ? 1 : 0}</span>`,
+     `<span id="dispatch-count">${report.dispatch_attempts}</span>`,
    ],
-   [t("Retry checks", "Comprobaciones", "Проверки повтора"), step === 3 ? 1 : 0],
+   [t("Retry checks", "Comprobaciones", "Проверки повтора"), report.retry_blocked ? 1 : 0],
  ])}
- ${step >= 2 ? `<div class="notice gold">${t("An unknown outcome cannot justify another send. The first message may have been accepted.", "Un resultado desconocido no autoriza otro envío. Es posible que el primero se haya aceptado.", "Неизвестный исход не разрешает повтор. Первое сообщение могло быть принято.")}</div>` : ""}
+ ${report.events.includes("outcome_unknown") ? `<div class="notice gold">${t("An unknown outcome cannot justify another send. The first message may have been accepted.", "Un resultado desconocido no autoriza otro envío. Es posible que el primero se haya aceptado.", "Неизвестный исход не разрешает повтор. Первое сообщение могло быть принято.")}</div>` : ""}
  ${buttons[step]}</section>
  <section class="card stack" id="recovery-history"><h2>${t("Operation history", "Historial de la operación", "История операции")}</h2>
- ${step ? trace(events.slice(0, [0, 1, 3, 4][step])) : `<p class="muted">${t("Start the workflow to populate the event log.", "Ejecuta el flujo para ver los eventos.", "Запустите процесс, чтобы увидеть события.")}</p>`}</section></div>`;
+ ${step ? trace(history) + exportButton() : `<p class="muted">${t("Start the workflow to populate the event log.", "Ejecuta el flujo para ver los eventos.", "Запустите процесс, чтобы увидеть события.")}</p>`}</section></div>`;
       }
       function usage() {
         const usage = tokenCount();
@@ -1932,7 +1947,9 @@
             repeated_confirmations: run.repeats,
           };
         });
-        const file = new Blob([JSON.stringify({ synthetic: true, results }, null, 2)], {
+        const report = { synthetic: true, results };
+        if (state.recovery) report.recovery = recoveryReport();
+        const file = new Blob([JSON.stringify(report, null, 2)], {
           type: "application/json",
         });
         const url = URL.createObjectURL(file);
