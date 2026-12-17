@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 compose() {
-    docker compose --project-name agentops-browser-sandbox --env-file /dev/null -f deploy/sandbox/compose.yaml "$@"
+    docker compose --project-name "${SANDBOX_PROJECT:-agentops-browser-sandbox}" --env-file /dev/null -f deploy/sandbox/compose.yaml "$@"
 }
 if [ -n "$(compose ps -q sandbox-db)" ]; then
     echo "A sandbox is already running. Stop it before starting a new exercise." >&2
@@ -12,7 +12,9 @@ fi
 SANDBOX_DB_PASSWORD=$(openssl rand -hex 32)
 APP_RELEASE_SHA=$(git rev-parse --verify HEAD)
 export SANDBOX_DB_PASSWORD APP_RELEASE_SHA
-set -- docker build --tag agentops-browser-sandbox-web:latest
+set -- docker build --file deploy/sandbox/Dockerfile \
+    --tag "agentops-browser-sandbox-web:$APP_RELEASE_SHA" \
+    --label "org.opencontainers.image.revision=$APP_RELEASE_SHA"
 if [ -n "${SANDBOX_BUILD_CA:-}" ]; then
     set -- "$@" --secret "id=proxy_ca,src=$SANDBOX_BUILD_CA"
 fi
@@ -28,7 +30,10 @@ fi
 APP_DEPLOYED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 export APP_DEPLOYED_AT
 compose up --wait --no-build
-address="http://127.0.0.1:${SANDBOX_PORT:-18086}/sandbox/"
-curl --noproxy '*' --fail --silent --show-error --output /dev/null --max-time 5 \
-    --retry 5 --retry-connrefused --retry-delay 1 "$address"
-printf 'Browser sandbox listening at %s\n' "$address"
+base_url="http://127.0.0.1:${SANDBOX_PORT:-18086}"
+for path in /sandbox/ /sandbox/solana/; do
+    curl --noproxy '*' --fail --silent --show-error --output /dev/null --max-time 5 \
+        --retry 5 --retry-connrefused --retry-delay 1 "$base_url$path"
+done
+printf 'Browser sandbox listening at %s/sandbox/\n' "$base_url"
+printf 'Solana demo listening at %s/sandbox/solana/\n' "$base_url"

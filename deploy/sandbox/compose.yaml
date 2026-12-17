@@ -16,7 +16,7 @@ services:
       retries: 30
 
   web:
-    image: agentops-browser-sandbox-web:latest
+    image: agentops-browser-sandbox-web:${APP_RELEASE_SHA:-latest}
     pull_policy: never
     networks: [default, lab]
     depends_on:
@@ -29,6 +29,7 @@ services:
       APP_DEPLOYED_AT: ${APP_DEPLOYED_AT:-}
       ALLOWED_HOSTS: ${SANDBOX_ALLOWED_HOSTS:-["localhost","127.0.0.1"]}
       SANDBOX_HTTPS: ${SANDBOX_HTTPS:-0}
+      SANDBOX_SOLANA: "1"
     command:
       - sh
       - -ec
@@ -48,9 +49,11 @@ services:
         - |
           import json, os, urllib.request
           headers = {"Host": json.loads(os.environ["ALLOWED_HOSTS"])[0], "X-Forwarded-Proto": "https"}
-          request = urllib.request.Request("http://127.0.0.1:8000/sandbox/", headers=headers)
-          with urllib.request.urlopen(request, timeout=3) as response:
-              assert response.status == 200
+          opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+          for path in ("/sandbox/", "/sandbox/solana/"):
+              request = urllib.request.Request("http://127.0.0.1:8000" + path, headers=headers)
+              with opener.open(request, timeout=3) as response:
+                  assert response.status == 200
       interval: 5s
       timeout: 4s
       retries: 20

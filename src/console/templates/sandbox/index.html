@@ -108,6 +108,8 @@
       align-items: center;
       gap: .5rem;
     }
+    .topbar-actions { flex-wrap: wrap; }
+    .solana-link { text-decoration: none; }
     .language-links {
       padding: .23rem;
       gap: .2rem;
@@ -508,6 +510,11 @@
     <div class="container topbar-inner">
       <div class="brand"><span class="brand-mark" aria-hidden="true">&gt;_</span>AgentOps</div>
       <div class="topbar-actions">
+        {% if solana_enabled %}
+          <a class="button button-secondary solana-link" href="{% url 'sandbox-solana' %}">
+            {% if locale == "ru" %}Восстановление Solana{% elif locale == "es" %}Recuperación Solana{% else %}Solana recovery demo{% endif %}
+          </a>
+        {% endif %}
         <nav class="language-links" aria-label="{{ copy.languages }}">
           <a href="?lang=en" lang="en" hreflang="en"{% if locale == "en" %} aria-current="page"{% endif %}>English</a>
           <a href="?lang=es" lang="es" hreflang="es"{% if locale == "es" %} aria-current="page"{% endif %}>Español</a>

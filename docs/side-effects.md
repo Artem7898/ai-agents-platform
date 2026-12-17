@@ -20,6 +20,45 @@ uv run --frozen --extra solana python manage.py solana_demo --count 4
 
 The demo generates an ephemeral signer in process and accepts no real keys. Transfers use synthetic funds and execute without validators or network calls. The prototype runs separately from existing workflows, the external-operation worker, billing and the browser sandbox.
 
+## Solana worker recovery
+
+Use the [browser demo](console.md#solana-recovery) for a simulated interruption. The following POSIX exercise runs a dedicated worker and terminates it with `SIGKILL` after a committed debit. Run each command from the repository root in the same shell. The existing `solana_demo` command above remains available for in-memory tests.
+
+Create a separate local PostgreSQL database for the exercise. Adjust the example URL to use your test database and local credentials. Keep the same database throughout recovery.
+
+```sh
+export DATABASE_URL='postgresql://localhost:5432/solana_demo'
+export DJANGO_SETTINGS_MODULE=config.settings.dev_postgres
+uv run --frozen --extra solana python manage.py migrate
+uv run --frozen --extra solana python manage.py solana_recovery prepare
+```
+
+Review the four proposed transfers in the JSON output. Replace `<ledger_id>` with the returned UUID. The next command authorizes the entire batch. Expect the process to be killed after PostgreSQL commits the fourth debit and receipt, before the worker acknowledges it.
+
+```sh
+ledger='<ledger_id>'
+uv run --frozen --extra solana python manage.py solana_recovery run --ledger "$ledger" --crash-after-commit 4
+```
+
+Inspect the ledger from a fresh process, recover, then replay the same batch. Calling `prepare` again would create a separate ledger.
+
+```sh
+uv run --frozen --extra solana python manage.py solana_recovery status --ledger "$ledger"
+uv run --frozen --extra solana python manage.py solana_recovery recover --ledger "$ledger"
+uv run --frozen --extra solana python manage.py solana_recovery run --ledger "$ledger"
+```
+
+| Step | `debit_count` | `accepted_count` | Fourth transfer | Payer balance in lamports |
+| --- | ---: | ---: | --- | ---: |
+| Prepare | 0 | 0 | `prepared` | 1,000,000,000 |
+| Status after crash | 4 | 3 | `outcome_unknown` | 989,980,000 |
+| Recover | 4 | 4 | `accepted` | 989,980,000 |
+| Replay | 4 | 4 | `accepted` | 989,980,000 |
+
+Compare all four signatures after the crash, recovery and replay. The 10,000,000 lamports transferred and four fees of 5,000 lamports each are charged once. Recovery reads the stored receipt. If you interrupt an earlier transfer, recovery also completes the remaining authorized transfers.
+
+A disposable key signs the synthetic transfers during preparation. PostgreSQL saves the signed transactions without the private key. Each simulated debit and its receipt commit together. Recovery depends on retaining that database. This exercise runs separately from the notification worker and billing. It never contacts Solana Devnet or Mainnet and provides no guarantee about settlement on an independent network.
+
 ## Compatibility and scope
 
 `SIDE_EFFECTS_ENABLED=false` is the default. The existing `run_workflow`, `resume_workflow`, checkpoint, run snapshot, [triage](triage-demo.md) and subscription and billing contracts remain in place. The new behavior applies only to a tool or new workflow that explicitly opts in. Saved run definitions retain their original content.
