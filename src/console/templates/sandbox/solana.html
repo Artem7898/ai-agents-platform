@@ -1,0 +1,405 @@
+{% load l10n %}
+<!doctype html>
+<html lang="{{ locale }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="color-scheme" content="light">
+  <title>{{ copy.title }} · AgentOps</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --page: #f5f6fa;
+      --panel: #fff;
+      --ink: #202641;
+      --muted: #515a73;
+      --line: #dce1eb;
+      --navy: #202948;
+      --accent: #4836bd;
+      --accent-dark: #35268f;
+      --accent-wash: #efedff;
+      --green: #15563e;
+      --green-wash: #e7f5ee;
+      --amber: #754500;
+      --amber-wash: #fff2da;
+      --radius: 1rem;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; background: var(--page); color: var(--ink); font: 1rem / 1.5 system-ui, sans-serif; }
+    h1, h2, h3, p, dl, dd, ol { margin: 0; }
+    a { color: var(--accent-dark); }
+    :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+    code, .number { font-variant-numeric: tabular-nums; }
+    code { font: .77rem / 1.5 ui-monospace, "SFMono-Regular", Consolas, monospace; overflow-wrap: anywhere; }
+    .container { width: min(100% - 3rem, 72rem); margin-inline: auto; }
+    .skip-link {
+      position: absolute;
+      z-index: 2;
+      inset: .5rem auto auto .5rem;
+      transform: translateY(-150%);
+      padding: .6rem .85rem;
+      border-radius: .5rem;
+      background: var(--panel);
+    }
+    .skip-link:focus { transform: none; }
+    .topbar { border-bottom: 1px solid var(--line); background: var(--panel); }
+    .topbar-inner, .topbar-links, .language-links {
+      display: flex;
+      align-items: center;
+      gap: .5rem .8rem;
+      flex-wrap: wrap;
+    }
+    .topbar-inner { justify-content: space-between; min-height: 4.1rem; padding-block: .65rem; }
+    .brand { display: inline-flex; align-items: center; gap: .6rem; font-size: 1.06rem; font-weight: 760; }
+    .brand-mark {
+      display: grid;
+      place-items: center;
+      width: 2rem;
+      height: 2rem;
+      border-radius: .58rem;
+      color: #fff;
+      background: var(--accent);
+      font: 730 .86rem ui-monospace, monospace;
+    }
+    .back { padding: .35rem .2rem; font-size: .83rem; font-weight: 650; text-decoration: none; }
+    .back:hover { text-decoration: underline; }
+    .language-links { gap: .14rem; padding: .2rem; border: 1px solid var(--line); border-radius: .65rem; }
+    .language-links a {
+      padding: .34rem .55rem;
+      border-radius: .43rem;
+      color: var(--muted);
+      text-decoration: none;
+      font-size: .78rem;
+      font-weight: 670;
+    }
+    .language-links a:hover, .language-links a[aria-current] { color: var(--accent-dark); background: var(--accent-wash); }
+    main { padding-block: 1.55rem 1.1rem; }
+    .hero {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(13rem, 17rem);
+      align-items: end;
+      gap: 1.35rem 2rem;
+      margin-block-end: 1.1rem;
+      padding: clamp(1.25rem, 3vw, 2rem);
+      border-radius: var(--radius);
+      color: #fff;
+      background: linear-gradient(110deg, var(--navy) 20%, #323563 80%, #383470);
+    }
+    h1 { max-width: 45rem; font-size: clamp(1.85rem, 3.8vw, 3.05rem); letter-spacing: -.045em; line-height: 1.07; }
+    .intro { max-width: 43rem; margin-block-start: .7rem; color: #e3e6f2; font-size: .99rem; }
+    .environment { padding-inline-start: 1rem; border-inline-start: 2px solid #a9a2fa; }
+    .environment strong { color: #fff; font-size: .88rem; }
+    .environment p { margin-block-start: .32rem; color: #e3e6f2; font-size: .82rem; }
+    .error {
+      margin-block-end: 1rem;
+      padding: .75rem 1rem;
+      border: 1px solid #eab6b1;
+      border-radius: .65rem;
+      color: #842d2a;
+      background: #fff0ee;
+      font-size: .88rem;
+    }
+    .workspace {
+      display: grid;
+      grid-template:
+        "ledger controls" auto
+        "transfers timeline" auto / minmax(0, 1.7fr) minmax(0, 1fr);
+      gap: 1rem;
+      align-items: start;
+    }
+    .card { min-width: 0; padding: 1.15rem 1.25rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+    .card h2 { font-size: 1.13rem; letter-spacing: -.022em; line-height: 1.27; }
+    .controls { grid-area: controls; border-color: #d8d1fd; box-shadow: inset 0 3px 0 #8370e8; }
+    .controls h2 { margin-block-start: .55rem; font-size: 1.35rem; line-height: 1.17; }
+    .controls p { margin-block: .5rem .9rem; color: var(--muted); font-size: .9rem; }
+    .control-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem .65rem; }
+    .control-buttons form { max-width: 100%; }
+    .button {
+      min-height: 2.55rem;
+      max-width: 100%;
+      padding: .58rem .8rem;
+      border: 1px solid var(--accent);
+      border-radius: .5rem;
+      color: #fff;
+      background: var(--accent);
+      font: 700 .86rem / 1.27 system-ui, sans-serif;
+      text-align: left;
+      cursor: pointer;
+    }
+    .button:hover { border-color: var(--accent-dark); background: var(--accent-dark); }
+    .button-secondary { border-color: var(--line); color: var(--muted); background: var(--panel); }
+    .button-secondary:hover { border-color: var(--line); color: var(--ink); background: var(--page); }
+    .badge {
+      display: inline-block;
+      padding: .19rem .47rem;
+      border-radius: .36rem;
+      color: var(--accent-dark);
+      background: var(--accent-wash);
+      font-size: .73rem;
+      font-weight: 740;
+    }
+    .badge[data-status="interrupted"], .badge[data-status="outcome_unknown"] { color: var(--amber); background: var(--amber-wash); }
+    .badge[data-status="accepted"], .badge[data-status="recovered"], .badge[data-status="replayed"] { color: var(--green); background: var(--green-wash); }
+    .ledger { grid-area: ledger; }
+    .balance { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .55rem; }
+    .balance .number { font-size: clamp(1.55rem, 3vw, 2.45rem); font-weight: 760; letter-spacing: -.045em; }
+    .ledger-top { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .63rem; margin-block: .8rem .6rem; }
+    .ledger-top > div { padding: .53rem .65rem; border: 1px solid #e3e6f0; border-radius: .58rem; background: #fafbfe; }
+    .ledger-top dt, .metrics dt, .ledger-ids dt, .row-data dt { color: var(--muted); font-size: .75rem; }
+    .ledger-top dd { align-items: baseline; }
+    .ledger-top dd.starting-balance { display: flex; flex-wrap: wrap; gap: .18rem .42rem; padding-block-start: .1rem; }
+    .starting-balance .number { font-size: 1.25rem; font-weight: 700; }
+    .unit { color: var(--muted); font-size: .72rem; }
+    .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .57rem; }
+    .metrics > div { padding-block: .27rem; }
+    .metrics dd { overflow-wrap: anywhere; font-size: 1.03rem; font-weight: 730; line-height: 1.3; }
+    .ledger-ids { margin-block-start: .62rem; padding-block-start: .61rem; border-top: 1px solid var(--line); }
+    .ledger-ids dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem 1.1rem; }
+    .ledger-ids div, .ledger-top div { min-width: 0; }
+    .ledger-ids dd { padding-block-start: .18rem; overflow-wrap: anywhere; }
+    details { min-width: 0; }
+    details summary { color: var(--accent-dark); font-size: .79rem; font-weight: 680; cursor: pointer; }
+    details summary:hover { text-decoration: underline; }
+    details[open] summary { margin-block-end: .34rem; }
+    .transfers { grid-area: transfers; }
+    .transfers > h2 { margin-block-end: .17rem; }
+    .empty-transfers { color: var(--muted); font-size: .88rem; padding-block: .35rem; }
+    .transfer-list { padding: 0; list-style: none; }
+    .transfer {
+      display: grid;
+      grid-template-columns: minmax(7rem, .8fr) minmax(0, 1.8fr) minmax(7rem, 1fr);
+      align-items: start;
+      gap: .34rem .8rem;
+      padding-block: .72rem;
+      border-bottom: 1px solid var(--line);
+    }
+    .transfer:last-child { border-bottom: 0; padding-block-end: 0; }
+    .transfer h3 { font-size: .81rem; font-weight: 680; }
+    .transfer-amount { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .34rem; font-size: .98rem; font-weight: 730; }
+    .row-data dd { line-height: 1.38; }
+    .row-data dd + dt { margin-block-start: .33rem; }
+    .transaction-code { display: block; padding-block-start: .22rem; font-size: .68rem; color: var(--muted); }
+    .recovered-mark { display: block; margin-block-start: .24rem; color: var(--green); font-size: .73rem; font-weight: 680; }
+    .signature { grid-column: 2 / -1; padding-block-start: .12rem; }
+    .signature code { display: block; padding: .43rem .52rem; border-radius: .35rem; background: var(--page); }
+    .timeline { grid-area: timeline; }
+    .timeline-list { list-style: none; padding: .65rem 0 0; }
+    .timeline-step { position: relative; padding: .23rem 0 .63rem 1.25rem; border-inline-start: 1px solid var(--line); }
+    .timeline-step:last-child { border-color: transparent; padding-block-end: .04rem; }
+    .timeline-step::before {
+      position: absolute;
+      inset: .32rem auto auto -.31rem;
+      content: "";
+      width: .56rem;
+      height: .56rem;
+      border: 1px solid #74809b;
+      border-radius: 50%;
+      background: var(--panel);
+    }
+    .timeline-step[data-progress="done"]::before { border-color: var(--green); background: var(--green); }
+    .timeline-step[data-progress="current"]::before { border-color: var(--accent); background: var(--accent); box-shadow: 0 0 0 3px var(--accent-wash); }
+    .timeline-step h3 { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem .55rem; font-size: .91rem; }
+    .timeline-step p { color: var(--muted); font-size: .8rem; }
+    .progress { color: var(--muted); font-size: .69rem; font-weight: 720; }
+    .timeline-step[data-progress="current"] .progress { color: var(--accent-dark); }
+    .timeline-step[data-progress="done"] .progress { color: var(--green); }
+    .build-info { padding-block: 0 1.15rem; color: var(--muted); font-size: .75rem; }
+    .build-info h2 { color: var(--ink); font-size: .78rem; margin-block-end: .22rem; }
+    .build-info dl, .build-info div { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem .55rem; min-width: 0; }
+    .build-info dl { gap: .3rem 1.15rem; }
+    .build-info dd { max-width: 100%; overflow-wrap: anywhere; }
+    @media (max-width: 55rem) {
+      .hero { grid-template-columns: minmax(0, 1fr); }
+      .environment { display: block; }
+      .workspace { grid-template: "controls" "ledger" "transfers" "timeline" / minmax(0, 1fr); }
+    }
+    @media (max-width: 34rem) {
+      .container { width: calc(100% - 1.35rem); }
+      .card { padding-inline: .88rem; }
+      .ledger-ids dl, .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .transfer { grid-template-columns: minmax(0, 1fr) auto; }
+      .row-data { grid-column: 1 / -1; grid-row: 2; }
+      .signature { grid-column: 1 / -1; }
+    }
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">{{ copy.skip }}</a>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">&gt;_</span>AgentOps</div>
+      <div class="topbar-links">
+        <a class="back" href="{% url 'sandbox' %}"><span aria-hidden="true">←</span> {{ copy.back }}</a>
+        <nav class="language-links" aria-label="{{ copy.languages }}">
+          <a href="?lang=en" lang="en" hreflang="en"{% if locale == "en" %} aria-current="page"{% endif %}>English</a>
+          <a href="?lang=es" lang="es" hreflang="es"{% if locale == "es" %} aria-current="page"{% endif %}>Español</a>
+          <a href="?lang=ru" lang="ru" hreflang="ru"{% if locale == "ru" %} aria-current="page"{% endif %}>Русский</a>
+        </nav>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="container" tabindex="-1" data-stage="{{ stage }}">
+    <header class="hero">
+      <div>
+        <h1>{{ copy.title }}</h1>
+        <p class="intro">{{ copy.intro }}</p>
+      </div>
+      <aside class="environment">
+        <strong>{{ copy.environment }}</strong>
+        <p>{{ copy.scope }}</p>
+      </aside>
+    </header>
+
+    {% if error %}
+      <p class="error" role="alert">
+        {% if error in copy.errors %}
+          {% for code, message in copy.errors.items %}{% if code == error %}{{ message }}{% endif %}{% endfor %}
+        {% else %}
+          {{ copy.errors.unavailable }}
+        {% endif %}
+      </p>
+    {% endif %}
+
+    <div class="workspace">
+      <section class="card controls" aria-labelledby="action-title">
+        {% for key, action in copy.stages.items %}
+          {% if stage == key %}
+            <span class="badge" data-status="{{ stage }}">{{ action.status }}</span>
+            <h2 id="action-title">{{ action.title }}</h2>
+            <p>{{ action.description }}</p>
+            <div class="control-buttons">
+              <form method="post" action="">
+                {% csrf_token %}
+                <button type="submit" class="button" name="action" value="{{ action.action }}">{{ action.button }}</button>
+              </form>
+              {% if stage != "new" %}
+                <form method="post" action="">
+                  {% csrf_token %}
+                  <button type="submit" class="button button-secondary" name="action" value="reset">{{ copy.reset }}</button>
+                </form>
+              {% endif %}
+            </div>
+          {% endif %}
+        {% endfor %}
+      </section>
+
+      <section class="card ledger" aria-labelledby="ledger-title">
+        <h2 id="ledger-title">{{ copy.ledger }}</h2>
+        <dl class="ledger-top">
+          <div>
+            <dt>{{ copy.balance }}</dt>
+            <dd class="balance">
+              <span class="number" id="payer-balance">{% if report %}{{ report.ending_balance_lamports|unlocalize }}{% else %}—{% endif %}</span>
+              <span class="unit">{{ copy.unit }}</span>
+            </dd>
+          </div>
+          <div>
+            <dt>{{ copy.starting_balance }}</dt>
+            <dd class="starting-balance">
+              <span class="number" id="starting-balance">{% if report %}{{ report.starting_balance_lamports|unlocalize }}{% else %}—{% endif %}</span>
+              <span class="unit">{{ copy.unit }}</span>
+            </dd>
+          </div>
+        </dl>
+        <dl class="metrics">
+          <div>
+            <dt>{{ copy.debits }}</dt>
+            <dd class="number" id="debit-count">{% if report %}{{ report.debit_count|unlocalize }}{% else %}—{% endif %}</dd>
+          </div>
+          <div>
+            <dt>{{ copy.acknowledgements }}</dt>
+            <dd class="number" id="accepted-count">{% if report %}{{ report.accepted_count|unlocalize }}{% else %}—{% endif %}</dd>
+          </div>
+          <div>
+            <dt>{{ copy.amount }}</dt>
+            <dd><span class="number" id="amount-total">{% if report %}{{ report.total_lamports|unlocalize }}{% else %}—{% endif %}</span> <span class="unit">{{ copy.unit }}</span></dd>
+          </div>
+          <div>
+            <dt>{{ copy.fees }}</dt>
+            <dd><span class="number" id="fee-total">{% if report %}{{ report.total_fee_lamports|unlocalize }}{% else %}—{% endif %}</span> <span class="unit">{{ copy.unit }}</span></dd>
+          </div>
+        </dl>
+        {% if report %}
+          <div class="ledger-ids">
+            <dl>
+              <div><dt>{{ copy.ledger_id }}</dt><dd><code id="ledger-id">{{ report.ledger_id }}</code></dd></div>
+              <div><dt>{{ copy.payer }}</dt><dd><code id="payer">{{ report.payer }}</code></dd></div>
+            </dl>
+          </div>
+        {% endif %}
+      </section>
+
+      <section class="card transfers" aria-labelledby="transfers-title">
+        <h2 id="transfers-title">{{ copy.transfers }}</h2>
+        {% if report.transactions %}
+          <ol class="transfer-list" aria-label="{{ copy.transfers }}">
+            {% for transaction in report.transactions %}
+              <li class="transfer" data-transfer-index="{{ transaction.index|unlocalize }}" data-transfer-status="{{ transaction.status }}">
+                <div>
+                  <h3>{{ copy.transfer }} {{ transaction.index }}</h3>
+                  <div class="transfer-amount"><span class="number">{{ transaction.lamports|unlocalize }}</span><span class="unit">{{ copy.unit }}</span></div>
+                </div>
+                <dl class="row-data">
+                  <dt>{{ copy.recipient }}</dt>
+                  <dd><code>{{ transaction.recipient }}</code></dd>
+                  <dt>{{ copy.fee }}</dt>
+                  <dd class="number">{% if transaction.status == "prepared" %}—{% else %}{{ transaction.fee_lamports|unlocalize }} {{ copy.unit }}{% endif %}</dd>
+                </dl>
+                <div class="transaction-status">
+                  <span class="badge" data-status="{{ transaction.status }}">
+                    {% if transaction.status in copy.transaction_states %}
+                      {% for code, label in copy.transaction_states.items %}{% if code == transaction.status %}{{ label }}{% endif %}{% endfor %}
+                    {% else %}
+                      {{ transaction.status }}
+                    {% endif %}
+                  </span>
+                  {% if transaction.status == "outcome_unknown" %}
+                    <code class="transaction-code">{{ transaction.status }}</code>
+                  {% endif %}
+                  {% if transaction.recovered %}
+                    <small class="recovered-mark">{{ copy.restored }}</small>
+                  {% endif %}
+                </div>
+                {% if transaction.signature %}
+                  <details class="signature">
+                    <summary>{{ copy.signature }}</summary>
+                    <code id="signature-{{ transaction.index|unlocalize }}">{{ transaction.signature }}</code>
+                  </details>
+                {% endif %}
+              </li>
+            {% endfor %}
+          </ol>
+        {% else %}
+          <p class="empty-transfers">{{ copy.empty_transfers }}</p>
+        {% endif %}
+      </section>
+
+      <section class="card timeline" aria-labelledby="timeline-title">
+        <h2 id="timeline-title">{{ copy.timeline }}</h2>
+        <ol class="timeline-list">
+          {% for step in copy.steps %}
+            <li class="timeline-step" data-progress="{% if step.stage == stage %}current{% elif stage in step.complete_in %}done{% else %}pending{% endif %}"{% if step.stage == stage %} aria-current="step"{% endif %}>
+              <h3>
+                {{ step.title }}
+                <span class="progress">{% if step.stage == stage %}{{ copy.step_current }}{% elif stage in step.complete_in %}{{ copy.step_done }}{% else %}{{ copy.step_pending }}{% endif %}</span>
+              </h3>
+              <p>{{ step.description }}</p>
+            </li>
+          {% endfor %}
+        </ol>
+      </section>
+    </div>
+  </main>
+
+  <footer class="container build-info" aria-labelledby="build-heading">
+    <h2 id="build-heading">{{ copy.build }}</h2>
+    <dl>
+      <div><dt>{{ copy.build_version }}</dt><dd>{{ build.version|default:copy.build_unknown }}</dd></div>
+      <div><dt>{{ copy.build_commit }}</dt><dd><code>{{ build.git_sha|default:copy.build_unknown }}</code></dd></div>
+      <div><dt>{{ copy.build_deployed }}</dt><dd>{% if build.deployed_at %}<time datetime="{{ build.deployed_at }}">{{ build.deployed_at }}</time>{% else %}{{ copy.build_unknown }}{% endif %}</dd></div>
+    </dl>
+  </footer>
+</body>
+</html>

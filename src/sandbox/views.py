@@ -1,6 +1,7 @@
 """Session-bound browser exercise. The only command input is a fixed action name."""
 
 from hashlib import sha256
+from uuid import UUID
 
 from django.conf import settings
 from django.contrib.auth import login, logout
@@ -16,11 +17,13 @@ from src.core.build_info import build_info
 from src.side_effects.models import OperationTransition, TransitionReason
 from src.side_effects.services import SideEffectError, StateConflict
 
-from . import scenario
+from . import scenario, solana_copy
 from .copy import page_copy
 
 _LOCALE_COOKIE = "agentops_sandbox_locale"
 _WORKFLOW = "sandbox_workflow"
+_SOLANA_LEDGER = "sandbox_solana_ledger"
+_SOLANA_REPLAY = "sandbox_solana_replayed"
 
 
 def _limited(request, action):
@@ -67,9 +70,7 @@ def _command(request, action):
 def sandbox(request):
     if not getattr(settings, "BROWSER_SANDBOX", False):
         raise Http404
-    locale = request.GET.get("lang", request.COOKIES.get(_LOCALE_COOKIE, "en"))
-    if locale not in {"en", "es", "ru"}:
-        locale = "en"
+    locale = _locale(request)
     error, status = None, 200
     if request.method == "POST":
         action = request.POST.get("action")
@@ -109,6 +110,7 @@ def sandbox(request):
         {
             "locale": locale,
             "copy": page_copy(locale),
+            "solana_enabled": getattr(settings, "SANDBOX_SOLANA", False),
             "build": build_info(),
             "run": run,
             "operation": operation,
@@ -120,6 +122,15 @@ def sandbox(request):
         },
         status=status,
     )
+    return _page_headers(request, response, locale)
+
+
+def _locale(request):
+    locale = request.GET.get("lang", request.COOKIES.get(_LOCALE_COOKIE, "en"))
+    return locale if locale in {"en", "es", "ru"} else "en"
+
+
+def _page_headers(request, response, locale):
     response["Content-Language"] = locale
     response["Content-Security-Policy"] = (
         "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
@@ -136,3 +147,91 @@ def sandbox(request):
             samesite="Strict",
         )
     return response
+
+
+def _solana_stage(snapshot, replayed):
+    if snapshot is None:
+        return "new"
+    if not snapshot["authorized"]:
+        return "ready"
+    if snapshot["accepted_count"] != len(snapshot["transactions"]):
+        return "interrupted"
+    return "replayed" if replayed else "recovered"
+
+
+@never_cache
+@require_http_methods(["GET", "POST"])
+@csrf_protect
+def solana(request):
+    """Session-only synthetic transfers. The browser never supplies a ledger ID or a payload."""
+    if not getattr(settings, "BROWSER_SANDBOX", False) or not getattr(
+        settings, "SANDBOX_SOLANA", False
+    ):
+        raise Http404
+    from src.side_effects.providers.solana_postgres import LedgerError, PostgresSolanaAdapter
+    from src.side_effects.solana_worker import prepare_demo, process_batch, report
+
+    locale = _locale(request)
+    action = None
+    permitted = {
+        "start": ("new",),
+        "interrupt": ("ready",),
+        "recover": ("interrupted",),
+        "replay": ("recovered", "replayed"),
+        "reset": ("ready", "interrupted", "recovered", "replayed"),
+    }
+    if request.method == "POST":
+        action = request.POST.get("action")
+        if (
+            request.content_type != "application/x-www-form-urlencoded"
+            or set(request.POST) - {"action", "csrfmiddlewaretoken"}
+            or len(request.POST.getlist("action")) != 1
+            or action not in permitted
+        ):
+            return HttpResponseBadRequest()
+    error, status = None, 200
+    snapshot, stage = None, "new"
+    try:
+        identifier = request.session.get(_SOLANA_LEDGER)
+        adapter = PostgresSolanaAdapter(UUID(identifier)) if identifier else None
+        if adapter:
+            snapshot = report(adapter)
+        stage = _solana_stage(snapshot, request.session.get(_SOLANA_REPLAY))
+        if action:
+            if _limited(request, f"solana-{action}"):
+                error, status = "throttle", 429
+            elif stage not in permitted[action]:
+                error, status = "conflict", 409
+            else:
+                if action == "start":
+                    request.session[_SOLANA_LEDGER] = str(prepare_demo().ledger_id)
+                elif action == "reset":
+                    request.session.pop(_SOLANA_LEDGER, None)
+                    request.session.pop(_SOLANA_REPLAY, None)
+                elif adapter:
+                    if action == "interrupt":
+                        adapter.authorize()
+                        process_batch(adapter, interrupt_after=4)
+                    else:
+                        process_batch(adapter)
+                        if action == "replay":
+                            if report(adapter) != snapshot:
+                                raise LedgerError("Replay changed the ledger")
+                            request.session[_SOLANA_REPLAY] = True
+                return redirect("sandbox-solana")
+    except (LedgerError, ObjectDoesNotExist):
+        error, status = "unavailable", 503
+    response = render(
+        request,
+        "sandbox/solana.html",
+        {
+            "locale": locale,
+            "copy": solana_copy.page_copy(locale),
+            "build": build_info(),
+            "stage": stage,
+            "report": snapshot,
+            "error": error,
+        },
+        status=status,
+    )
+    return _page_headers(request, response, locale)

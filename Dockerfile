@@ -43,7 +43,10 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     case "$TARGETARCH" in amd64) UV_TARGET_PLATFORM=x86_64-unknown-linux-musl ;; arm64) UV_TARGET_PLATFORM=aarch64-unknown-linux-musl ;; *) exit 1 ;; esac; \
     uv sync --frozen --no-dev --extra aws --extra gcp --python-platform "$UV_TARGET_PLATFORM"
 
-FROM python:3.12-alpine3.25@sha256:f78d4aeebc7903c6a445e7480e2d765dc0f67e6d235564e66f1f556172e60612
+FROM python:3.12-alpine3.25@sha256:cacea6413405af7efdaae645a67f890109dc8a3b5f138162491a2e56e87306a8
+# The base includes the Kerberos update but predates Alpine's SQLite backport.
+# Require the signed, patched package even when reusing a cached base image.
+RUN apk add --no-cache 'sqlite-libs>=3.54.1-r1'
 COPY --from=native-libraries /usr/lib/libgcc_s.so.1 /usr/lib/libgcc_s.so.1
 COPY --from=native-libraries /usr/lib/libstdc++.so.6 /usr/lib/libstdc++.so.6
 COPY --from=native-libraries /usr/lib/libstdc++.so.6.0.34 /usr/lib/libstdc++.so.6.0.34

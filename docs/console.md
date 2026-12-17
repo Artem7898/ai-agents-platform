@@ -20,6 +20,17 @@ A host can offer an isolated exercise at `/sandbox/` on a separate origin. Ask t
 
 The lab uses a real PostgreSQL journal. It simulates a missing response by withholding acknowledgement. It makes no provider request, kills no worker and sends no email or payment. For a separate process-crash experiment, use the [recovery guide](recovery-evidence-demo.md).
 
+### Solana recovery
+
+The same sandbox offers a second exercise at `/sandbox/solana/`. After [starting the sandbox](#hosting-the-exercise) locally, open [the Solana demo](http://127.0.0.1:18086/sandbox/solana/). The original notification exercise remains at [the original address](http://127.0.0.1:18086/sandbox/).
+
+1. Choose **Review four transfers** and check the recipients and amounts. The four proposed LiteSVM transfers total 10,000,000 test lamports. No wallet or real funds are involved.
+2. Choose **Approve transfers and simulate interruption**. PostgreSQL records all four debits, but the worker records only three acknowledgements. The fourth transfer shows **Outcome unknown**.
+3. Select **Recover stored receipt**. Check that the signature stays the same and all four transfers now show as accepted.
+4. Select **Replay same request**. Expect four debits, 20,000 lamports in fees and a final balance of 989,980,000 lamports. Reset to start a new exercise.
+
+The browser simulates the interruption without stopping a process. To terminate a dedicated worker and inspect its history from a new process, use the [Solana CLI exercise](side-effects.md#solana-worker-recovery). The sandbox stores history in its temporary PostgreSQL database. Stopping the database container discards that history.
+
 ### Hosting the exercise
 
 From the repository root on a host with Git, Docker Compose v2, OpenSSL, curl and a POSIX shell, run
@@ -28,7 +39,7 @@ From the repository root on a host with Git, Docker Compose v2, OpenSSL, curl an
 sh deploy/sandbox/start.sh
 ```
 
-The launcher builds the committed Git revision, generates a temporary database password, starts a dedicated PostgreSQL instance, applies migrations and checks the gateway at `http://127.0.0.1:18086/sandbox/`. Build and image downloads require network access. To use a different port, set `SANDBOX_PORT`. If your build proxy uses a private CA, set `SANDBOX_BUILD_CA` to its trusted certificate bundle.
+The launcher builds the committed Git revision, generates a temporary database password, starts a dedicated PostgreSQL instance, applies migrations and checks both sandbox pages at `http://127.0.0.1:18086`. Build and image downloads require network access. To run alongside an existing sandbox, choose a separate project and port with `SANDBOX_PROJECT=agentops-solana SANDBOX_PORT=18087 sh deploy/sandbox/start.sh`. Use that project name with `-p` when stopping it. If your build proxy uses a private CA, set `SANDBOX_BUILD_CA` to its trusted certificate bundle.
 
 Only the gateway publishes a loopback port. The application and database use internal networks. The sandbox uses a separate settings module and URL configuration. It exposes no admin panel, arbitrary execution API or infrastructure controls. Keep the standard application and worker on their own database.
 

@@ -54,6 +54,25 @@ def _transfer_fields(payload: bytes) -> tuple[Pubkey, int]:
         raise ValueError("Expected a Solana public key and positive integer lamports") from None
 
 
+def _validate_transfer(payer: Pubkey, intent_key: str, payload: bytes) -> tuple[Pubkey, int]:
+    if not isinstance(intent_key, str) or not 1 <= len(intent_key) <= 512 or not intent_key.strip():
+        raise ValueError("A bounded intent key is required")
+    recipient, amount = _transfer_fields(payload)
+    if recipient in (payer, SYSTEM_PROGRAM_ID):
+        raise ValueError("Select a different recipient for the test transfer")
+    return recipient, amount
+
+
+def _sign_transfer(vm: LiteSVM, signer: Keypair, recipient: Pubkey, amount: int) -> Transaction:
+    # Identical transfers under distinct keys must have different signatures.
+    vm.expire_blockhash()
+    payer = signer.pubkey()
+    instruction = transfer(TransferParams(from_pubkey=payer, to_pubkey=recipient, lamports=amount))
+    tx = Transaction.new_signed_with_payer([instruction], payer, [signer], vm.latest_blockhash())
+    tx.verify()
+    return tx
+
+
 def _unknown(reason: str) -> ReconciliationFinding:
     return ReconciliationFinding(Finding.UNKNOWN, event_type="unknown", error_kind=reason)
 
@@ -115,15 +134,7 @@ class SolanaAdapter:
 
     async def send(self, *, intent_key: str, payload: bytes) -> ReconciliationFinding:
         """Sign once per intent. A replay is a lookup, including after an interruption."""
-        if (
-            not isinstance(intent_key, str)
-            or not 1 <= len(intent_key) <= 512
-            or not intent_key.strip()
-        ):
-            raise ValueError("A bounded intent key is required")
-        recipient, amount = _transfer_fields(payload)
-        if recipient in (self._signer.pubkey(), SYSTEM_PROGRAM_ID):
-            raise ValueError("Select a different recipient for the test transfer")
+        recipient, amount = _validate_transfer(self._signer.pubkey(), intent_key, payload)
         digest = hashlib.sha256(payload).hexdigest()
         with self._lock:
             previous = self._intents.get(intent_key)
@@ -133,16 +144,7 @@ class SolanaAdapter:
                 return self._lookup(previous)
             if len(self._intents) >= _INTENT_LIMIT:
                 raise ValueError("Solana demo history is full")
-            # Identical transfers under distinct keys must have different signatures.
-            self._vm.expire_blockhash()
-            payer = self._signer.pubkey()
-            instruction = transfer(
-                TransferParams(from_pubkey=payer, to_pubkey=recipient, lamports=amount)
-            )
-            tx = Transaction.new_signed_with_payer(
-                [instruction], payer, [self._signer], self._vm.latest_blockhash()
-            )
-            tx.verify()
+            tx = _sign_transfer(self._vm, self._signer, recipient, amount)
             intent = _Intent(digest, tx.signatures[0])
             self._intents[intent_key] = intent
             try:

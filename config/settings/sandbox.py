@@ -26,6 +26,7 @@ if (
     raise ImproperlyConfigured("Set SANDBOX_DATABASE_URL to a separate agentops_sandbox database")
 DATABASES = {"default": sandbox_db}
 BROWSER_SANDBOX = True
+SANDBOX_SOLANA = os.environ.get("SANDBOX_SOLANA") == "1"
 ROOT_URLCONF = "src.sandbox.urls"
 DEBUG = False
 SECRET_KEY = secrets.token_urlsafe(64)

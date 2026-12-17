@@ -9,7 +9,7 @@
 	}
 	@lab {
 		method GET POST
-		path / /sandbox/
+		path / /sandbox/ /sandbox/solana/
 	}
 	handle @lab {
 		reverse_proxy web:8000 {
