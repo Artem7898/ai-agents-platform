@@ -16,6 +16,15 @@
 			header_up X-Forwarded-Proto {$SANDBOX_SCHEME:http}
 		}
 	}
+	@platform {
+		method GET
+		path /sandbox/platform/
+	}
+	handle @platform {
+		reverse_proxy web:8000 {
+			header_up X-Forwarded-Proto {$SANDBOX_SCHEME:http}
+		}
+	}
 	handle {
 		respond 404
 	}
