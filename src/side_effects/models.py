@@ -341,3 +341,59 @@ class OperationTransition(AppendOnlyModel):
                 fields=["operation", "state_version"], name="effects_unique_transition_version"
             )
         ]
+
+
+class SolanaLedger(models.Model):
+    """One isolated synthetic payer. Only the public key survives preparation."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    payer = models.CharField(max_length=44, unique=True)
+    starting_lamports = models.PositiveBigIntegerField()
+    balance_lamports = models.PositiveBigIntegerField()
+    committed_count = models.PositiveSmallIntegerField(default=0)
+    created_at = models.DateTimeField(default=timezone.now)
+    authorized_at = models.DateTimeField(null=True)
+
+
+class SolanaTransfer(AppendOnlyModel):
+    """A signed, immutable intent committed before any transfer is authorized."""
+
+    ledger = models.ForeignKey(SolanaLedger, on_delete=models.PROTECT, related_name="transfers")
+    position = models.PositiveSmallIntegerField()
+    intent_key = models.CharField(max_length=512)
+    payload = models.BinaryField(max_length=512)
+    signature = models.CharField(max_length=88, unique=True)
+    signed_transaction = models.BinaryField()
+    prepared_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("ledger", "intent_key"), name="solana_ledger_intent"),
+            models.UniqueConstraint(fields=("ledger", "position"), name="solana_ledger_position"),
+        ]
+
+
+class SolanaReceipt(AppendOnlyModel):
+    """The synthetic debit and this provider record share one SQL transaction."""
+
+    transfer = models.OneToOneField(
+        SolanaTransfer, on_delete=models.PROTECT, related_name="receipt"
+    )
+    successful = models.BooleanField()
+    metadata = models.BinaryField()
+    evidence_hash = models.CharField(max_length=64)
+    recipient = models.CharField(max_length=44)
+    recipient_balance_lamports = models.PositiveBigIntegerField()
+    payer_balance_lamports = models.PositiveBigIntegerField()
+    fee_lamports = models.PositiveBigIntegerField()
+    committed_at = models.DateTimeField(default=timezone.now)
+
+
+class SolanaAcknowledgement(AppendOnlyModel):
+    """Separate worker checkpoint. A missing acknowledgement never cancels a receipt."""
+
+    receipt = models.OneToOneField(
+        SolanaReceipt, on_delete=models.PROTECT, related_name="acknowledgement"
+    )
+    recovered = models.BooleanField()
+    acknowledged_at = models.DateTimeField(default=timezone.now)
