@@ -40,7 +40,17 @@ try {
   assert.equal(await page.locator("#operation-id").innerText(), operation);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.screenshot({ path: path.join(output, "sandbox-ru.png"), fullPage: true });
-  await page.locator('a[href="?lang=en"]').click();
+  // Keep the full translated link readable even with wide system fonts.
+  await page.setViewportSize({ width: 320, height: 850 });
+  for (const language of ["ru", "es", "en"]) {
+    if (language !== "ru") {
+      await page.locator(`a[href="?lang=${language}"]`).click();
+    }
+    const link = page.locator(`a[href="/sandbox/platform/#lang=${language}"]`);
+    assert.ok(await link.isVisible());
+    assert.ok(await link.evaluate((element) => element.scrollWidth <= element.clientWidth));
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
   await button("Reset session").click();
   await button("Create test account").waitFor();
   assert.equal(await page.locator("#operation-id").count(), 0);

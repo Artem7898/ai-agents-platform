@@ -108,8 +108,14 @@
       align-items: center;
       gap: .5rem;
     }
-    .topbar-actions { flex-wrap: wrap; }
-    .sandbox-link { text-decoration: none; }
+    .topbar-actions {
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+    .sandbox-link {
+      overflow-wrap: anywhere;
+      text-decoration: none;
+    }
     .language-links {
       padding: .23rem;
       gap: .2rem;
@@ -303,7 +309,6 @@
       background: var(--panel);
       border-color: var(--line);
       color: var(--text);
-      white-space: nowrap;
     }
     .button-secondary:hover { background: var(--page); }
     .button:disabled {
@@ -488,7 +493,7 @@
     }
     @media (max-width: 40rem) {
       .topbar-inner { flex-wrap: wrap; padding-block: .6rem; }
-      .topbar-actions { flex-wrap: wrap; }
+      .topbar-actions { width: 100%; }
       .journal-layout { grid-template-columns: 2rem minmax(0, 1fr); }
       .column-headings { display: none; }
       .journal-entry { gap: .3rem .65rem; }
