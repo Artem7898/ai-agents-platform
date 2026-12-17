@@ -50,7 +50,7 @@ services:
           import json, os, urllib.request
           headers = {"Host": json.loads(os.environ["ALLOWED_HOSTS"])[0], "X-Forwarded-Proto": "https"}
           opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-          for path in ("/sandbox/", "/sandbox/solana/"):
+          for path in ("/sandbox/", "/sandbox/solana/", "/sandbox/platform/"):
               request = urllib.request.Request("http://127.0.0.1:8000" + path, headers=headers)
               with opener.open(request, timeout=3) as response:
                   assert response.status == 200

@@ -2,6 +2,10 @@
 
 A Django 5.2 LTS backend for persisted AI workflows, with Django REST Framework for CRUD, FastAPI for execution commands, PostgreSQL, and a separate outbox worker. Python 3.12 or newer is required.
 
+**[Try the interactive AgentOps demo](src/console/templates/sandbox/platform.html)** · [Walkthrough](docs/console.md#interactive-platform-demo) · [Original video](docs/agentops-video-guide.md)
+
+On GitHub, select **Download raw file** and open `platform.html` in a browser with JavaScript enabled. It works offline without installation, an account or API keys. Open the sample ticket **ES-001** about a duplicate charge. Change **Access** to **Billing**, approve the decision and repeat the request to verify that the receipt stays the same. All demo data stays in your browser.
+
 The project provides a foundation for authenticated workflow execution, graph validation, checkpoints and recovery. External tool effects need their own idempotency guarantees: retrying a message cannot guarantee exactly-once effects in another system. Latency, throughput and availability depend on the deployment and must be measured there.
 
 [Русская инструкция](README_RU.md) · [Documentation](docs/index.md) · [Security policy](SECURITY.md) · [Browser console](docs/console.md) · [Operations and recovery](docs/operations.md) · [LLM runtimes](docs/llm-runtimes.md) · [Secret Manager](docs/secret-manager.md) · [GGUF pilot](docs/cloud-gguf.md) · [Subscriptions and billing](docs/subscriptions-billing.md)

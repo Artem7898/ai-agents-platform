@@ -31,9 +31,10 @@ APP_DEPLOYED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 export APP_DEPLOYED_AT
 compose up --wait --no-build
 base_url="http://127.0.0.1:${SANDBOX_PORT:-18086}"
-for path in /sandbox/ /sandbox/solana/; do
+for path in /sandbox/ /sandbox/solana/ /sandbox/platform/; do
     curl --noproxy '*' --fail --silent --show-error --output /dev/null --max-time 5 \
         --retry 5 --retry-connrefused --retry-delay 1 "$base_url$path"
 done
 printf 'Browser sandbox listening at %s/sandbox/\n' "$base_url"
 printf 'Solana demo listening at %s/sandbox/solana/\n' "$base_url"
+printf 'Platform demo listening at %s/sandbox/platform/\n' "$base_url"

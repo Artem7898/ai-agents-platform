@@ -4,6 +4,17 @@ English · [Русский](console-ru.md)
 
 The console at `/console/` provides a browser interface for the existing workflow platform. Its light dashboard, purple navigation and card layout follow the supplied AgentOps reference. The cards use workspace data: the application does not populate production counters with the screenshot's example values.
 
+## Interactive platform demo
+
+Open `src/console/templates/sandbox/platform.html` in a browser with JavaScript enabled. On GitHub, use **Download raw file** to save the HTML first. This single file works offline without installation, sign-in or API keys. To host the same demo, run `sh deploy/sandbox/start.sh` from the repository root and open [the platform preview](http://127.0.0.1:18086/sandbox/platform/). See [hosting requirements](#hosting-the-exercise).
+
+1. Start on the dashboard. English is the default. Switch to Español or Русский at any point. Explore the simulated provider, set the agent’s token limit and inspect the review workflow.
+2. Open **ES-001** from the [original video](agentops-video-guide.md). The customer reports a duplicate charge. Change the suggested **Access** category to **Billing** and explicitly approve the decision. Repeat the request and check that only one receipt exists.
+3. Confirm **Billing** for **ES-B02**, correct **ES-B08** to technical support, hand off **ES-B19** for clarification and reject **ES-B11** as unsolicited advertising. Handoff and rejection create no receipts.
+4. Simulate a lost notification response and check why the retry is blocked. Review simulated usage and reset the demo for a new session.
+
+All examples are synthetic. The demo creates no platform account, makes no model calls and writes no platform records. It keeps progress in `localStorage` when available. Otherwise, progress lasts until you reload or close the page. The original [browser sandbox](#browser-sandbox) remains available at `/sandbox/`.
+
 ## Interface language
 
 Choose **English**, **Español** or **Русский** in the header, including on the sign-in screen. The console keeps the current page and open forms when you change language. The browser remembers the preference for later visits on the same site. English is the default. The selected language applies to interface text and to displayed dates and quantities. Names, prompts, notes and other authored content appear as entered.
@@ -39,7 +50,7 @@ From the repository root on a host with Git, Docker Compose v2, OpenSSL, curl an
 sh deploy/sandbox/start.sh
 ```
 
-The launcher builds the committed Git revision, generates a temporary database password, starts a dedicated PostgreSQL instance, applies migrations and checks both sandbox pages at `http://127.0.0.1:18086`. Build and image downloads require network access. To run alongside an existing sandbox, choose a separate project and port with `SANDBOX_PROJECT=agentops-solana SANDBOX_PORT=18087 sh deploy/sandbox/start.sh`. Use that project name with `-p` when stopping it. If your build proxy uses a private CA, set `SANDBOX_BUILD_CA` to its trusted certificate bundle.
+The launcher builds the committed Git revision, generates a temporary database password, starts a dedicated PostgreSQL instance, applies migrations and checks the sandbox pages at `http://127.0.0.1:18086`. Build and image downloads require network access. To run alongside an existing sandbox, choose a separate project and port with `SANDBOX_PROJECT=agentops-solana SANDBOX_PORT=18087 sh deploy/sandbox/start.sh`. Use that project name with `-p` when stopping it. If your build proxy uses a private CA, set `SANDBOX_BUILD_CA` to its trusted certificate bundle.
 
 Only the gateway publishes a loopback port. The application and database use internal networks. The sandbox uses a separate settings module and URL configuration. It exposes no admin panel, arbitrary execution API or infrastructure controls. Keep the standard application and worker on their own database.
 

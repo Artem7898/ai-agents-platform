@@ -1,17 +1,18 @@
 """Session-bound browser exercise. The only command input is a fixed action name."""
 
 from hashlib import sha256
+from pathlib import Path
 from uuid import UUID
 
 from django.conf import settings
 from django.contrib.auth import login, logout
 from django.core.cache import cache
 from django.core.exceptions import ObjectDoesNotExist
-from django.http import Http404, HttpResponseBadRequest
+from django.http import Http404, HttpResponse, HttpResponseBadRequest
 from django.shortcuts import redirect, render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
-from django.views.decorators.http import require_http_methods
+from django.views.decorators.http import require_GET, require_http_methods
 
 from src.core.build_info import build_info
 from src.side_effects.models import OperationTransition, TransitionReason
@@ -24,6 +25,7 @@ _LOCALE_COOKIE = "agentops_sandbox_locale"
 _WORKFLOW = "sandbox_workflow"
 _SOLANA_LEDGER = "sandbox_solana_ledger"
 _SOLANA_REPLAY = "sandbox_solana_replayed"
+_PLATFORM_DEMO = Path(__file__).resolve().parents[1] / "console/templates/sandbox/platform.html"
 
 
 def _limited(request, action):
@@ -146,6 +148,20 @@ def _page_headers(request, response, locale):
             httponly=True,
             samesite="Strict",
         )
+    return response
+
+
+@never_cache
+@require_GET
+def platform_demo(request):
+    if not getattr(settings, "BROWSER_SANDBOX", False):
+        raise Http404
+    response = HttpResponse(_PLATFORM_DEMO.read_bytes(), content_type="text/html; charset=utf-8")
+    response["Content-Security-Policy"] = (
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; "
+        "connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; "
+        "frame-ancestors 'none'"
+    )
     return response
 
 
