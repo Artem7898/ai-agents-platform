@@ -44,9 +44,13 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --extra aws --extra gcp --python-platform "$UV_TARGET_PLATFORM"
 
 FROM python:3.12-alpine3.25@sha256:cacea6413405af7efdaae645a67f890109dc8a3b5f138162491a2e56e87306a8
-# The base includes the Kerberos update but predates Alpine's SQLite backport.
-# Require the signed, patched package even when reusing a cached base image.
-RUN apk add --no-cache 'sqlite-libs>=3.54.1-r1'
+# The pinned base predates the SQLite and BusyBox security backports.
+# Keep all three installed BusyBox subpackages on a patched release.
+RUN apk add --no-cache \
+    'busybox>=1.38.0-r13' \
+    'busybox-binsh>=1.38.0-r13' \
+    'ssl_client>=1.38.0-r13' \
+    'sqlite-libs>=3.54.1-r1'
 COPY --from=native-libraries /usr/lib/libgcc_s.so.1 /usr/lib/libgcc_s.so.1
 COPY --from=native-libraries /usr/lib/libstdc++.so.6 /usr/lib/libstdc++.so.6
 COPY --from=native-libraries /usr/lib/libstdc++.so.6.0.34 /usr/lib/libstdc++.so.6.0.34

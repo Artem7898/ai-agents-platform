@@ -17,8 +17,8 @@
 		}
 	}
 	@platform {
-		method GET
-		path /sandbox/platform/
+		method GET HEAD
+		path /sandbox/platform/ /sandbox/platform/walkthrough.mp4 /sandbox/platform/walkthrough.en.vtt /sandbox/platform/walkthrough.es.vtt /sandbox/platform/walkthrough.ru.vtt
 	}
 	handle @platform {
 		reverse_proxy web:8000 {

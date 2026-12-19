@@ -1,14 +1,12 @@
 # AI Agents Platform
 
+English · [Русский](README_RU.md) · [Guest demo](#try-the-guest-demo) · [Video · 2 min](src/console/templates/sandbox/walkthrough.mp4) · [Offline verifier](#start-testing-in-2-minutes)
+
 A Django 5.2 LTS backend for persisted AI workflows, with Django REST Framework for CRUD, FastAPI for execution commands, PostgreSQL, and a separate outbox worker. Python 3.12 or newer is required.
-
-**[Try the interactive AgentOps demo](src/console/templates/sandbox/platform.html)** · [Walkthrough](docs/console.md#interactive-platform-demo) · [Original video](docs/agentops-video-guide.md)
-
-On GitHub, select **Download raw file** and open `platform.html` in a browser with JavaScript enabled. It works offline without installation, an account or API keys. Open the sample ticket **ES-001** about a duplicate charge. Change **Access** to **Billing**, approve the decision and repeat the request to verify that the receipt stays the same. All demo data stays in your browser.
 
 The project provides a foundation for authenticated workflow execution, graph validation, checkpoints and recovery. External tool effects need their own idempotency guarantees: retrying a message cannot guarantee exactly-once effects in another system. Latency, throughput and availability depend on the deployment and must be measured there.
 
-[Русская инструкция](README_RU.md) · [Documentation](docs/index.md) · [Security policy](SECURITY.md) · [Browser console](docs/console.md) · [Operations and recovery](docs/operations.md) · [LLM runtimes](docs/llm-runtimes.md) · [Secret Manager](docs/secret-manager.md) · [GGUF pilot](docs/cloud-gguf.md) · [Subscriptions and billing](docs/subscriptions-billing.md)
+[Documentation](docs/index.md) · [Security policy](SECURITY.md) · [Browser console](docs/console.md) · [Operations and recovery](docs/operations.md) · [LLM runtimes](docs/llm-runtimes.md) · [Secret Manager](docs/secret-manager.md) · [GGUF pilot](docs/cloud-gguf.md) · [Subscriptions and billing](docs/subscriptions-billing.md)
 
 [Security roadmap implementation](docs/audits/security-roadmap-2026-12-09.md) · [Windows 11 setup](docs/windows-11.md)
 
@@ -26,6 +24,18 @@ access. Real-provider delivery and production-host controls require separate
 acceptance checks documented in the roadmap audit.
 
 The [AgentOps console](docs/console.md) at `/console/` uses Django sessions for the dashboard, agent and workflow management, run inspection and billing views. Build the frontend before serving the console, or use the application Docker build. Choose **English**, **Español** or **Русский** at sign-in or in the header. The browser remembers this preference. Switching the interface language leaves ticket text and prompts unchanged.
+
+## Try the guest demo
+
+[Two-minute walkthrough (MP4)](src/console/templates/sandbox/walkthrough.mp4) · [Guest guide](docs/console.md#interactive-platform-demo) · [Recovery scenarios and evidence](docs/guest-review.md) · [Host the demo over HTTPS](docs/sandbox-hosting.md)
+
+Open the HTTPS address supplied by the host ending in `/sandbox/platform/`. The demo runs in your browser with synthetic data. You can try it without an account, installation, API key, wallet or payment. Choose **Watch · 2 min** to play the video with English, Spanish or Russian subtitles.
+
+1. Select **Run ES-001**. Change **Access** to **Billing** for the duplicate charge, confirm and repeat the confirmation. Both confirmations should show the same receipt ID.
+2. In **Recovery**, select **Lost response**, run the notification, simulate the lost response and check retry safety. With browser storage enabled, reload the page. The history should still show one simulated dispatch, `outcome_unknown` and `retry_denied`.
+3. Open **Evidence report** to compare expected and actual results, inspect the event timeline and check the build revision when available. The receipt records the operator’s decision. Delivery of the separate notification remains unknown.
+
+For offline use, select **Download raw file** on [platform.html](src/console/templates/sandbox/platform.html) and open it in a browser with JavaScript enabled. The standalone file omits the video and deployment metadata. The [original 9:34 tutorial](docs/agentops-video-guide.md) covers the full console.
 
 ## Start Testing in 2 Minutes
 

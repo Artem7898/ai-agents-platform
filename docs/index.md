@@ -6,6 +6,12 @@ English is the primary language. Each guide links to its Russian translation.
 See the [project README](https://github.com/Artem7898/ai-agents-platform#readme)
 for local setup and API examples.
 
+## Guest demo
+
+- [Run a synthetic ticket](console.md#interactive-platform-demo) and play the two-minute video with English, Spanish or Russian subtitles.
+- [Check recovery and evidence](guest-review.md) after a lost response. Compare the dispatch count before and after reloading.
+- [Host the demo over HTTPS](sandbox-hosting.md) and keep the database-backed exercises private.
+
 ## Setup and operations
 
 - [Browser console](console.md) covers the UI, permissions and local development.

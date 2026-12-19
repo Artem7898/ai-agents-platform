@@ -1,0 +1,24 @@
+# Optional edge proxy on the same host as the loopback sandbox gateway.
+# Use a dedicated hostname. Keep the database-backed exercises private.
+{$SANDBOX_PUBLIC_HOST} {
+	header Strict-Transport-Security "max-age=86400"
+
+	@guest {
+		method GET HEAD
+		path /sandbox/platform/ /sandbox/platform/walkthrough.mp4 /sandbox/platform/walkthrough.en.vtt /sandbox/platform/walkthrough.es.vtt /sandbox/platform/walkthrough.ru.vtt
+	}
+	handle @guest {
+		# The demo uses URL fragments. Do not forward accidental query data.
+		rewrite * {path}?
+		reverse_proxy 127.0.0.1:{$SANDBOX_PORT:18086} {
+			header_up -Cookie
+			header_up -Authorization
+			header_up -Proxy-Authorization
+			header_up -X-Api-Key
+			header_down -Set-Cookie
+		}
+	}
+	handle {
+		respond 404
+	}
+}

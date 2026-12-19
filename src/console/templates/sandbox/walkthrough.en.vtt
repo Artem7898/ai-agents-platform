@@ -1,0 +1,88 @@
+WEBVTT
+
+00:00:00.250 --> 00:00:03.950
+Open a sample ticket.
+All actions here are simulated.
+
+00:00:04.250 --> 00:00:10.600
+In ES-001 the customer reports two
+charges for the same subscription.
+
+00:00:11.000 --> 00:00:16.000
+The agent suggests Access.
+The issue is a duplicate charge.
+
+00:00:16.500 --> 00:00:20.800
+Change the final category to Billing.
+
+00:00:21.000 --> 00:00:25.800
+The correction is still a draft.
+The operator approves the decision.
+
+00:00:26.250 --> 00:00:31.000
+One local receipt appears.
+Note the ID below the decision.
+
+00:00:31.500 --> 00:00:35.900
+Repeat the same confirmation.
+Watch the receipt ID.
+
+00:00:36.200 --> 00:00:42.500
+The same ID returns.
+There is no second write.
+
+00:00:43.000 --> 00:00:48.600
+Open Runs & traces to compare the
+recommendation and the final decision.
+
+00:00:49.000 --> 00:00:53.800
+The trace records the review, the save
+and the reuse of the receipt.
+
+00:00:54.200 --> 00:00:59.300
+In Recovery, start a new exercise.
+No email leaves the browser.
+
+00:00:59.600 --> 00:01:04.800
+A notification is queued.
+Now simulate a lost response.
+
+00:01:05.200 --> 00:01:09.800
+The provider may have accepted it.
+The delivery outcome is unknown.
+
+00:01:10.000 --> 00:01:14.700
+Another attempt could send
+the same notification twice.
+
+00:01:15.000 --> 00:01:21.600
+The details describe a simulation.
+There was no actual HTTP exchange.
+
+00:01:22.000 --> 00:01:27.500
+The safety check blocks the retry.
+The attempt count stays at one.
+
+00:01:28.000 --> 00:01:33.500
+Reload the page. This browser
+keeps the exercise in local storage.
+
+00:01:34.000 --> 00:01:38.800
+The history still shows one attempt
+and a blocked retry.
+
+00:01:39.000 --> 00:01:43.000
+The optional export saves
+a JSON report locally.
+
+00:01:43.400 --> 00:01:48.600
+In the recovery section of the report,
+dispatch_attempts is 1.
+
+00:01:49.000 --> 00:01:54.600
+Before any new attempt, check
+the provider’s history for this request.
+
+00:01:55.000 --> 00:01:59.850
+Compare expected and actual results
+in the evidence report.

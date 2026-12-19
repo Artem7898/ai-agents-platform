@@ -1,0 +1,88 @@
+WEBVTT
+
+00:00:00.250 --> 00:00:03.950
+Abre una solicitud de ejemplo.
+Todas las acciones son simuladas.
+
+00:00:04.250 --> 00:00:10.600
+En ES-001, la clienta indica que le han
+cobrado dos veces la misma suscripción.
+
+00:00:11.000 --> 00:00:16.000
+El agente sugiere Acceso.
+La consulta trata de un cobro duplicado.
+
+00:00:16.500 --> 00:00:20.800
+Cambia la categoría final a Facturación.
+
+00:00:21.000 --> 00:00:25.800
+La corrección sigue en borrador.
+El operador confirma la decisión.
+
+00:00:26.250 --> 00:00:31.000
+Aparece un recibo local.
+Fíjate en su ID debajo de la decisión.
+
+00:00:31.500 --> 00:00:35.900
+Repite la confirmación.
+Compara el ID del recibo.
+
+00:00:36.200 --> 00:00:42.500
+Se devuelve el mismo ID.
+No se crea un segundo registro.
+
+00:00:43.000 --> 00:00:48.600
+En Ejecuciones y trazas, compara
+la propuesta con la decisión final.
+
+00:00:49.000 --> 00:00:53.800
+La traza muestra la revisión, el guardado
+y la reutilización del recibo.
+
+00:00:54.200 --> 00:00:59.300
+Inicia otro ejercicio en Recuperación.
+No se envía ningún correo.
+
+00:00:59.600 --> 00:01:04.800
+Hay un aviso en cola.
+Simula la pérdida de la respuesta.
+
+00:01:05.200 --> 00:01:09.800
+El proveedor pudo aceptar la solicitud.
+Se desconoce el resultado del envío.
+
+00:01:10.000 --> 00:01:14.700
+Un nuevo intento podría duplicar
+la notificación.
+
+00:01:15.000 --> 00:01:21.600
+Los detalles describen una simulación.
+No hubo un intercambio HTTP real.
+
+00:01:22.000 --> 00:01:27.500
+La comprobación bloquea el reintento.
+Sigue habiendo un solo intento.
+
+00:01:28.000 --> 00:01:33.500
+Recarga la página. Este navegador
+conserva el ejercicio en local.
+
+00:01:34.000 --> 00:01:38.800
+El historial muestra un intento
+y un reintento bloqueado.
+
+00:01:39.000 --> 00:01:43.000
+Puedes guardar el informe JSON
+en tu dispositivo.
+
+00:01:43.400 --> 00:01:48.600
+En la sección de recuperación,
+dispatch_attempts vale 1.
+
+00:01:49.000 --> 00:01:54.600
+Antes de reintentar, busca la solicitud
+en el historial del proveedor.
+
+00:01:55.000 --> 00:01:59.850
+Compara los resultados previstos
+y reales en el informe de evidencias.

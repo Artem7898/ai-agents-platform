@@ -6,7 +6,7 @@
     <meta name="robots" content="noindex,nofollow" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; media-src 'self'; base-uri 'none'; form-action 'none'"
     />
     <title>AgentOps · AI Agents Platform</title>
     <style>
@@ -1059,6 +1059,346 @@
           overflow-wrap: anywhere;
         }
       }
+
+      /* Guest review. Keep interpretation and next action ahead of diagnostics. */
+      #content a {
+        color: #5d32a6;
+        text-decoration: underline;
+        text-underline-offset: 3px;
+        overflow-wrap: anywhere;
+      }
+      #content a:focus-visible {
+        outline: 3px solid #b59de9;
+        outline-offset: 3px;
+      }
+      #content summary {
+        cursor: pointer;
+        font-weight: 600;
+        color: #593498;
+      }
+      #content summary:hover {
+        text-decoration: underline;
+      }
+      .guest-start {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 12px;
+      }
+      .guest-start .primary {
+        min-height: 42px;
+      }
+      .guest-start .actions {
+        gap: 8px;
+      }
+      .summary-box {
+        background: white;
+        border: 1px solid #eadcc6;
+        border-radius: 15px;
+        box-shadow: var(--shadow);
+        padding: 18px 21px 13px;
+      }
+      .summary-top,
+      .facts-line,
+      .provenance,
+      .issue-links,
+      .case-choice {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px 14px;
+      }
+      .summary-top {
+        justify-content: space-between;
+      }
+      .summary-top h2 {
+        font-size: 17px;
+      }
+      .summary-box .steps {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 16px;
+        margin: 15px 0;
+      }
+      .summary-box .steps section {
+        border-left: 3px solid #e9e3f6;
+        padding-left: 12px;
+      }
+      .summary-box .steps section:first-child {
+        border-color: #e8ae4f;
+      }
+      .summary-box .steps section:last-child {
+        border-color: #69b49b;
+      }
+      .summary-box .steps p {
+        font-size: 14px;
+        line-height: 1.45;
+        margin-top: 4px;
+        color: #484559;
+      }
+      .summary-box .steps h3 {
+        font-size: 14px;
+      }
+      .facts-line {
+        font-size: 12px;
+        color: #585369;
+        background: #f6f6fa;
+        border-radius: 8px;
+        padding: 8px 12px;
+        gap: 6px 20px;
+      }
+      .facts-line b {
+        color: var(--ink);
+      }
+      .summary-tools {
+        float: right;
+        padding-top: 4px;
+      }
+      .summary-tools button {
+        font-size: 12px;
+        padding-right: 0;
+      }
+      .summary-box {
+        display: flow-root;
+      }
+      .summary-box .provenance {
+        margin-top: 8px;
+      }
+      .summary-box summary {
+        padding: 10px 0 1px;
+        font-size: 13px;
+      }
+      .summary-box dl,
+      .summary-box .trace {
+        margin-top: 12px;
+      }
+      .summary-box dl div {
+        align-items: baseline;
+      }
+      .summary-box dd,
+      .summary-box dt {
+        overflow-wrap: anywhere;
+      }
+      .summary-box summary + p {
+        clear: both;
+        margin-top: 12px;
+      }
+      .provenance {
+        color: #5b5770;
+        font-size: 12px;
+        line-height: 1.5;
+        gap: 6px 9px;
+        overflow-wrap: anywhere;
+      }
+      .provenance .badge {
+        padding: 3px 7px;
+        font-size: 11px;
+      }
+      .provenance time {
+        font-variant-numeric: tabular-nums;
+      }
+      #build-sha {
+        user-select: all;
+      }
+      .build-strip {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 4px 10px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .case-choice {
+        margin-top: 2px;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .case-choice select {
+        font-weight: 500;
+        width: auto;
+        max-width: 100%;
+        flex: 1;
+      }
+      .issue-links {
+        gap: 8px 14px;
+      }
+      .issue-links a {
+        font-size: 13px;
+      }
+      #report-text {
+        font:
+          13px/1.5 ui-monospace,
+          monospace;
+        min-height: 12em;
+      }
+      .trace-results {
+        padding: 0;
+        list-style: none;
+        display: grid;
+        gap: 16px;
+      }
+      .trace-results > li {
+        display: grid;
+        gap: 9px;
+        border-top: 1px solid var(--line);
+        padding-top: 13px;
+      }
+      .trace-results > li:first-child {
+        border: 0;
+        padding-top: 0;
+      }
+      .trace-results .head {
+        margin-bottom: 0;
+      }
+      .trust-sources section + section {
+        padding-top: 14px;
+        border-top: 1px solid var(--line);
+      }
+      .trust-sources section p {
+        margin: 6px 0;
+        font-size: 13px;
+      }
+      .trust-sources .badge {
+        text-align: left;
+      }
+      #tour {
+        width: min(1050px, 95vw);
+        padding: 15px;
+      }
+      #tour .head {
+        margin-bottom: 10px;
+      }
+      #tour video {
+        display: block;
+        width: 100%;
+        max-height: 73vh;
+        background: #161527;
+        border-radius: 9px;
+      }
+      #tour .actions {
+        margin-top: 12px;
+        justify-content: space-between;
+      }
+      #tour select {
+        width: auto;
+      }
+      @media (max-width: 880px) {
+        .summary-box .steps {
+          grid-template-columns: 1fr;
+          gap: 10px;
+        }
+        .summary-box .steps p {
+          margin-top: 1px;
+        }
+      }
+      @media (max-width: 580px) {
+        .guest-start h2 {
+          font-size: 15px;
+        }
+        .guest-start {
+          display: grid;
+          grid-template-columns: 1fr auto;
+          gap: 7px;
+        }
+        .guest-start > .actions {
+          display: contents;
+        }
+        .guest-start .actions > .text {
+          grid-area: 1/2;
+          min-height: 24px;
+          padding: 0;
+          gap: 2px;
+        }
+        .guest-start .actions > .primary {
+          grid-column: 1;
+        }
+        .guest-start .actions > .secondary {
+          grid-column: 2;
+        }
+        .guest-start .primary:last-of-type {
+          grid-column: span 2;
+        }
+        .guest-start .actions > button {
+          white-space: normal;
+        }
+        .summary-tools {
+          float: none;
+          padding-top: 2px;
+          display: inline-flex;
+        }
+        .summary-box summary {
+          padding-top: 4px;
+        }
+        .summary-box .steps {
+          margin: 9px 0;
+        }
+        .guest-start .actions {
+          width: 100%;
+        }
+        .guest-start .actions button {
+          flex: 1 1 auto;
+          padding: 8px 7px;
+          font-size: 12px;
+          min-height: 36px;
+        }
+        .summary-box {
+          padding: 13px;
+        }
+        .summary-box .steps {
+          margin: 11px 0;
+        }
+        .summary-box .steps p,
+        .summary-box .steps h3 {
+          font-size: 13px;
+        }
+        .summary-top {
+          gap: 6px;
+        }
+        .summary-top h2 {
+          font-size: 15px;
+        }
+        .facts-line {
+          gap: 4px 10px;
+          padding: 8px 9px;
+          font-size: 11px;
+        }
+        .summary-box dl div {
+          flex-wrap: wrap;
+          gap: 3px;
+        }
+        .summary-box dd {
+          text-align: left;
+        }
+        .case-choice select {
+          flex-basis: 100%;
+        }
+        .build-strip code {
+          font-size: 11px;
+        }
+      }
+
+      .check-grid {
+        display: grid;
+        grid-template-columns: 1.2fr 1fr 1fr;
+        font-size: 13px;
+        overflow-wrap: anywhere;
+      }
+      .check-grid > * {
+        padding: 10px 7px;
+        border-bottom: 1px solid var(--line);
+      }
+      .check-grid > b {
+        background: #f6f6fa;
+      }
+      @media (max-width: 480px) {
+        .check-grid {
+          font-size: 12px;
+        }
+        .check-grid > * {
+          padding: 8px 3px;
+        }
+      }
     </style>
   </head>
   <body>
@@ -1067,6 +1407,7 @@
       Включите JavaScript для запуска демонстрации.</noscript
     >
     <div id="app"></div>
+    <dialog id="tour" aria-labelledby="tour-heading"></dialog>
     <dialog id="modal" aria-labelledby="modal-title"></dialog>
     <div role="status" id="toast"></div>
     <script>
@@ -1082,6 +1423,7 @@
           .replaceAll('"', "&quot;")
           .replaceAll("'", "&#39;");
       const paths = {
+        report: "M4 3h16v18H4zM8 8h8M8 12h5M8 16h8",
         dashboard: "M3 3h7v8H3zM14 3h7v5h-7zM3 15h7v6H3zM14 12h7v9h-7z",
         bot: "M4 7h16v13H4zM12 7V3H9M1 12v4M23 12v4M9 12v2M15 12v2M10 17h4",
         workflow: "M3 3h7v7H3zM14 14h7v7h-7zM6.5 10v5a3 3 0 0 0 3 3H14M10 6h5a3 3 0 0 1 3 3v5",
@@ -1233,6 +1575,7 @@
       };
       const models = ["Qwen 2.5 7B", "Qwen 2.5 3B"];
       const sections = {
+        report: ["Evidence report", "Informe", "Отчёт"],
         dashboard: ["Dashboard", "Panel de control", "Обзор"],
         agents: ["Agents", "Agentes", "Агенты"],
         workflow: ["Workflow builder", "Flujo de trabajo", "Конструктор процессов"],
@@ -1242,6 +1585,51 @@
         usage: ["Billing & usage", "Facturación y uso", "Расходы и лимиты"],
         workspace: ["Workspace", "Espacio de trabajo", "Рабочее пространство"],
       };
+
+      const repository = "https://github.com/Artem7898/ai-agents-platform";
+      const hosted = ["http:", "https:"].includes(location.protocol);
+      const validSha = (value) =>
+        typeof value === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value) ? value : null;
+      const validTime = (value) =>
+        typeof value === "string" &&
+        /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(value) &&
+        Number.isFinite(Date.parse(value))
+          ? value
+          : null;
+      const now = () => new Date().toISOString();
+      // Only the same-origin document response can supply build metadata. Never read it from a URL or a note.
+      const timing = performance.getEntriesByType("navigation")[0]?.serverTiming || [];
+      const meta = (name) => timing.find((entry) => entry.name === name)?.description;
+      const build = {
+        sha: validSha(meta("git_sha")),
+        version: /^[0-9][\w.+-]{0,60}$/.test(meta("version") || "") ? meta("version") : null,
+        deployed: validTime(meta("deployed_at")),
+      };
+      // No provider payload or free-form diagnostics are accepted. Mask suspect operator notes as a whole
+      // so a pasted header, a multiline value or part of a contact cannot leak through another view.
+      function safeNote(value) {
+        if (!value) return "";
+        if (value.includes("[redacted]")) return "[redacted]";
+        const sensitive =
+          /@|https?:\/\/|(?:\d[\s()+.-]*){7}|(?:[a-z0-9_-]{28,})|(?:authorization|cookie|bearer|api[\s_-]*key|access[\s_-]*key|api[\s_-]*token|token|secret|private[\s_-]*key|seed[\s_-]*phrase|password|passwd|sessionid|contrase[nñ]a|clave|пароль|токен|ключ|телефон|адрес|почта)|\b(?:sk|pk|ghp|ghs|xox[baprs])[-_]|(?:^|\s)(?:email|phone|address|name|nombre|tel[eé]fono|direcci[oó]n|имя|фио)\s*[:=]/iu;
+        return sensitive.test(value.normalize("NFKC")) ? "[redacted]" : value;
+      }
+      const scenarioLabels = {
+        missing: ["Lost response", "Respuesta perdida", "Потеря ответа"],
+        interrupted: ["Interrupted before dispatch", "Interrupción antes del envío", "Сбой до отправки"],
+        rejected: ["Explicit rejection", "Rechazo explícito", "Явный отказ"],
+        empty: ["Empty response body", "Respuesta sin cuerpo", "Пустое тело ответа"],
+        nonempty: ["Response with a body", "Respuesta con contenido", "Ответ с содержимым"],
+        web3: [
+          "Web3 · lost acknowledgement",
+          "Web3 · confirmación perdida",
+          "Web3 · потеря подтверждения",
+        ],
+      };
+      const validScenario = (value) => typeof value === "string" && Object.hasOwn(scenarioLabels, value);
+      const cleanStamp = (value) => ({ time: validTime(value?.time), sha: validSha(value?.sha) });
+      const stamp = () => ({ time: now(), sha: build.sha });
+
       const storageKey = "agentops.platform.offline.v1";
       let memoryOnly = false;
       function fresh(language = "en") {
@@ -1253,6 +1641,8 @@
           limit: 512,
           profile: "trial",
           recovery: 0,
+          scenario: "missing",
+          steps: [],
           current: "",
           runs: {},
         };
@@ -1297,23 +1687,74 @@
             )
               return fresh();
           }
-          return saved;
+          return restoreGuestState(saved);
         } catch {
           memoryOnly = true;
           return fresh();
         }
       }
       let state = load();
-      // Carry the sandbox language into the tour once. Later reloads use the local selection.
-      const initialLanguage = new URLSearchParams(location.hash.slice(1)).get("lang");
-      if (
-        ["en", "es", "ru"].includes(initialLanguage) &&
-        ["http:", "https:"].includes(location.protocol)
-      ) {
-        state.language = initialLanguage;
-        persist();
-        history.replaceState(null, "", location.pathname + location.search);
+
+      function restoreGuestState(saved) {
+        saved.scenario = validScenario(saved.scenario) ? saved.scenario : "missing";
+        saved.steps = Array.from({ length: saved.recovery }, (_, index) =>
+          cleanStamp(saved.steps?.[index]),
+        );
+        // Rebuild from the validated fields only. Do not forward arbitrary imported diagnostics.
+        const runs = {};
+        for (const [id, run] of Object.entries(saved.runs)) {
+          const { model, limit, category, action, done, repeats } = run;
+          runs[id] = {
+            model,
+            limit,
+            category,
+            action,
+            done,
+            repeats,
+            note: safeNote(run.note),
+            started: cleanStamp(run.started),
+            reviewed: cleanStamp(run.reviewed),
+            replayed: cleanStamp(run.replayed),
+          };
+        }
+        const { language, page, session, model, limit, profile, recovery, current, scenario, steps } =
+          saved;
+        return {
+          language,
+          page,
+          session,
+          model,
+          limit,
+          profile,
+          recovery,
+          current,
+          scenario,
+          steps,
+          runs,
+        };
       }
+      function applyFragment() {
+        const fragment = new URLSearchParams(location.hash.slice(1));
+        const initialLanguage = fragment.get("lang");
+        const initialScenario = fragment.get("scenario");
+        // Links only select an example. They cannot submit a decision or advance an exercise.
+        if (["en", "es", "ru"].includes(initialLanguage)) state.language = initialLanguage;
+        if (validScenario(initialScenario)) {
+          state.page = "recovery";
+          state.current = "";
+          if (!state.recovery) state.scenario = initialScenario;
+        }
+        if (hosted && (initialLanguage || initialScenario))
+          history.replaceState(null, "", location.pathname + location.search);
+        persist();
+      }
+      applyFragment();
+      window.addEventListener("hashchange", () => {
+        applyFragment();
+        render();
+        window.scrollTo(0, 0);
+      });
+
       let selectedCase = "",
         providerTested = false;
       const langIndex = () => ["en", "es", "ru"].indexOf(state.language);
@@ -1340,8 +1781,7 @@
       };
       const link = (page, text) =>
         `<button class="text" data-go="${page}">${text}${icon("next")}</button>`;
-      const demoBadge = () =>
-        badge(`<i class="dot"></i>${t("Demo mode", "Modo demo", "Деморежим")}`, "purple");
+      const demoBadge = () => badge(`<i class="dot"></i>${simulated()}`, "purple");
       const ticketName = (id) => tr(cases[id].title);
       function persist() {
         try {
@@ -1381,7 +1821,7 @@
  <button id="close-menu" aria-label="${close}">${icon("close")}</button></div>
  <nav aria-label="${t("Main navigation", "Navegación principal", "Главное меню")}">
  <div class="navlabel">${workspace}</div>${nav(["dashboard", "agents", "workflow", "tickets"])}
- <div class="navlabel">${t("Operations", "Operaciones", "Операции")}</div>${nav(["runs", "recovery", "usage", "workspace"])}
+ <div class="navlabel">${t("Operations", "Operaciones", "Операции")}</div>${nav(["runs", "recovery", "report", "usage", "workspace"])}
  </nav>
  <div class="railfoot"><button class="user" data-go="workspace"><span class="avatar">OP</span><span><strong>${user}</strong><small>${state.session} · ${t("Local", "Local", "Локально")}</small></span></button></div>
  </aside>
@@ -1487,8 +1927,434 @@
    )
    .join("")}</section>`;
       }
+
+      const unavailable = () => t("Unavailable", "No disponible", "Нет данных");
+      const simulated = () => t("Simulated", "Simulación", "Симуляция");
+      const external = (url, label) =>
+        `<a href="${escapeText(url)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">${escapeText(label)}</a>`;
+      const publishedSha = validSha(meta("published_sha"));
+      function shaLink(sha, compact = false) {
+        const label = compact ? sha.slice(0, 10) : sha;
+        return sha === build.sha && sha === publishedSha
+          ? external(repository + "/commit/" + sha, label)
+          : `<span title="${sha}">${label}</span>`;
+      }
+      function buildLine() {
+        return `<div class="build-strip"><strong>${t("Build", "Versión", "Сборка")} ${build.version || "·"}</strong>
+  <code id="build-sha">${build.sha ? shaLink(build.sha) : "SHA · " + unavailable()}</code>
+  ${build.deployed ? `<span>${t("Deployed", "Despliegue", "Развёрнуто")} ${build.deployed}</span>` : ""}</div>`;
+      }
+      function provenance(event, source = t("Browser", "Navegador", "Браузер")) {
+        const { sha, time } = cleanStamp(event);
+        return `<span class="provenance">${badge(simulated(), "purple")}<span>${source}</span>
+  ${time ? `<time datetime="${time}">${time}</time>` : `<span>${t("Event time", "Hora", "Время")} · ${unavailable()}</span>`}
+  <span>SHA · ${sha ? shaLink(sha, true) : unavailable()}</span></span>`;
+      }
+
+      // A status on a fixture describes its sample response only. No provider is contacted.
+      // A rejection requires an explicit verdict. A status or a body alone proves no business outcome.
+      const fixtures = {
+        missing: { stage: "response", code: "response_missing", outcome: "outcome_unknown" },
+        interrupted: {
+          stage: "dispatch",
+          code: "request_failed",
+          outcome: "not_sent",
+          beforeDispatch: true,
+        },
+        rejected: {
+          stage: "response",
+          code: "provider_rejected",
+          outcome: "provider_rejected",
+          sample: { status: 422, bytes: 31 },
+        },
+        empty: {
+          stage: "response",
+          code: "response_received",
+          outcome: "outcome_unknown",
+          sample: { status: 204, bytes: 0 },
+        },
+        nonempty: {
+          stage: "response",
+          code: "response_received",
+          outcome: "outcome_unknown",
+          sample: { status: 200, bytes: 48 },
+        },
+        web3: { stage: "response", code: "response_missing", outcome: "outcome_unknown" },
+      };
+      function explainScenario() {
+        const verify = t(
+          "Check provider history before any retry.",
+          "Comprueba el historial del proveedor antes de repetir.",
+          "Сверьте историю у провайдера до повтора.",
+        );
+        const duplicate = t(
+          "It may have arrived. A retry could send it twice.",
+          "Puede haber llegado. Otro envío podría duplicarlo.",
+          "Сообщение могло дойти. Повтор может создать дубликат.",
+        );
+        const unknown = t(
+          "Delivery is still unconfirmed.",
+          "La entrega sigue sin confirmarse.",
+          "Доставка пока не подтверждена.",
+        );
+        const explanations = {
+          missing: [
+            t(
+              "We tried to send a notification. No reply arrived.",
+              "Intentamos enviar el aviso. No llegó respuesta.",
+              "При отправке уведомления ответ не получен.",
+            ),
+            duplicate,
+            verify,
+          ],
+          interrupted: [
+            t(
+              "The worker stopped before dispatch.",
+              "El proceso se detuvo antes del envío.",
+              "Обработчик остановлен до отправки.",
+            ),
+            t("No dispatch was attempted.", "No hubo intento de envío.", "Попыток отправки не было."),
+            t(
+              "Check the saved intent before resuming.",
+              "Revisa la intención antes de continuar.",
+              "Проверьте сохранённое намерение перед запуском.",
+            ),
+          ],
+          rejected: [
+            t(
+              "The example provider explicitly rejected the format.",
+              "El proveedor de ejemplo rechazó el formato.",
+              "В примере провайдер явно отклонил формат.",
+            ),
+            t(
+              "The same input would be rejected again.",
+              "Los mismos datos darían otro rechazo.",
+              "Такие же данные вызовут повторный отказ.",
+            ),
+            t(
+              "Correct the format and request a new review.",
+              "Corrige el formato y solicita otra revisión.",
+              "Исправьте формат и запросите новую проверку.",
+            ),
+          ],
+          empty: [
+            t(
+              "A sample reply arrived with an empty body.",
+              "Llegó una respuesta de ejemplo sin contenido.",
+              "В примере получен ответ с пустым телом.",
+            ),
+            unknown,
+            verify,
+          ],
+          nonempty: [
+            t(
+              "The sample reply contains data but no receipt.",
+              "La respuesta contiene datos, pero no un recibo.",
+              "В примере ответ содержит данные без квитанции.",
+            ),
+            unknown,
+            verify,
+          ],
+          web3: [
+            t(
+              "The mock transfer lost its acknowledgement.",
+              "Se perdió la confirmación de la transferencia ficticia.",
+              "Ответ на тестовый перевод потерян.",
+            ),
+            t(
+              "Replaying could duplicate the debit. No wallet or network is used.",
+              "Un reenvío podría duplicar el cargo. Sin cartera ni red.",
+              "Повтор может удвоить списание. Кошелька и сети нет.",
+            ),
+            t(
+              "Reconcile the transfer ID. Do not send again.",
+              "Comprueba el ID de la transferencia. No la repitas.",
+              "Сверьте ID перевода. Не отправляйте повторно.",
+            ),
+          ],
+        };
+        return explanations[state.scenario];
+      }
+      function scenarioLink() {
+        if (!hosted) return "";
+        const url = new URL(location.pathname, location.origin);
+        url.hash = new URLSearchParams({ scenario: state.scenario, lang: state.language }).toString();
+        return url.href;
+      }
+      function technicalDetails(fixture, preview, report) {
+        const sample = fixture.sample;
+        const noHttp = t(
+          "Simulated · No actual HTTP request to a provider.",
+          "Simulación · Ninguna petición HTTP real a un proveedor.",
+          "Симуляция · Реального HTTP-запроса к провайдеру нет.",
+        );
+        const missing = t("Not received", "No recibida", "Не получено");
+        return `<details id="technical-details"><summary>${t("Technical details", "Detalles técnicos", "Технические сведения")}</summary>
+    <p class="muted mini">${noHttp} ${t("Only predefined metadata is shown. Headers and payloads are never collected.", "Solo se muestran metadatos predefinidos. No se recopilan cabeceras ni contenido.", "Показаны заданные метаданные. Заголовки и содержимое запросов не собираются.")}</p>
+    ${facts([
+      [t("Fixture", "Ejemplo", "Пример"), tr(scenarioLabels[state.scenario])],
+      [t("Observation", "Observación", "Наблюдение"), `<code>${fixture.code}</code>`],
+      [
+        t("HTTP headers", "Cabeceras HTTP", "HTTP-заголовки"),
+        t("Not collected", "Sin recopilar", "Не собираются"),
+      ],
+      [
+        t("Sample body size", "Tamaño de ejemplo", "Размер тела в примере"),
+        sample ? sample.bytes + " B" : missing,
+      ],
+      [
+        t("Confirmed delivery", "Entrega confirmada", "Доставка подтверждена"),
+        t("Not verified", "Sin verificar", "Не подтверждена"),
+      ],
+      [
+        t("Deployment time", "Hora del despliegue", "Время развёртывания"),
+        build.deployed || unavailable(),
+      ],
+      ["Git SHA", build.sha ? shaLink(build.sha) : unavailable()],
+    ])}
+    ${preview ? `<p class="mini muted">${t("Preview only. No event has occurred.", "Solo vista previa. Sin eventos.", "Предпросмотр. Событий ещё нет.")}</p>` : eventLog(report)}
+  </details>`;
+      }
+      function summaryBox() {
+        const preview = state.recovery === 0;
+        if (state.recovery === 1) return "";
+        const fixture = fixtures[state.scenario],
+          sample = fixture.sample,
+          report = recoveryReport();
+        const missing = t("Not received", "No recibido", "Не получен");
+        const body = !sample
+          ? t("Not received", "No recibido", "Не получено")
+          : sample.bytes === 0
+            ? t("Empty", "Vacío", "Пустое")
+            : t("Non-empty", "Con datos", "Непустое");
+        const titles = [
+          t("What happened?", "¿Qué pasó?", "Что произошло?"),
+          t("Why it matters", "Por qué importa", "Почему это важно"),
+          t("What to do next", "Qué hacer ahora", "Что делать дальше"),
+        ];
+        const stamp = state.steps.at(-1);
+        return `<section id="failure-summary" class="summary-box" aria-labelledby="summary-heading">
+    <div class="summary-top"><h2 id="summary-heading" tabindex="-1">${preview ? t("Example", "Ejemplo", "Пример") + " · " : ""}${tr(scenarioLabels[state.scenario])}</h2>
+    <div class="actions">${badge(simulated(), "purple")} ${badge(fixture.outcome, "gold")}</div></div>
+    <div class="steps">${explainScenario()
+      .map((text, i) => `<section><h3>${titles[i]}</h3><p>${text}</p></section>`)
+      .join("")}</div>
+    <div class="facts-line">
+    <span>${t("Stage", "Etapa", "Этап")} · <b id="stage">${report.retry_blocked ? "reconciliation" : fixture.stage}</b></span>
+    <span>${sample ? t("Sample HTTP", "HTTP de ejemplo", "HTTP в примере") : "HTTP"} · <b id="http-status">${sample ? sample.status : missing}</b></span>
+    <span>${t("Body", "Cuerpo", "Тело")} · <b id="body-state">${body}</b></span>
+    ${report.retry_blocked ? `<b>retry_denied</b>` : ""}</div>
+    ${state.page === "dashboard" ? `<div class="summary-tools">${link("recovery", t("Open exercise", "Abrir ejercicio", "К сценарию"))}</div>` : ""}
+    ${technicalDetails(fixture, preview, report)}
+    ${preview ? "" : provenance(stamp)}
+    </section>`;
+      }
+      function guestStart() {
+        const prompt = state.runs["ES-001"]
+          ? t("Open ES-001", "Abrir ES-001", "Открыть ES-001")
+          : t("Run ES-001", "Iniciar ES-001", "Запустить ES-001");
+        return `<section class="guest-start">
+  <div><h2>${t("Run → human review → receipt", "Ejecución → revisión → recibo", "Запуск → проверка → квитанция")}</h2></div>
+  <div class="actions"><button id="start-example" class="primary" data-case="ES-001">${icon("play")}${prompt}</button>
+  ${hosted ? button("watch", t("Watch · 2 min", "Ver · 2 min", "Видео · 2 мин"), "secondary", "play") : ""}
+  ${link("report", tr(sections.report))}</div></section>`;
+      }
+
+      function shareButton() {
+        return hosted
+          ? button(
+              "copy-scenario",
+              t("Copy example link", "Copiar enlace del ejemplo", "Ссылка на пример"),
+              "text",
+            )
+          : "";
+      }
+      async function copyText(text) {
+        try {
+          await navigator.clipboard.writeText(text);
+          notify(t("Copied", "Copiado", "Скопировано"));
+        } catch {
+          const area = $("#report-text");
+          if (area && area.value === text) {
+            area.focus();
+            area.select();
+            notify(
+              t(
+                "Use your device’s Copy action.",
+                "Usa la opción Copiar.",
+                "Выберите команду «Копировать».",
+              ),
+            );
+          } else window.prompt(t("Copy link", "Copiar enlace", "Скопируйте ссылку"), text);
+        }
+      }
+      function evidenceSources() {
+        const tested = "cc7365da400732ba22be6998a9b14d29f9b03567";
+        const local =
+          repository +
+          "/blob/43c97c597570b17207f019717c791dddec3b1b31/docs/evidence/recovery-audit/README.md";
+        const review =
+          "https://github.com/Kushmanmb/0xcon-public-evidence/blob/91d6a6c22d69c0a82e5f275266bfd5bc85c28e13c23faa3e912fa247b9dd80e7/ai-agents-platform/README.md";
+        return `<section id="trust" class="card stack trust-sources">
+ <h2>${t("Evidence & trust", "Evidencia y confianza", "Доказательства и доверие")}</h2>
+ <section>${badge(simulated(), "purple")}<p>${t("These events come from this browser. The model, receipts and notifications are simulated. Times use the device clock.", "Los eventos proceden del navegador. El modelo, recibos y avisos son simulados. Se usa el reloj del dispositivo.", "События созданы браузером. Модель, квитанции и отправки имитируются. Время взято с устройства.")}</p>${buildLine()}</section>
+ <section>${badge(t("Locally tested", "Prueba local", "Локально проверено"), "ok")}
+ <p>${t("Separate test on 2026-12-08. Five recovery cases with PostgreSQL and a synthetic receiver, including a worker crash.", "Prueba aparte del 2026-12-08. Cinco casos con PostgreSQL y un receptor ficticio, incluida la caída del proceso.", "Отдельный тест 08.12.2026. Пять сценариев с PostgreSQL и тестовым приёмником, включая сбой обработчика.")}</p>
+ <small>SHA · ${external(repository + "/commit/" + tested, tested)}</small><p>${external(local, t("Local test report", "Informe local", "Отчёт локального теста"))}</p>
+ </section>
+ <section>${badge(t("Independently reviewed · limited scope", "Revisión independiente · alcance limitado", "Независимый обзор · ограниченный объём"), "blue")}
+ <p>${t("BeyondGlobal / 0XCON checked published hashes and provenance on 2026-12-12. They did not run recovery tests or certify the platform.", "BeyondGlobal / 0XCON revisó hashes y procedencia el 2026-12-12. No ejecutó las pruebas de recuperación ni certificó la plataforma.", "12.12.2026 BeyondGlobal / 0XCON проверили хеши и происхождение материалов. Восстановление не тестировали, сертификацию не проводили.")}</p>
+ ${external(review, "Operation OPEN PROOF")}
+ </section>
+ <section>${badge(t("Not verified / unknown", "Sin verificar / desconocido", "Не проверено / неизвестно"), "gold")}
+ <p>${t("No evidence here confirms real delivery, a live transfer, production security or exactly-once execution by a provider.", "Esta prueba no confirma entregas ni transferencias reales, seguridad en producción o ejecución única del proveedor.", "Доставка, реальный перевод, безопасность в эксплуатации и однократное исполнение у провайдера здесь не подтверждены.")}</p>
+ </section></section>`;
+      }
+      function ticketTimeline() {
+        const entries = [];
+        for (const id of allRuns()) {
+          const run = state.runs[id];
+          const add = (key, label, value, event) =>
+            entries.push(
+              `<li><div class="head"><h3>${id} · ${label}</h3><code>${key}</code></div><p>${value}</p>${provenance(event)}</li>`,
+            );
+          add("classify", t("Run", "Ejecución", "Запуск"), recommendation(id), run.started);
+          if (!run.done) continue;
+          add(
+            "approval",
+            t("Human review", "Revisión humana", "Проверка оператором"),
+            decisionText(run),
+            run.reviewed,
+          );
+          if (run.action === "confirm") {
+            add("save_ticket", t("Receipt", "Recibo", "Квитанция"), receiptId(id), run.reviewed);
+            if (run.repeats)
+              add(
+                "receipt_reused",
+                t("Same receipt", "Mismo recibo", "Та же квитанция"),
+                receiptId(id) + " · × " + run.repeats,
+                run.replayed,
+              );
+          }
+        }
+        return entries.length
+          ? `<ol class="trace-results">${entries.join("")}</ol>`
+          : `<p class="muted">${t("No tickets yet.", "Aún no hay solicitudes.", "Заявок пока нет.")}</p>`;
+      }
+      function checklistRows() {
+        const ticket = state.runs["ES-001"];
+        const report = recoveryReport();
+        const empty = t("Pending", "Pendiente", "Ожидается");
+        const diagnosis = fixtures[state.scenario];
+        const assigned = ticket?.done && ticket.action === "confirm";
+        return [
+          ["ES-001", tr(categories.access), ticket ? recommendation("ES-001") : empty],
+          [
+            t("Review", "Revisión", "Проверка"),
+            tr(categories.billing),
+            ticket?.done ? decisionText(ticket) : empty,
+          ],
+          [
+            t("Repeat", "Repetir", "Повтор"),
+            t("Same receipt", "Mismo recibo", "Та же квитанция"),
+            assigned && ticket.repeats ? receiptId("ES-001") : empty,
+          ],
+          [tr(scenarioLabels[state.scenario]), diagnosis.outcome, report.outcome || empty],
+          [
+            t("Retry safety", "Reintento", "Блокировка"),
+            "retry_denied",
+            report.retry_blocked ? "retry_denied" : empty,
+          ],
+          [
+            t("Dispatch attempts", "Intentos", "Попытки отправки"),
+            diagnosis.beforeDispatch ? "0" : "1",
+            state.recovery >= 2 ? String(report.dispatch_attempts) : empty,
+          ],
+        ];
+      }
+      function reportPage() {
+        const rows = checklistRows();
+        const expected = t("Expected", "Esperado", "Ожидание"),
+          actual = t("Actual", "Observado", "Фактически");
+        const created = now();
+        // Explicitly include only safe values. No notes, URL queries, headers, arbitrary storage or user text.
+        const template = [
+          "AgentOps · " + simulated() + " · " + state.scenario,
+          t("Report generated", "Informe generado", "Отчёт создан") + " " + created,
+          "Git SHA " + (build.sha || unavailable()),
+          scenarioLink(),
+          ...rows.map(
+            ([label, want, got], index) =>
+              `${index + 1}. ${label} — ${expected}: ${want} / ${actual}: ${got}`,
+          ),
+        ]
+          .filter(Boolean)
+          .join("\n");
+        return `${state.recovery >= 2 ? summaryBox() : ""}
+ <section id="checklist" class="card stack">
+ <div class="head"><h2>${t("Review checklist", "Lista de comprobación", "Что проверить")}</h2>${badge(simulated(), "purple")}</div>
+ <div class="check-grid"><b>${t("Step", "Paso", "Шаг")}</b><b>${expected}</b><b>${actual}</b>
+ ${rows.map(([label, want, got], i) => `<span>${i + 1}. ${label}</span><span>${want}</span><strong>${got}</strong>`).join("")}</div>
+ <div class="actions"><button class="primary" data-case="ES-001">ES-001 ${icon("next")}</button>${link("recovery", tr(sections.recovery))}</div>
+ </section>
+ <div class="half">
+ <section class="card stack"><h2>${t("Run timeline", "Cronología", "Хронология запуска")}</h2>
+ ${ticketTimeline()}
+ ${state.recovery ? `<h3>${tr(scenarioLabels[state.scenario])}</h3>${eventLog(recoveryReport())}` : ""}
+ </section>
+ ${evidenceSources()}</div>
+ <section class="card stack"><h2>${t("Report an issue", "Informar de un problema", "Сообщить о проблеме")}</h2>
+ <p class="muted mini">${t("Optional. Review before sharing. The link opens the example without your local history. Never include credentials or customer information.", "Opcional. Revisa antes de compartir. El enlace abre el ejemplo sin tu historial. No incluyas credenciales ni datos personales.", "По желанию. Проверьте текст перед отправкой. Ссылка открывает пример без вашей локальной истории. Не добавляйте ключи и данные клиентов.")}</p>
+ <textarea readonly id="report-text" aria-label="${tr(sections.report)}">${escapeText(template)}</textarea>
+ <div class="issue-links">${button("copy-report", t("Copy report", "Copiar informe", "Скопировать отчёт"))}${shareButton()}
+ ${external(repository + "/issues/new", t("Open GitHub Issues", "Abrir GitHub Issues", "Открыть GitHub Issues"))}</div>
+ </section>`;
+      }
+      function showVideo() {
+        const modal = $("#tour");
+        const language = state.language;
+        modal.innerHTML = `<div class="head"><h2 id="tour-heading">${t("From ticket to receipt", "De la solicitud al recibo", "От заявки до квитанции")}</h2>
+ <button id="close-tour" aria-label="${t("Close", "Cerrar", "Закрыть")}">${icon("close")}</button></div>
+ <video controls playsinline preload="none" src="walkthrough.mp4">${Object.entries({
+   en: "English",
+   es: "Español",
+   ru: "Русский",
+ })
+   .map(
+     ([lang, label]) =>
+       `<track kind="subtitles" label="${label}" srclang="${lang}" src="walkthrough.${lang}.vtt" ${lang === language ? "default" : ""}>`,
+   )
+   .join("")}</video>
+ <div class="actions"><label class="row">${t("Subtitles", "Subtítulos", "Субтитры")}<select id="caption-language">${options({ en: "English", es: "Español", ru: "Русский", off: t("Off", "Sin subtítulos", "Выключены") }, language)}</select></label>
+ ${badge(simulated(), "purple")}</div>
+ <p role="status" id="media-message"></p>`;
+        const player = modal.querySelector("video");
+        const languageSelect = $("#caption-language");
+        function choose() {
+          for (const track of player.textTracks)
+            track.mode = track.language === languageSelect.value ? "showing" : "disabled";
+        }
+        languageSelect.onchange = choose;
+        player.addEventListener("loadedmetadata", choose, { once: true });
+        player.onerror = () => {
+          modal.querySelector("#media-message").textContent = t(
+            "The video is unavailable. You can still run ES-001.",
+            "Vídeo no disponible. Puedes iniciar ES-001.",
+            "Видео недоступно. Можно запустить ES-001.",
+          );
+        };
+        modal.onclose = () => {
+          player.pause();
+          modal.replaceChildren();
+        };
+        modal.showModal();
+        player.play().catch(() => {
+          /* Native controls remain available if playback is restricted. */
+        });
+      }
+
       function dashboard() {
-        return `${metrics()}${pipeline()}<div class="grid">${queue(true)}
+        return `${guestStart()}${summaryBox()}${buildLine()}${metrics()}${pipeline()}<div class="grid">${queue(true)}
  <aside class="stack">
  <section class="card stack"><div class="between"><h2>${t("Active agent", "Agente activo", "Текущий агент")}</h2>${link("agents", t("Configure", "Configurar", "Настроить"))}</div>
  ${agentSummary()}
@@ -1580,7 +2446,7 @@
  <h2>${ticketName(id)}</h2><p class="review-text">${tr(sample.message)}</p>
  <hr class="line">
  <div class="between"><h3>${t("Original recommendation", "Recomendación original", "Исходная рекомендация")}</h3>${badge(recommendation(id), "purple")}</div>
- <small>${run.model} · ${t("Simulated response", "Respuesta simulada", "Тестовый ответ")}</small>
+ ${provenance(run.started)}<small>${run.model} · ${t("Simulated response", "Respuesta simulada", "Тестовый ответ")}</small>
  <div class="notice"><b>${t("Walkthrough", "Guía", "Подсказка")}</b><p>${tr(sample.tip)}</p></div>
  </section></div>
  <section class="card stack">
@@ -1612,7 +2478,7 @@
  ${button("repeat-decision", t("Repeat confirmation", "Repetir confirmación", "Повторить подтверждение"), "secondary", "recovery")}`
      : `<p class="notice">${t("Decision saved in history. No receipt issued.", "Decisión guardada en el historial sin recibo.", "Решение сохранено в истории без создания квитанции.")}</p>`
  }
- <div class="actions">${nextCase() ? `<button class="primary" data-case="${nextCase()}">${t("Next ticket", "Siguiente solicitud", "Следующая заявка")} ${icon("arrow")}</button>` : ""}
+ ${provenance(run.repeats ? run.replayed : run.reviewed)}<div class="actions">${nextCase() ? `<button class="primary" data-case="${nextCase()}">${t("Next ticket", "Siguiente solicitud", "Следующая заявка")} ${icon("arrow")}</button>` : ""}
  ${link("runs", tr(sections.runs))}</div>`;
       }
 
@@ -1620,16 +2486,136 @@
         button("export", t("Export JSON", "Exportar JSON", "Скачать JSON"), "secondary");
 
       function recoveryReport() {
-        // The persisted v1 step indexes a fixed simulation. Reading it never dispatches a message.
-        const events = [["intent_recorded"], ["dispatching", "outcome_unknown"], ["retry_denied"]]
-          .slice(0, state.recovery)
-          .flat();
+        const fixture = fixtures[state.scenario];
+        const attempt = fixture.beforeDispatch ? ["request_failed"] : ["dispatching", fixture.outcome];
+        const events = [["intent_recorded"], attempt, ["retry_denied"]].slice(0, state.recovery).flat();
         return {
           policy: "strict",
           dispatch_attempts: events.filter((code) => code === "dispatching").length,
           retry_blocked: events.includes("retry_denied"),
           events,
+          scenario: state.scenario,
+          source: "browser_simulation",
+          trust_level: "SIMULATED",
+          // There is no provider network traffic. Keep illustrative status codes out of real HTTP fields.
+          http_status: null,
+          ...(state.recovery >= 2
+            ? {
+                observation: fixture.code,
+                outcome: fixture.outcome,
+                stage: state.recovery === 3 ? "reconciliation" : fixture.stage,
+                response_body: fixture.sample
+                  ? fixture.sample.bytes === 0
+                    ? "empty"
+                    : "non_empty"
+                  : "not_received",
+                ...(fixture.sample
+                  ? {
+                      sample_response: {
+                        http_status: fixture.sample.status,
+                        body_bytes: fixture.sample.bytes,
+                      },
+                    }
+                  : {}),
+              }
+            : {}),
+          timeline: events.map((code) => {
+            const event = state.steps[code === "intent_recorded" ? 0 : code === "retry_denied" ? 2 : 1];
+            return { code, observed_at: event?.time || null, git_sha: event?.sha || null };
+          }),
         };
+      }
+      function advanceRecovery(action) {
+        // Prevent a stale click or duplicate event from skipping a step or re-dispatching.
+        if (["run-notification", "lose-response", "check-retry", "again"][state.recovery] !== action)
+          return;
+        if (action === "again") {
+          state.recovery = 0;
+          state.steps = [];
+        } else {
+          state.steps.push(stamp());
+          state.recovery++;
+        }
+        persist();
+        render();
+        window.scrollTo(0, 0);
+        ($("#failure-summary h2") || $("#lose-response"))?.focus({ preventScroll: true });
+      }
+      const eventLabels = {
+        intent_recorded: ["Intent recorded", "Intención registrada", "Намерение записано"],
+        dispatching: ["Dispatch attempted", "Intento de envío", "Попытка отправки"],
+        outcome_unknown: ["Outcome unknown", "Resultado desconocido", "Исход неизвестен"],
+        request_failed: [
+          "Stopped before dispatch",
+          "Detenido antes del envío",
+          "Остановлено до отправки",
+        ],
+        provider_rejected: ["Provider rejected", "Rechazo explícito", "Провайдер отклонил запрос"],
+        retry_denied: ["Retry blocked", "Reintento bloqueado", "Повтор заблокирован"],
+      };
+      function eventLog(report) {
+        return trace(
+          report.timeline.map((entry) => [
+            tr(eventLabels[entry.code]),
+            provenance({ time: entry.observed_at, sha: entry.git_sha }),
+            entry.code,
+          ]),
+        );
+      }
+      function recovery() {
+        const step = state.recovery;
+        const report = recoveryReport();
+        const lost = ["missing", "web3"].includes(state.scenario);
+        const buttons = [
+          button(
+            "run-notification",
+            t("Run synthetic workflow", "Ejecutar flujo simulado", "Запустить тестовый процесс"),
+            "primary",
+            "play",
+          ),
+          button(
+            "lose-response",
+            lost
+              ? t("Simulate lost response", "Simular pérdida de respuesta", "Имитировать потерю ответа")
+              : t("Simulate result", "Simular resultado", "Смоделировать результат"),
+            "primary",
+            "workflow",
+          ),
+          button(
+            "check-retry",
+            t("Check retry safety", "Comprobar reintento", "Проверить повтор"),
+            "primary",
+            "recovery",
+          ),
+          button(
+            "again",
+            t("Start a new exercise", "Empezar otro ejercicio", "Начать заново"),
+            "secondary",
+            "recovery",
+          ),
+        ];
+        return `${summaryBox()}
+ <div class="half">
+ <section class="card stack">
+ ${
+   step
+     ? `<h2>${step === 1 ? tr(scenarioLabels[state.scenario]) : t("Retry safety", "Seguridad del reintento", "Проверка повтора")}</h2>`
+     : `<label class="case-choice">${t("Scenario", "Escenario", "Сценарий")}<select id="scenario">${options(labels(scenarioLabels), state.scenario)}</select></label>`
+ }
+ <p class="mini muted">${state.scenario === "web3" ? t("Mock transfer WEB3-01. No wallet, blockchain or funds.", "Transferencia ficticia WEB3-01. Sin cartera, cadena ni fondos.", "Тестовый перевод WEB3-01. Без кошелька, сети и средств.") : t("Browser simulation only. No provider request or email.", "Simulación local. Sin peticiones externas ni correos.", "Имитация в браузере. Запросы провайдеру и письма не отправляются.")}</p>
+ ${facts([
+   [t("Policy", "Política", "Политика"), report.policy],
+   [
+     t("Dispatch attempts", "Intentos de envío", "Попытки отправки"),
+     `<span id="dispatch-count">${report.dispatch_attempts}</span>`,
+   ],
+   [t("Retry checks", "Comprobaciones", "Проверки повтора"), report.retry_blocked ? 1 : 0],
+ ])}
+ ${buttons[step]}
+ <div class="actions">${link("report", tr(sections.report))}${shareButton()}</div></section>
+ <section class="card stack" id="recovery-history"><h2>${t("Operation history", "Historial de la operación", "История операции")}</h2>
+ ${step ? eventLog(report) + exportButton() : `<p class="muted">${t("This is a preview. Start the workflow to record its first event.", "Es una vista previa. Inicia el flujo para registrar el primer evento.", "Это предпросмотр. Запустите процесс, чтобы записать первое событие.")}</p>`}</section></div>
+ ${buildLine()}`;
       }
 
       function runs() {
@@ -1691,91 +2677,10 @@
      run.done && run.action === "confirm" ? `<code>${receiptId(id)}</code>` : "—",
    ],
  ])}
- <div><details class="mini"><summary style="cursor:pointer;margin:8px 0 14px">${t("Execution trace", "Traza de ejecución", "События запуска")}</summary>${trace(events)}</details>
+ <div>${provenance(run.repeats ? run.replayed : run.done ? run.reviewed : run.started)}<details class="mini"><summary style="cursor:pointer;margin:8px 0 14px">${t("Execution trace", "Traza de ejecución", "События запуска")}</summary>${trace(events)}</details>
  <button class="text" data-case="${id}">${t("Open ticket", "Abrir solicitud", "Открыть заявку")}${icon("next")}</button></div></div></section>`;
    })
    .join("")}`;
-      }
-      function recovery() {
-        const step = state.recovery;
-        const report = recoveryReport();
-        const messages = {
-          intent_recorded: [
-            t("Notification queued", "Aviso en cola", "Уведомление в очереди"),
-            t(
-              "A synthetic message is ready for dispatch.",
-              "El aviso simulado está preparado para el envío.",
-              "Тестовое сообщение подготовлено к отправке.",
-            ),
-          ],
-          dispatching: [
-            t("Dispatch started", "Envío iniciado", "Попытка отправки"),
-            t(
-              "One attempt recorded for this intent.",
-              "Un intento registrado para esta operación.",
-              "Для операции зафиксирована одна попытка.",
-            ),
-          ],
-          outcome_unknown: [
-            t("Response lost", "Respuesta perdida", "Ответ потерян"),
-            t(
-              "The provider may have accepted the request. No proof of rejection is available.",
-              "El proveedor puede haber aceptado la solicitud. No hay prueba de rechazo.",
-              "Провайдер мог принять запрос. Подтверждения отказа нет.",
-            ),
-          ],
-          retry_denied: [
-            t("Retry blocked", "Reintento bloqueado", "Повтор заблокирован"),
-            t(
-              "The operator must check the provider history before any retry.",
-              "El operador debe comprobar el historial del proveedor antes de reintentar.",
-              "Перед повтором оператор должен сверить историю у провайдера.",
-            ),
-          ],
-        };
-        const history = report.events.map((code) => [...messages[code], code]);
-        const buttons = [
-          button(
-            "run-notification",
-            t("Run synthetic workflow", "Ejecutar flujo simulado", "Запустить тестовый процесс"),
-            "primary",
-            "play",
-          ),
-          button(
-            "lose-response",
-            t("Simulate lost response", "Simular pérdida de respuesta", "Имитировать потерю ответа"),
-            "primary",
-            "workflow",
-          ),
-          button(
-            "check-retry",
-            t("Check retry safety", "Comprobar reintento", "Проверить повтор"),
-            "primary",
-            "recovery",
-          ),
-          button(
-            "again",
-            t("Start a new exercise", "Empezar otro ejercicio", "Начать заново"),
-            "secondary",
-            "recovery",
-          ),
-        ];
-        return `<div class="half">
- <section class="card stack">${chip("recovery", "blue")}
- <h2>${t("Lost notification response", "Respuesta de aviso perdida", "Потеря ответа на уведомление")}</h2>
- <p>${t("Run the notification exercise from the original sandbox. This simulation sends no email.", "Prueba el aviso del entorno original. Esta simulación no envía correos.", "Повторите сценарий уведомления из исходного стенда. В симуляции письма не отправляются.")}</p>
- ${facts([
-   [t("Policy", "Política", "Политика"), report.policy],
-   [
-     t("Dispatch attempts", "Intentos de envío", "Попытки отправки"),
-     `<span id="dispatch-count">${report.dispatch_attempts}</span>`,
-   ],
-   [t("Retry checks", "Comprobaciones", "Проверки повтора"), report.retry_blocked ? 1 : 0],
- ])}
- ${report.events.includes("outcome_unknown") ? `<div class="notice gold">${t("An unknown outcome cannot justify another send. The first message may have been accepted.", "Un resultado desconocido no autoriza otro envío. Es posible que el primero se haya aceptado.", "Неизвестный исход не разрешает повтор. Первое сообщение могло быть принято.")}</div>` : ""}
- ${buttons[step]}</section>
- <section class="card stack" id="recovery-history"><h2>${t("Operation history", "Historial de la operación", "История операции")}</h2>
- ${step ? trace(history) + exportButton() : `<p class="muted">${t("Start the workflow to populate the event log.", "Ejecuta el flujo para ver los eventos.", "Запустите процесс, чтобы увидеть события.")}</p>`}</section></div>`;
       }
       function usage() {
         const usage = tokenCount();
@@ -1856,6 +2761,7 @@
           tickets: () => (state.current ? review(state.current) : queue()),
           runs,
           recovery,
+          report: reportPage,
           usage,
           workspace,
         };
@@ -1883,6 +2789,7 @@
           const sample = cases[id];
           state.runs[id] = {
             model: state.model,
+            started: stamp(),
             limit: state.limit,
             category: sample.category,
             action: sample.suggestion,
@@ -1898,7 +2805,8 @@
           run = state.runs[id];
         if (!run || run.done || (run.action !== "confirm" && !run.note.trim())) return;
         run.done = true;
-        run.note = run.note.trim();
+        run.reviewed = stamp();
+        run.note = safeNote(run.note).trim();
         persist();
         render();
       }
@@ -1942,7 +2850,14 @@
               cases[id].suggestion === "confirm" ? cases[id].category : cases[id].suggestion,
             action: run.done ? run.action : "waiting",
             category: run.done && run.action === "confirm" ? run.category : null,
-            note: run.done ? run.note : "",
+            note: run.done ? safeNote(run.note) : "",
+            provenance: {
+              trust_level: "SIMULATED",
+              source: "browser_simulation",
+              classified: cleanStamp(run.started),
+              reviewed: run.done ? cleanStamp(run.reviewed) : null,
+              last_replay: run.repeats ? cleanStamp(run.replayed) : null,
+            },
             receipt_id: saved().includes(id) ? receiptId(id) : null,
             repeated_confirmations: run.repeats,
           };
@@ -2002,6 +2917,7 @@
             const run = state.runs[state.current];
             if (run && run.done && run.action === "confirm") {
               run.repeats++;
+              run.replayed = stamp();
               persist();
               render();
             }
@@ -2047,11 +2963,19 @@
           case "lose-response":
           case "check-retry":
           case "again":
-            state.recovery = { "run-notification": 1, "lose-response": 2, "check-retry": 3, again: 0 }[
-              btn.id
-            ];
-            persist();
-            render();
+            advanceRecovery(btn.id);
+            break;
+          case "copy-report":
+            copyText($("#report-text").value);
+            break;
+          case "copy-scenario":
+            copyText(scenarioLink());
+            break;
+          case "watch":
+            showVideo();
+            break;
+          case "close-tour":
+            $("#tour").close();
             break;
           case "export":
             exportResults();
@@ -2074,6 +2998,14 @@
         const field = event.target,
           run = state.runs[state.current];
         switch (field.id) {
+          case "scenario":
+            if (!state.recovery && validScenario(field.value)) {
+              state.scenario = field.value;
+              persist();
+              render();
+              $("#scenario").focus({ preventScroll: true });
+            }
+            break;
           case "language":
             state.language = field.value;
             $("#toast").textContent = "";
@@ -2104,7 +3036,8 @@
         if (event.target.id !== "reason") return;
         const run = state.runs[state.current];
         if (!run || run.done) return;
-        run.note = event.target.value;
+        run.note = safeNote(event.target.value);
+        if (run.note !== event.target.value) event.target.value = run.note;
         $("#confirm-decision").disabled = run.action !== "confirm" && !run.note.trim();
       });
       render();

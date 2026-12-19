@@ -29,6 +29,7 @@ services:
       APP_DEPLOYED_AT: ${APP_DEPLOYED_AT:-}
       ALLOWED_HOSTS: ${SANDBOX_ALLOWED_HOSTS:-["localhost","127.0.0.1"]}
       SANDBOX_HTTPS: ${SANDBOX_HTTPS:-0}
+      SANDBOX_PUBLIC_REVISION: "${SANDBOX_PUBLIC_REVISION:-0}"
       SANDBOX_SOLANA: "1"
     command:
       - sh

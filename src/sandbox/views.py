@@ -1,5 +1,9 @@
 """Session-bound browser exercise. The only command input is a fixed action name."""
 
+import asyncio
+import os
+import re
+from collections.abc import AsyncIterator, Iterator
 from hashlib import sha256
 from pathlib import Path
 from uuid import UUID
@@ -8,11 +12,11 @@ from django.conf import settings
 from django.contrib.auth import login, logout
 from django.core.cache import cache
 from django.core.exceptions import ObjectDoesNotExist
-from django.http import Http404, HttpResponse, HttpResponseBadRequest
+from django.http import Http404, HttpResponse, HttpResponseBadRequest, StreamingHttpResponse
 from django.shortcuts import redirect, render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
-from django.views.decorators.http import require_GET, require_http_methods
+from django.views.decorators.http import require_http_methods, require_safe
 
 from src.core.build_info import build_info
 from src.side_effects.models import OperationTransition, TransitionReason
@@ -26,6 +30,12 @@ _WORKFLOW = "sandbox_workflow"
 _SOLANA_LEDGER = "sandbox_solana_ledger"
 _SOLANA_REPLAY = "sandbox_solana_replayed"
 _PLATFORM_DEMO = Path(__file__).resolve().parents[1] / "console/templates/sandbox/platform.html"
+_WALKTHROUGH = {
+    "walkthrough.mp4": "video/mp4",
+    "walkthrough.en.vtt": "text/vtt; charset=utf-8",
+    "walkthrough.es.vtt": "text/vtt; charset=utf-8",
+    "walkthrough.ru.vtt": "text/vtt; charset=utf-8",
+}
 
 
 def _limited(request, action):
@@ -152,17 +162,100 @@ def _page_headers(request, response, locale):
 
 
 @never_cache
-@require_GET
+@require_safe
 def platform_demo(request):
     if not getattr(settings, "BROWSER_SANDBOX", False):
         raise Http404
     response = HttpResponse(_PLATFORM_DEMO.read_bytes(), content_type="text/html; charset=utf-8")
+    # Preserve the offline document byte for byte. A bare checkout may have
+    # uncommitted edits, so only advertise the launcher's explicit release SHA.
+    build = build_info()
+    if not os.environ.get("APP_RELEASE_SHA"):
+        build["git_sha"] = None
+    metadata = [
+        f'{field};desc="{value}"'
+        for field, value in build.items()
+        if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9.+:_-]{1,128}", value)
+    ]
+    # Only the operator can confirm that this exact revision is publicly reachable.
+    if build["git_sha"] and os.environ.get("SANDBOX_PUBLIC_REVISION") == "1":
+        metadata.append(f'published_sha;desc="{build["git_sha"]}"')
+    if metadata:
+        response["Server-Timing"] = ", ".join(metadata)
+    response["Referrer-Policy"] = "no-referrer"
     response["Content-Security-Policy"] = (
         "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; "
-        "connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; "
+        "media-src 'self'; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; "
         "frame-ancestors 'none'"
     )
     return response
+
+
+def _media_range(value: str, size: int) -> tuple[int, int] | None:
+    """A single bounded, open-ended or suffix byte range, with an exclusive end."""
+    match = re.fullmatch(r"bytes=([0-9]{0,19})-([0-9]{0,19})", value.strip(), re.I)
+    if not match or not any(match.groups()):
+        return None
+    first, last = match.groups()
+    if first:
+        start = int(first)
+        stop = min(int(last) + 1, size) if last else size
+    else:
+        start, stop = max(size - int(last), 0), size
+    return (start, stop) if start < stop else None
+
+
+def _media_chunks(path: Path, start: int, stop: int) -> Iterator[bytes]:
+    with path.open("rb") as stream:
+        stream.seek(start)
+        while start < stop:
+            chunk = stream.read(min(stop - start, 64 * 1024))
+            if not chunk:
+                break
+            start += len(chunk)
+            yield chunk
+
+
+async def _async_chunks(chunks: Iterator[bytes]) -> AsyncIterator[bytes]:
+    # Django buffers a synchronous iterator in full when serving through ASGI.
+    while chunk := await asyncio.to_thread(next, chunks, b""):
+        yield chunk
+
+
+@require_safe
+def walkthrough(request, filename):
+    if not getattr(settings, "BROWSER_SANDBOX", False) or filename not in _WALKTHROUGH:
+        raise Http404
+    path = _PLATFORM_DEMO.with_name(filename)
+    try:
+        size = path.stat().st_size
+    except FileNotFoundError as exc:
+        raise Http404 from exc
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "no-store",
+        "Content-Type": _WALKTHROUGH[filename],
+        "X-Content-Type-Options": "nosniff",
+    }
+    start, stop, status = 0, size, 200
+    # Without a validator we cannot satisfy If-Range. Return a fresh full file.
+    if request.method == "GET" and "Range" in request.headers and "If-Range" not in request.headers:
+        bounds = _media_range(request.headers["Range"], size)
+        if bounds is None:
+            headers["Content-Range"] = f"bytes */{size}"
+            return HttpResponse(status=416, headers=headers)
+        start, stop = bounds
+        status = 206
+        headers["Content-Range"] = f"bytes {start}-{stop - 1}/{size}"
+    headers["Content-Length"] = str(stop - start)
+    if request.method == "HEAD":
+        return HttpResponse(headers=headers)
+    chunks = _media_chunks(path, start, stop)
+    return StreamingHttpResponse(
+        _async_chunks(chunks) if hasattr(request, "scope") else chunks,
+        status=status,
+        headers=headers,
+    )
 
 
 def _solana_stage(snapshot, replayed):

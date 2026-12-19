@@ -6,15 +6,17 @@ The console at `/console/` provides a browser interface for the existing workflo
 
 ## Interactive platform demo
 
-Open `src/console/templates/sandbox/platform.html` in a browser with JavaScript enabled. On GitHub, use **Download raw file** to save the HTML first. This single file works offline without installation, sign-in or API keys. To host the same demo, run `sh deploy/sandbox/start.sh` from the repository root and open [the platform preview](http://127.0.0.1:18086/sandbox/platform/). See [hosting requirements](#hosting-the-exercise).
+Use the HTTPS link supplied by the host, ending in `/sandbox/platform/`. Visitors need only a browser with JavaScript enabled. There is no setup, sign-in, download, API key, wallet or payment. The guest demo runs on synthetic data. It creates no platform account, calls no model and writes no platform records.
 
-1. Start on the dashboard. English is the default. Switch to Español or Русский at any point. Explore the simulated provider, set the agent’s token limit and inspect the review workflow.
-2. Open **ES-001** from the [original video](agentops-video-guide.md). The customer reports a duplicate charge. Change the suggested **Access** category to **Billing** and explicitly approve the decision. Repeat the request and check that only one receipt exists.
-3. Confirm **Billing** for **ES-B02**, correct **ES-B08** to technical support, hand off **ES-B19** for clarification and reject **ES-B11** as unsolicited advertising. Handoff and rejection create no receipts.
-4. In **Recovery**, run the synthetic workflow, simulate a lost response and check retry safety. Once the retry is blocked, reload the page and select **Export JSON**. The report contains one `dispatching` event followed by `outcome_unknown` and `retry_denied`. Check that `recovery.dispatch_attempts` is `1` and `recovery.retry_blocked` is `true`.
-5. You can download the same report from **Runs & traces**, even with no tickets. In that case, `results` is empty. Starting a new recovery exercise clears its history and keeps the ticket results. Review simulated usage and reset the demo for a new session.
+1. Start on the dashboard. Choose **English** (default), **Español** or **Русский**. Select **Run ES-001** to review the duplicate charge from the [original video](agentops-video-guide.md). Change **Access** to **Billing** and approve the decision. Repeat the confirmation and check that the receipt ID stays the same.
+2. In **Recovery**, select **Lost response**, run the synthetic notification workflow, simulate a lost response and check retry safety. Reload the page after the retry is blocked. Check that the history still shows one dispatch attempt and the outcome remains unknown.
+3. Open **Evidence report**. Compare the expected and observed results and read the scope of each source. See [recovery scenarios and evidence](guest-review.md). On the hosted dashboard, **Watch · 2 min** plays the walkthrough with English, Spanish and Russian captions.
+4. Try the remaining tickets. Confirm **Billing** for **ES-B02**, change **ES-B08** to technical support, hand off **ES-B19** for clarification and reject **ES-B11** as unsolicited advertising. Handoff and rejection create no receipts.
+5. Explore the simulated provider, adjust the agent’s token limit for future runs, inspect the workflow and review usage. Reset the demo for a new session.
 
-All examples are synthetic. The demo creates no platform account, makes no model calls and writes no platform records. It keeps progress in `localStorage` when available. Otherwise, progress lasts until you reload or close the page. The original [browser sandbox](#browser-sandbox) remains available at `/sandbox/`.
+Progress persists in `localStorage` when available. Otherwise it lasts until you reload or close the page. For offline use, save `src/console/templates/sandbox/platform.html` with **Download raw file** on GitHub and open it in a browser. The single file works without the hosted video or server metadata.
+
+Organizers can [deploy the guest page over HTTPS](sandbox-hosting.md) or [start the local sandbox](#hosting-the-exercise) and open [the local preview](http://127.0.0.1:18086/sandbox/platform/). The original [browser sandbox](#browser-sandbox) remains available separately at `/sandbox/`.
 
 ## Interface language
 
