@@ -6,7 +6,9 @@ The console at `/console/` provides a browser interface for the existing workflo
 
 ## Interactive platform demo
 
-Use the HTTPS link supplied by the host, ending in `/sandbox/platform/`. Visitors need only a browser with JavaScript enabled. There is no setup, sign-in, download, API key, wallet or payment. The guest demo runs on synthetic data. It creates no platform account, calls no model and writes no platform records.
+**Launch the demo on GitHub Pages** · [English](https://artem7898.github.io/ai-agents-platform/#lang=en) · [Español](https://artem7898.github.io/ai-agents-platform/#lang=es) · [Русский](https://artem7898.github.io/ai-agents-platform/#lang=ru)
+
+Visitors need only a browser with JavaScript enabled. There is no setup, sign-in, download, API key, wallet or payment. The guest demo runs on synthetic data. It creates no platform account, calls no model and writes no platform records.
 
 1. Start on the dashboard. Choose **English** (default), **Español** or **Русский**. Select **Run ES-001** to review the duplicate charge from the [original video](agentops-video-guide.md). Change **Access** to **Billing** and approve the decision. Repeat the confirmation and check that the receipt ID stays the same.
 2. In **Recovery**, select **Lost response**, run the synthetic notification workflow, simulate a lost response and check retry safety. Reload the page after the retry is blocked. Check that the history still shows one dispatch attempt and the outcome remains unknown.

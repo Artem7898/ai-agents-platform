@@ -2,7 +2,11 @@
 
 English · [Русский](sandbox-hosting-ru.md)
 
-Visitors open `https://demo.example.org/sandbox/platform/` in a browser. They need no account, download, API key, wallet or payment. The interactive page simulates tickets and notifications in the browser. It does not call a provider or run the database-backed exercises.
+**Launch the demo on GitHub Pages** · [English](https://artem7898.github.io/ai-agents-platform/#lang=en) · [Español](https://artem7898.github.io/ai-agents-platform/#lang=es) · [Русский](https://artem7898.github.io/ai-agents-platform/#lang=ru)
+
+GitHub Pages serves static files from the `gh-pages` branch. Visitors can use this version without setting up a server. Server build metadata and deployment time are unavailable on the static page.
+
+If you host your own demo, give visitors an address such as `https://demo.example.org/sandbox/platform/`. They need no account, download, API key, wallet or payment. The interactive page simulates tickets and notifications in the browser. It does not call a provider or run the database-backed exercises.
 
 ## Operator setup
 

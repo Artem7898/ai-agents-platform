@@ -2,7 +2,9 @@
 
 English · [Русский](guest-review-ru.md)
 
-Open the [interactive demo](console.md#interactive-platform-demo) at the HTTPS address supplied by the host. You can check everything below on the page without downloading logs. Use fictional details only. An exercise on this page cannot deliver a message, charge a customer or move funds.
+**Launch the demo on GitHub Pages** · [English](https://artem7898.github.io/ai-agents-platform/#lang=en) · [Español](https://artem7898.github.io/ai-agents-platform/#lang=es) · [Русский](https://artem7898.github.io/ai-agents-platform/#lang=ru)
+
+Each link selects the interface language and keeps your current session. For a fresh queue, open the [demo](console.md#interactive-platform-demo) in a browser profile that has no saved demo data. You can check everything below on the page without downloading logs. Use fictional details only. An exercise on this page cannot deliver a message, charge a customer or move funds.
 
 ## What to check
 
