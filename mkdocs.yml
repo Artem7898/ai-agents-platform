@@ -21,6 +21,8 @@ nav:
   - Overview: index.md
   - Setup and operations:
       - Browser console: console.md
+      - Guest demo and evidence: guest-review.md
+      - Guest demo HTTPS hosting: sandbox-hosting.md
       - Video tutorial: agentops-video-guide.md
       - Windows 11: windows-11.md
       - Operations and recovery: operations.md
@@ -63,6 +65,8 @@ nav:
       - Обзор: index-ru.md
       - Установка и эксплуатация:
           - Веб-консоль: console-ru.md
+          - Гостевая демонстрация и проверка результатов: guest-review-ru.md
+          - Развёртывание гостевой демонстрации по HTTPS: sandbox-hosting-ru.md
           - Видеообзор: agentops-video-guide-ru.md
           - Windows 11: windows-11-ru.md
           - Эксплуатация и восстановление: operations-ru.md

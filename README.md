@@ -2,9 +2,11 @@
 
 A Django 5.2 LTS backend for persisted AI workflows, with Django REST Framework for CRUD, FastAPI for execution commands, PostgreSQL, and a separate outbox worker. Python 3.12 or newer is required.
 
-**[Try the interactive AgentOps demo](src/console/templates/sandbox/platform.html)** · [Walkthrough](docs/console.md#interactive-platform-demo) · [Original video](docs/agentops-video-guide.md)
+**[Guest demo guide](docs/console.md#interactive-platform-demo)** · [Recovery scenarios and evidence](docs/guest-review.md) · [HTTPS hosting](docs/sandbox-hosting.md) · [Original video](docs/agentops-video-guide.md)
 
-On GitHub, select **Download raw file** and open `platform.html` in a browser with JavaScript enabled. It works offline without installation, an account or API keys. Open the sample ticket **ES-001** about a duplicate charge. Change **Access** to **Billing**, approve the decision and repeat the request to verify that the receipt stays the same. All demo data stays in your browser.
+Open the HTTPS link from your host ending in `/sandbox/platform/` to try AgentOps in a browser. No download, account, API key, wallet or payment is required. Run **ES-001** about a duplicate charge, correct **Access** to **Billing** and confirm. Repeat the confirmation and compare the receipt IDs. The guest demo uses synthetic data and keeps your run in your browser.
+
+To use the demo offline, open [platform.html](src/console/templates/sandbox/platform.html) on GitHub, select **Download raw file** and open the saved file with JavaScript enabled.
 
 The project provides a foundation for authenticated workflow execution, graph validation, checkpoints and recovery. External tool effects need their own idempotency guarantees: retrying a message cannot guarantee exactly-once effects in another system. Latency, throughput and availability depend on the deployment and must be measured there.
 
