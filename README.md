@@ -4,6 +4,8 @@ English · [Русский](README_RU.md) · [Guest demo](#try-the-guest-demo) �
 
 A Django 5.2 LTS backend for persisted AI workflows, with Django REST Framework for CRUD, FastAPI for execution commands, PostgreSQL, and a separate outbox worker. Python 3.12 or newer is required.
 
+**Launch the demo on GitHub Pages** · [English](https://artem7898.github.io/ai-agents-platform/#lang=en) · [Español](https://artem7898.github.io/ai-agents-platform/#lang=es) · [Русский](https://artem7898.github.io/ai-agents-platform/#lang=ru)
+
 The project provides a foundation for authenticated workflow execution, graph validation, checkpoints and recovery. External tool effects need their own idempotency guarantees: retrying a message cannot guarantee exactly-once effects in another system. Latency, throughput and availability depend on the deployment and must be measured there.
 
 [Documentation](docs/index.md) · [Security policy](SECURITY.md) · [Browser console](docs/console.md) · [Operations and recovery](docs/operations.md) · [LLM runtimes](docs/llm-runtimes.md) · [Secret Manager](docs/secret-manager.md) · [GGUF pilot](docs/cloud-gguf.md) · [Subscriptions and billing](docs/subscriptions-billing.md)
@@ -29,7 +31,7 @@ The [AgentOps console](docs/console.md) at `/console/` uses Django sessions for 
 
 [Two-minute walkthrough (MP4)](src/console/templates/sandbox/walkthrough.mp4) · [Guest guide](docs/console.md#interactive-platform-demo) · [Recovery scenarios and evidence](docs/guest-review.md) · [Host the demo over HTTPS](docs/sandbox-hosting.md)
 
-Open the HTTPS address supplied by the host ending in `/sandbox/platform/`. The demo runs in your browser with synthetic data. You can try it without an account, installation, API key, wallet or payment. Choose **Watch · 2 min** to play the video with English, Spanish or Russian subtitles.
+Choose a demo language at the top of this page. For a separately hosted sandbox, use the HTTPS address ending in `/sandbox/platform/` supplied by the host. The demo runs in your browser with synthetic data. You can try it without an account, download, installation, API key, wallet or payment. Choose **Watch · 2 min** to play the video with English, Spanish or Russian subtitles.
 
 1. Select **Run ES-001**. Change **Access** to **Billing** for the duplicate charge, confirm and repeat the confirmation. Both confirmations should show the same receipt ID.
 2. In **Recovery**, select **Lost response**, run the notification, simulate the lost response and check retry safety. With browser storage enabled, reload the page. The history should still show one simulated dispatch, `outcome_unknown` and `retry_denied`.

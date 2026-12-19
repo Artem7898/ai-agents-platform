@@ -8,6 +8,8 @@ for local setup and API examples.
 
 ## Guest demo
 
+**Launch the demo on GitHub Pages** · [English](https://artem7898.github.io/ai-agents-platform/#lang=en) · [Español](https://artem7898.github.io/ai-agents-platform/#lang=es) · [Русский](https://artem7898.github.io/ai-agents-platform/#lang=ru)
+
 - [Run a synthetic ticket](console.md#interactive-platform-demo) and play the two-minute video with English, Spanish or Russian subtitles.
 - [Check recovery and evidence](guest-review.md) after a lost response. Compare the dispatch count before and after reloading.
 - [Host the demo over HTTPS](sandbox-hosting.md) and keep the database-backed exercises private.
