@@ -21,6 +21,15 @@ _EVENT_CODES = frozenset(
         "runtime_log",
         "workflow_execution_failed",
         "outbox_worker_started",
+        "outbox_cancelled",
+        "outbox_capacity_deferred",
+        "outbox_retry_scheduled",
+        "outbox_heartbeat_retry",
+        "external_operation_busy",
+        "llm_reservation_recovered",
+        "llm_reservation_recovery_failed",
+        "llm_reservation_recovery_batch",
+        "llm_reservation_recovery_batch_failed",
         "outbox_worker_stopped",
         "outbox_batch_processed",
         "outbox_heartbeat_failed",
@@ -36,12 +45,40 @@ _EVENT_CODES = frozenset(
     }
 )
 _UUID_FIELDS = frozenset(
-    {"run_id", "workflow_id", "operation_id", "message_id", "decision_id", "request_id"}
+    {
+        "workspace_id",
+        "invocation_id",
+        "run_id",
+        "workflow_id",
+        "operation_id",
+        "message_id",
+        "decision_id",
+        "request_id",
+    }
 )
 _NUMBER_FIELDS = frozenset(
-    {"owner_id", "organization_id", "count", "attempt", "attempts", "state_version", "duration_ms"}
+    {
+        "delay_seconds",
+        "scanned",
+        "would_release",
+        "would_mark_unknown",
+        "released",
+        "marked_unknown",
+        "skipped_active",
+        "skipped_unverifiable",
+        "skipped_changed",
+        "errors",
+        "owner_id",
+        "organization_id",
+        "count",
+        "attempt",
+        "attempts",
+        "state_version",
+        "duration_ms",
+    }
 )
 _ENUM_FIELDS = {
+    "action": {"released", "marked_unknown"},
     "level": {"debug", "info", "warning", "error", "critical", "exception"},
     "backend": {"env", "vault", "aws", "gcp"},
     "outcome": {"success", "timeout", "unavailable", "denied", "unknown", "failed"},

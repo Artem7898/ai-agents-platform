@@ -210,3 +210,41 @@ def test_llm_failure_does_not_export_exception_message_or_stacktrace(monkeypatch
     assert spans[0].status.status_code.name == "ERROR"
     assert spans[0].status.description is None
     provider.shutdown()
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        "outbox_cancelled",
+        "outbox_capacity_deferred",
+        "outbox_retry_scheduled",
+        "outbox_heartbeat_retry",
+        "outbox_lease_lost",
+        "external_operation_busy",
+        "llm_reservation_recovered",
+        "llm_reservation_recovery_failed",
+        "llm_reservation_recovery_batch",
+        "llm_reservation_recovery_batch_failed",
+    ],
+)
+def test_worker_recovery_metadata_keeps_counters_and_rejects_content(event):
+    fields = {
+        "event": event,
+        "invocation_id": str(uuid.uuid4()),
+        "action": "marked_unknown",
+        "attempts": 3,
+        "marked_unknown": 2,
+        "errors": 0,
+    }
+    value = sanitize_metadata(
+        None,
+        "info",
+        {
+            **fields,
+            "error": MARKER,
+            "execution_token": str(uuid.uuid4()),
+            "workspace_id": MARKER,
+            "released": -1,
+        },
+    )
+    assert value == fields

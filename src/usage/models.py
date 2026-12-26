@@ -100,6 +100,7 @@ class LLMRate(models.Model):
 
 class LLMInvocation(models.Model):
     if TYPE_CHECKING:
+        owner_id: int | None
         run_id: uuid.UUID
         quota_window_id: int | None
         billing_period_id: uuid.UUID | None

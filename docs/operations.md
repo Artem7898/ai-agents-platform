@@ -27,6 +27,12 @@ Delivery is at least once. The database cannot atomically commit a payment, mess
 
 Human input must be submitted through the authenticated resume endpoint. Do not edit checkpoint JSON or run status directly to continue a run. A repeated command must not be used as a substitute for investigating a failed external effect.
 
+### Recovering LLM reservations
+
+Keep `LLM_RECOVERY_ENABLED=false` during rollout. Run `python manage.py reconcile_llm_reservations --dry-run --limit 100` on a restored test database, match the counts to invocation records, then repeat with `--apply` instead of `--dry-run`. Continue from `--cursor` using the returned `next_cursor`. Verify the holds and run the preview again. A dispatched request with unknown usage keeps its holds pending [manual reconciliation](llm-usage.md). Never resend it to determine its cost.
+
+Set `LLM_RECOVERY_ENABLED=true` on one continuous `runworker` and restart. The defaults process up to 100 records at least 60 seconds old every 60 seconds. Monitor errors, unverifiable records and unknown costs before expanding. Set the flag back to false and restart to stop the job before rolling back workers. Leave the ledger intact. `runworker --once` never sweeps reservations.
+
 ## Health and observability
 
 Use liveness to determine whether the process responds and readiness to determine whether it can serve work. A healthy web response does not establish that a worker is consuming messages.

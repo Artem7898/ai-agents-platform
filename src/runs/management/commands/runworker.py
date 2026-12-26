@@ -5,11 +5,13 @@ import uuid
 from typing import Any
 
 import structlog
+from django.conf import settings
 from django.core.management.base import BaseCommand
 
 from src.agents.llm_service import close_llm_client
 from src.runs.executor import WorkflowExecutor
 from src.runs.outbox import OutboxWorker
+from src.usage.recovery import periodic_recovery
 
 log = structlog.get_logger()
 
@@ -47,6 +49,10 @@ class Command(BaseCommand):
 
     async def _run(self, options):
         log.info("outbox_worker_started")
+        stop = asyncio.Event()
+        recovery = None
+        if not options["once"] and settings.LLM_RECOVERY_ENABLED:
+            recovery = asyncio.create_task(periodic_recovery(stop))
         try:
             while True:
                 processed = await OutboxWorker.process_next_batch(
@@ -58,4 +64,9 @@ class Command(BaseCommand):
                     return
                 await asyncio.sleep(options["poll_interval"])
         finally:
-            await close_llm_client()
+            stop.set()
+            try:
+                if recovery is not None:
+                    await recovery
+            finally:
+                await close_llm_client()

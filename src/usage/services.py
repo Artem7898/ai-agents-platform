@@ -253,6 +253,16 @@ def _release(invocation, period, window, total=None, *, trial=None, not_sent=Fal
     invocation.reservation_active = False
 
 
+def _cancel_unsent_locked(invocation, period, window, trial):
+    """Caller owns all original ledger locks and has verified a non-send."""
+    if invocation.dispatched_at is not None:
+        raise ValueError("A dispatch requires explicit reconciliation")
+    _release(invocation, period, window, trial=trial, not_sent=True)
+    _settle_trial_cost(invocation, trial, not_sent=True)
+    invocation.status = "cancelled"
+    invocation.error_code = "reconciled_not_sent"
+
+
 def _price(invocation):
     if (
         invocation.input_per_million is not None
@@ -655,10 +665,7 @@ def reconcile(
                         bucket.reserved_calls += 1
                         bucket.save(update_fields=["used_calls", "reserved_calls"])
             invocation.dispatched_at = None
-            _release(invocation, period, window, trial=trial, not_sent=True)
-            _settle_trial_cost(invocation, trial, not_sent=True)
-            invocation.status = "cancelled"
-            invocation.error_code = "reconciled_not_sent"
+            _cancel_unsent_locked(invocation, period, window, trial)
         else:
             for field, value in supplied.items():
                 existing = getattr(invocation, field)

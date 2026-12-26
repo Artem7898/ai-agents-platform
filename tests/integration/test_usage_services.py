@@ -442,3 +442,64 @@ async def test_first_reservation_durably_freezes_legacy_usage_before_crash(accou
     await admit(run, estimate=10)
     with pytest.raises(QuotaExceeded):
         await admit(run, estimate=6)
+
+
+@pytest.mark.postgresql
+@pytest.mark.parametrize(
+    "outcome,usage",
+    [
+        ("reserved", None),
+        ("dispatched", None),
+        ("unknown", None),
+        ("partial", {"prompt_tokens": 4}),
+        ("total", {"total_tokens": 10}),
+        ("reported", USAGE),
+    ],
+)
+async def test_u06_recovery_preserves_original_owner_window(account, monkeypatch, outcome, usage):
+    from src.usage.recovery import reconcile_batch
+
+    _, run, quota = account
+    run.execution_token = uuid.uuid4()
+    run.lease_expires_at = timezone.now() + timedelta(minutes=1)
+    await run.asave()
+    attempt = await admit(run, token=run.execution_token)
+    if outcome != "reserved":
+        await services.mark_dispatched(attempt.id, run.execution_token)
+    if outcome not in ("reserved", "dispatched"):
+        await services.finalize(
+            attempt.id,
+            status="unknown" if usage is None else "succeeded",
+            usage=usage,
+            execution_token=run.execution_token,
+        )
+    original = await QuotaWindow.objects.aget(quota=quota)
+
+    def counts(row):
+        return row.reserved_calls, row.used_calls, row.reserved_tokens, row.used_tokens
+
+    settled = outcome in ("total", "reported")
+    expected = (
+        (1, 0, 20, 0) if outcome == "reserved" else (0, 1, 0, 10) if settled else (0, 1, 20, 0)
+    )
+    assert counts(original) == expected
+    before = await LLMInvocation.objects.values().aget(pk=attempt.id)
+    later = original.ends_at + timedelta(seconds=1)
+    monkeypatch.setattr(timezone, "now", lambda: later)
+    run.execution_token = uuid.uuid4()
+    run.lease_expires_at = later + timedelta(minutes=1)
+    await run.asave()
+    await admit(run, logical_call=2, token=run.execution_token)
+    for _ in range(2):
+        result = await sync_to_async(reconcile_batch)(apply=True)
+        assert result["errors"] == 0
+    await original.arefresh_from_db()
+    assert counts(original) == ((0, 0, 0, 0) if outcome == "reserved" else expected)
+    following = await QuotaWindow.objects.exclude(pk=original.pk).aget(quota=quota)
+    assert counts(following) == (1, 0, 20, 0)
+    after = await LLMInvocation.objects.values().aget(pk=attempt.id)
+    assert after["quota_window_id"] == original.pk
+    if outcome not in ("reserved", "dispatched"):
+        assert after == before
+    else:
+        assert after["status"] == ("cancelled" if outcome == "reserved" else "unknown")

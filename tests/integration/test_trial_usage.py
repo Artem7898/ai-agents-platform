@@ -443,3 +443,79 @@ def test_admission_rechecks_deadline_after_waiting_for_owner_quota_lock(
     assert row.status == "quota_denied" and row.dispatched_at is None
     trial_account.grant.refresh_from_db()
     assert trial_account.grant.reserved_tokens == trial_account.grant.reserved_calls == 0
+
+
+@pytest.mark.postgresql
+@pytest.mark.parametrize("funding", ["local", "byok", "platform"])
+@pytest.mark.parametrize("outcome", ["reserved", "total", "partial"])
+def test_u06_recovery_keeps_original_trial_and_rate(trial_account, monkeypatch, funding, outcome):
+    from src.usage.recovery import reconcile_batch
+
+    runtime = None
+    if funding == "local":
+        runtime = local_runtime(trial_account)
+    elif funding == "byok":
+        runtime = LLMRuntime.objects.create(
+            owner=trial_account.owner,
+            name="Synthetic",
+            secret_ref="test_byok",
+            allowed_models=["test-model"],
+        )
+        ProviderConnection.objects.create(
+            owner=trial_account.owner, runtime=runtime, provider_id="openai", name="Customer"
+        )
+    original = rate(runtime=runtime)
+    reservation = admit(trial_account, runtime=runtime)
+    grant = trial_account.grant
+
+    def counts():
+        grant.refresh_from_db()
+        return (
+            grant.reserved_calls,
+            grant.used_calls,
+            grant.reserved_tokens,
+            grant.used_tokens,
+            grant.reserved_platform_cost,
+            grant.used_platform_cost,
+        )
+
+    held = Decimal(4) if funding == "platform" else Decimal(0)
+    assert counts() == (1, 0, 20, 0, held, 0)
+    if outcome != "reserved":
+        dispatch(trial_account, reservation)
+        assert counts() == (0, 1, 20, 0, held, 0)
+    period = paid_period(trial_account)
+    rate(runtime=runtime, input_price="200000", output_price="300000")
+    after = trial_account.run.lease_expires_at + timedelta(seconds=1)
+    monkeypatch.setattr(timezone, "now", lambda: after)
+    assert (
+        reconcile_batch(apply=True)["released" if outcome == "reserved" else "marked_unknown"] == 1
+    )
+    assert reconcile_batch(apply=True)["scanned"] == 0
+    item = LLMInvocation.objects.get(pk=reservation.id)
+    assert item.trial_grant_id == grant.pk and item.billing_period_id is None
+    assert item.rate_id == original.pk and item.trial_funding == funding
+    if outcome == "reserved":
+        assert counts() == (0, 0, 0, 0, 0, 0)
+        assert item.trial_settled_platform_cost == 0
+    else:
+        assert counts() == (0, 1, 20, 0, held, 0)
+        usage = {"total_tokens": 10} if outcome == "total" else {"prompt_tokens": 4}
+        settle(trial_account, reservation, usage=usage)
+        assert reconcile_batch(apply=True)["scanned"] == 0
+        assert counts() == (
+            (0, 1, 0, 10, held, 0) if outcome == "total" else (0, 1, 20, 0, held, 0)
+        )
+        for _ in range(2):
+            settle(trial_account, reservation, usage=USAGE)
+        item.refresh_from_db()
+        assert item.cost == Decimal("1.6")
+        assert counts() == (0, 1, 0, 10, 0, Decimal("1.6") if funding == "platform" else 0)
+    assert not item.reservation_active and not item.trial_cost_reservation_active
+    period.refresh_from_db()
+    assert (
+        period.reserved_calls,
+        period.used_calls,
+        period.reserved_tokens,
+        period.used_tokens,
+    ) == (0, 0, 0, 0)

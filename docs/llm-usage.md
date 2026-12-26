@@ -88,3 +88,34 @@ Admission selects the applicable rate version and freezes it for that invocation
 Apply Django migrations before starting web and worker processes. Use the same database and release for all workers; PostgreSQL row locks serialize quota admissions. Token and request policies are independent of a workflow's existing execution limits.
 
 Accounting, admission quotas and optional price estimates also cover [tool-call repairs](schema-first-tools.md) and [structured workflow results](structured-results.md). [Secret Manager adapters](secret-manager.md) support external key resolution; the [GGUF pilot](cloud-gguf.md) prepares a separately hosted inference server. [Subscription billing](subscriptions-billing.md) records paid periods and bounded retail overage; payment-provider collection, hosted GPU provisioning and synchronization with actual provider charges remain separate work. Configure retention and export of invocation records separately before relying on them for long-term financial reporting.
+
+## Recovery after worker loss
+
+Start on an isolated PostgreSQL database with synthetic attempts. Inspect the invocation ledger and the original quota, billing and trial counters. This command reads one page and makes no changes by default.
+
+```sh
+python manage.py reconcile_llm_reservations --dry-run --limit 100
+```
+
+Match `would_release` and `would_mark_unknown` to the ledger. Apply a small batch only after review. The command scans the database globally. It takes fresh locks and rechecks each attempt, so a dry run does not freeze the candidates.
+
+```sh
+python manage.py reconcile_llm_reservations --apply --limit 10
+```
+
+The modes are mutually exclusive. To continue, supply the returned `next_cursor` as `--cursor` until it is null. Pages advance by start time and ID even when the earliest rows are active. Omit the cursor to restart from the beginning. Read `scanned`, `released`, `marked_unknown`, `skipped_active`, `skipped_unverifiable`, `skipped_changed` and `errors` in the JSON summary. Compare counters again. A failed row rolls back independently, emits `llm_reservation_recovery_failed` with the invocation ID and makes the command exit nonzero after the page. Check the cause before another pass.
+
+- With proven loss of ownership and no dispatch or provider evidence, recovery releases the original call, token and applicable trial cost holds. The invocation becomes `cancelled` with `usage_status=reconciled`, `reconciled_not_sent` and one `llm.reconciled` event with `source=auto`.
+- With dispatch recorded, recovery keeps the request charge, token reservation, applicable trial cost hold and dispatch time. One `llm.recovery_unknown` event records the intermediate `unknown` state. No request is replayed. A late response must carry the original attempt token. Otherwise check the provider records and use [staff reconciliation](#unknown-usage-and-reconciliation). A total alone may settle tokens while leaving trial cost held until compatible input and output counts arrive.
+- Live leases, missing attempt tokens, contradictory evidence and completed or already reviewed records receive no automatic settlement. Age alone never proves non-delivery. Recovery never closes billing periods or erases data. Run those processes separately once their blockers are resolved.
+
+For a staged rollout enable one continuous `runworker` after checking the synthetic results. It starts one background pass at startup and waits between pages. It uses a separate database thread from heartbeats. `runworker --once` and targeted runs do not launch cleanup.
+
+| Setting | Default | Range |
+| --- | --- | --- |
+| `LLM_RECOVERY_ENABLED` | `false` | `true` or `false` |
+| `LLM_RECOVERY_INTERVAL_SECONDS` | 60 | 1–86400 |
+| `LLM_RECOVERY_BATCH_SIZE` (`--limit`) | 100 | 1–1000 |
+| `LLM_RECOVERY_MIN_AGE_SECONDS` (`--min-age-seconds`) | 60 | 0–86400 |
+
+To stop, set `LLM_RECOVERY_ENABLED=false` and restart all enabled workers. Roll back the worker release if needed. No schema change is required. Keep committed accounting events and holds intact. Never bulk-reset flags or replay uncertain requests to compensate for a rollback.
