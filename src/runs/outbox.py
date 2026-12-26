@@ -18,6 +18,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from .exceptions import ExecutionLeaseLost, RetryableExecutionError
+from .heartbeat import check_window, pulse
 from .models import OutboxMessage, WorkflowRun
 from .persistence import _append_locked
 
@@ -241,6 +242,7 @@ def _heartbeat(message_id: uuid.UUID, token: uuid.UUID) -> bool:
     with transaction.atomic():
         message = OutboxMessage.objects.select_for_update().get(pk=message_id)
         run = WorkflowRun.objects.select_for_update().get(pk=message.run_id)
+        check_window()
         # A row-lock wait can outlive the lease. Check the clock only after both
         # locks are held, otherwise an expired worker could revive itself.
         now = timezone.now()
@@ -255,6 +257,7 @@ def _heartbeat(message_id: uuid.UUID, token: uuid.UUID) -> bool:
         message.save(update_fields=["lease_expires_at", "updated_at"])
         run.lease_expires_at = expiry
         run.save(update_fields=["lease_expires_at", "updated_at"])
+        check_window()
         return True
 
 
@@ -345,40 +348,33 @@ class OutboxWorker:
                 executor_coroutine(message.topic, message.payload, token)
             )
 
-            async def pulse(
-                current_message: OutboxMessage = message,
-                current_token: uuid.UUID = token,
-            ) -> None:
-                while True:
-                    await asyncio.sleep(max(0.05, _lease_seconds() / 3))
-                    alive = await sync_to_async(_heartbeat, thread_sensitive=True)(
-                        current_message.id, current_token
-                    )
-                    if not alive:
-                        return
-
-            heartbeat_task = asyncio.create_task(pulse())
+            stop = asyncio.Event()
+            assert message.lease_expires_at is not None
+            heartbeat_task = asyncio.create_task(
+                pulse(
+                    message.pk, token, message.lease_expires_at, _lease_seconds(), stop, _heartbeat
+                )
+            )
             error = None
             lease_lost = False
             try:
-                done, _ = await asyncio.wait(
+                await asyncio.wait(
                     {command_task, heartbeat_task}, return_when=asyncio.FIRST_COMPLETED
                 )
-                if command_task in done:
-                    await command_task
-                else:
-                    # A stopped heartbeat or a database failure makes ownership
-                    # uncertain. Cancel work immediately and let the lease expire;
-                    # acknowledging here could release a successor's work.
+                # Resolve an in-flight renewal even if the handler finished in
+                # the same loop iteration. An ambiguous lease always wins.
+                stop.set()
+                try:
+                    lease_lost = not await heartbeat_task
+                except Exception as exc:
                     lease_lost = True
-                    try:
-                        heartbeat_task.result()
-                    except Exception as exc:
-                        log.warning(
-                            "outbox_heartbeat_failed",
-                            message_id=str(message.id),
-                            error_type=type(exc).__name__,
-                        )
+                    log.warning(
+                        "outbox_heartbeat_failed",
+                        message_id=str(message.id),
+                        error_type=type(exc).__name__,
+                    )
+                if not lease_lost:
+                    await command_task
             except asyncio.CancelledError:
                 # Leave processing until lease expiry on worker shutdown.
                 raise
@@ -406,6 +402,8 @@ class OutboxWorker:
             acknowledged = await sync_to_async(_finish, thread_sensitive=True)(
                 message.id, token, error
             )
-            if acknowledged and error is None:
+            if not acknowledged:
+                log.warning("outbox_lease_lost", message_id=str(message.id))
+            elif error is None:
                 processed += 1
         return processed

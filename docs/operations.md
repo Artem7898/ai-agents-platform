@@ -43,6 +43,12 @@ After the local retries and permitted fallback routes are exhausted, a leased co
 
 With A allowed deliveries, D eligible routes and L local retries, a logical call can send up to A × D × (1 + L) billable requests. At the defaults this gives 9, 18 and 27 for one, two and three routes. Prior tool messages suppress fallback. The bound covers a single command without crashes or manual reauthorization. Each physical request is metered separately. Missing token usage keeps the original reservation until reconciliation.
 
+### Heartbeat deadlines
+
+An isolated database thread renews both leases every third of the TTL. It reserves 10% of the TTL for shutdown. Local deadlines use monotonic time, starting from the last confirmed renewal attempt, never its response time. A heartbeat has at most three seconds within that window. PostgreSQL connection, lock and statement timeouts on its dedicated connection are 2 seconds, 100 ms and 500 ms respectively.
+
+Only connection reset, refusal, broken pipe or database errors with SQLSTATE `08000`, `08001`, `08003`, `08006`, `40001`, `40P01`, `55P03` or `57P03` qualify for up to two further attempts after 100 and 250 ms if time remains. Unclassified errors, token loss or an expired safety margin stop the handler without acknowledgement. Investigate repeated `outbox_heartbeat_retry` or `outbox_lease_lost` events. The next worker checks the stored leases before recovery.
+
 ## Health and observability
 
 Use liveness to determine whether the process responds and readiness to determine whether it can serve work. A healthy web response does not establish that a worker is consuming messages.
