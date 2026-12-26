@@ -551,6 +551,7 @@ def test_C06_cancel_does_not_refund_dispatch(command):
     from src.usage import services
     from src.usage.contracts import InvocationContext
     from src.usage.models import LLMInvocation, OwnerQuota, QuotaWindow
+    from src.usage.recovery import reconcile_batch
 
     run, message, token = running_attempt(command)
     WorkflowRun.objects.filter(pk=run.id).update(
@@ -573,6 +574,13 @@ def test_C06_cancel_does_not_refund_dispatch(command):
     window = QuotaWindow.objects.get()
     assert (window.used_calls, window.reserved_calls, window.reserved_tokens) == (1, 0, 20)
     assert LLMInvocation.objects.get().dispatched_at is not None
+    assert reconcile_batch(apply=True, min_age_seconds=0)["marked_unknown"] == 1
+    assert reconcile_batch(apply=True, min_age_seconds=0)["scanned"] == 0
+    assert _claim(1) == []
+    assert LLMInvocation.objects.get().status == "unknown"
+    window.refresh_from_db()
+    assert (window.used_calls, window.reserved_calls, window.reserved_tokens) == (1, 0, 20)
+    assert_terminal(run, message, "cancelled")
 
 
 def test_C07_cancel_during_backoff_drains_duplicates_without_execution(command):

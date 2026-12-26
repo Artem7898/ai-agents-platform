@@ -670,3 +670,37 @@ async def test_r08_unknown_usage_held_once_across_checkpoint_reloads(start, owne
     await replay._refresh_usage()
     await replay._refresh_usage()
     assert replay.checkpoint.usage == usage
+
+
+@pytest.mark.parametrize("sweep_first", [False, True], ids=["dispatched", "unknown"])
+async def test_u02_successor_cannot_resend_unsettled_dispatch(start, http, sweep_first):
+    from src.usage import services
+    from src.usage.recovery import reconcile_batch
+
+    run = await start()
+    route = http.post(MODEL).mock(return_value=completion())
+    first = (await sync_to_async(_claim)(1, [run.pk]))[0]
+    await WorkflowRun.objects.filter(pk=run.pk).aupdate(status="running")
+    original = await services.reserve(
+        InvocationContext(run.pk, "ask", 0, first.execution_token),
+        model_name="model",
+        provider="openai",
+        estimated_tokens=20,
+        max_output_tokens=10,
+        operation="completion",
+    )
+    await services.mark_dispatched(original.id, first.execution_token)
+    http.advance(601)
+    if sweep_first:
+        assert (await sync_to_async(reconcile_batch)(apply=True))["marked_unknown"] == 1
+
+    successor = await work(run)
+    assert route.call_count == 0
+    assert successor.pk == first.pk and successor.attempts == 2
+    assert run.status == "failed" and "llm_dispatch_unresolved" in run.checkpoint["error"]
+    assert (await work(run)).attempts == 2
+    ledger = await calls(run)
+    assert len(ledger) == 1 and ledger[0].reservation_active
+    assert ledger[0].finished_at is None and ledger[0].dispatched_at is not None
+    window = await QuotaWindow.objects.aget()
+    assert (window.used_calls, window.reserved_calls, window.reserved_tokens) == (1, 0, 20)

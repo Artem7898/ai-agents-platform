@@ -118,4 +118,6 @@ For a staged rollout enable one continuous `runworker` after checking the synthe
 | `LLM_RECOVERY_BATCH_SIZE` (`--limit`) | 100 | 1–1000 |
 | `LLM_RECOVERY_MIN_AGE_SECONDS` (`--min-age-seconds`) | 60 | 0–86400 |
 
+A successor cannot reserve the same logical call while a previous dispatch is unresolved, even before the sweep. The run stops with `llm_dispatch_unresolved`. Investigate the original attempt and settle its usage separately. Finalized transient failures remain eligible for bounded retries.
+
 To stop, set `LLM_RECOVERY_ENABLED=false` and restart all enabled workers. Roll back the worker release if needed. No schema change is required. Keep committed accounting events and holds intact. Never bulk-reset flags or replay uncertain requests to compensate for a rollback.

@@ -332,6 +332,20 @@ def reserve(
         from src.runtimes.access import authorize_invocation_runtime
 
         authorize_invocation_runtime(run, context.node_id, runtime_id, model_name)
+        # The previous owner may have died anywhere between dispatch and
+        # settlement. An expired lease cannot establish non-delivery. Check
+        # the same logical call under the run lock, including before recovery
+        # has marked it unknown. Finalized failures retain their retry policy.
+        logical = LLMInvocation.objects.filter(
+            run=run, node_id=context.node_id, logical_call=context.logical_call
+        )
+        if (
+            context.execution_token is not None
+            and logical.filter(dispatched_at__isnull=False, finished_at__isnull=True)
+            .exclude(execution_token=context.execution_token)
+            .exists()
+        ):
+            raise ValueError("llm_dispatch_unresolved")
         now = timezone.now()
         checkpoint_usage = run.checkpoint.get("usage", {})
         existing_calls = (
@@ -387,12 +401,7 @@ def reserve(
                     and window.used_calls + window.reserved_calls + 1 > quota.request_limit
                 )
             )
-        attempt = (
-            LLMInvocation.objects.filter(
-                run=run, node_id=context.node_id, logical_call=context.logical_call
-            ).aggregate(value=Max("attempt"))["value"]
-            or 0
-        ) + 1
+        attempt = (logical.aggregate(value=Max("attempt"))["value"] or 0) + 1
         rate = (
             LLMRate.objects.filter(
                 runtime_id=runtime_id, model_name=model_name, effective_from__lte=now
