@@ -122,6 +122,32 @@ Independent reviewer: BeyondGlobal / 0XCON
 
 Publication: December 2026
 
+## Upgrading to Django Nova 0.7.5
+
+[PR #41](https://github.com/Artem7898/ai-agents-platform/pull/41) upgrades Django Nova from 0.6.4 to [0.7.5 at `40d85a0`](https://github.com/Artem7898/django-nova/commit/40d85a05b32a8f5ddb50d9d640362a3fafc7ecb3). The platform stays on Django 5.2 LTS (`>=5.2.20,<5.3`). The lock files also pin `sqlparse` 0.6.1 and `parse5` 8.1.1. Follow the local setup below to refresh both environments. This update adds no database migration.
+
+**Before restarting web and worker processes**, check [proxy routing and TLS trust](docs/provider-connections.md). Both the default and managed LLM clients and the OpenRouter and Hugging Face OAuth exchanges now use `trust_env=False`. They ignore HTTPX proxy and CA environment variables. If you rely on a proxy or private CA, configure it explicitly and test connectivity with certificate verification enabled.
+
+| When a workflow stops or waits | What the worker does |
+| --- | --- |
+| Cancellation was committed before the final failure | Cancels the run and completes the command without another attempt. Already submitted operations still need reconciliation. |
+| A workspace is at capacity | Looks for other eligible commands beyond the first page. Waiting costs no attempt. The worker checks access and capacity again under lock. |
+| Several coordinators handle [external operations](docs/side-effects.md) | On PostgreSQL, a busy or stale claim leaves room in the batch for another candidate. Under strict policy, uncertain delivery stays in review. |
+| A provider fails temporarily | After local retries and eligible fallback routes, the outbox can resume from a checkpoint for an LLM failure before the first stream chunk or a transient read-only `search_knowledge_base` failure. Each request can incur a charge. Partial streams and uncertain writes are excluded. Investigate `tool_outcome_unknown` before repeating a write. |
+| A heartbeat fails | A dedicated database connection allows up to two retries within the lease deadline for selected transient errors. On lease loss the worker stops without acknowledging the command. |
+
+### Reviewing LLM reservations
+
+Automatic recovery is **off by default**. First preview a page on an isolated PostgreSQL database. The command scans across workspaces.
+
+```sh
+uv run --frozen python manage.py reconcile_llm_reservations --dry-run --limit 100
+```
+
+Compare the proposed changes with the [usage ledger](docs/llm-usage.md). After ownership ends, recovery releases holds for calls proven unsent. A recorded dispatch with unknown usage keeps its holds pending reconciliation. Check the original provider record before considering any resend.
+
+After review, replace `--dry-run` with `--apply`. Pass `next_cursor` as `--cursor` to continue. For periodic checks, enable `LLM_RECOVERY_ENABLED=true` on one continuous `runworker` and restart it. By default it checks up to 100 records aged at least 60 seconds every 60 seconds. `runworker --once` skips this sweep. See [worker operations](docs/operations.md) and [production rollout and rollback](deploy/production/README.md).
+
 ## Local setup
 
 Install [uv](https://docs.astral.sh/uv/), Node.js 24 and Docker with Compose, then:
