@@ -14,10 +14,11 @@ import structlog
 from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.db import connection, transaction
-from django.db.models import Max, Q
+from django.db.models import Q
 from django.utils import timezone
 
-from .models import OutboxMessage, RunEvent, WorkflowRun
+from .models import OutboxMessage, WorkflowRun
+from .persistence import _append_locked
 
 log = structlog.get_logger()
 Handler = Callable[[str, dict[str, Any], uuid.UUID], Coroutine[Any, Any, None]]
@@ -59,16 +60,14 @@ def _claim(
         # before execution, rather than expiring while waiting behind another run.
         for message in messages[: max(batch_size * 10, 100)]:
             run = WorkflowRun.objects.select_for_update().get(pk=message.run_id)
-            if run.status in TERMINAL:
-                message.status = "completed"
-                message.save(update_fields=["status", "updated_at"])
-                continue
             if run.status == "waiting_access":
                 # Other queued human decisions remain durable while access is
                 # held; an explicit resume may release them after fresh checks.
                 continue
             claimed_at = timezone.now()
             if run.execution_token and run.lease_expires_at and run.lease_expires_at > claimed_at:
+                continue
+            if _resolve_terminal(run, message, expired=True):
                 continue
             from django.core.exceptions import PermissionDenied
 
@@ -108,12 +107,6 @@ def _claim(
                 run.lease_expires_at = None
                 run.save(update_fields=["execution_token", "lease_expires_at", "updated_at"])
                 continue
-            if message.attempts >= int(getattr(settings, "OUTBOX_MAX_ATTEMPTS", 3)):
-                message.status = "failed"
-                message.last_error = "Retry limit reached after worker lease expired"
-                message.save(update_fields=["status", "last_error", "updated_at"])
-                _fail_abandoned_run(run, message.last_error)
-                continue
             claimed_at = timezone.now()
             token = uuid.uuid4()
             expiry = claimed_at + timedelta(seconds=_lease_seconds())
@@ -141,21 +134,58 @@ def _claim(
     return claimed
 
 
-def _fail_abandoned_run(run: WorkflowRun, reason: str) -> None:
-    run.execution_token = None
-    run.lease_expires_at = None
-    run.status = "failed"
-    run.checkpoint = {**run.checkpoint, "error": reason}
-    run.save(
-        update_fields=["execution_token", "lease_expires_at", "status", "checkpoint", "updated_at"]
+def _resolve_terminal(
+    run: WorkflowRun,
+    message: OutboxMessage,
+    *,
+    expired: bool = False,
+    error: str | None = None,
+) -> bool:
+    """Both rows are locked and ownership was checked by the caller.
+
+    A committed cancellation wins over a new attempt or a retry-limit error.
+    A terminal checkpoint may have committed just before the worker crashed.
+    """
+    exhausted = message.attempts >= int(getattr(settings, "OUTBOX_MAX_ATTEMPTS", 3))
+    failed = False
+    if run.status not in TERMINAL:
+        if run.cancel_requested:
+            run.status = "cancelled"
+            run.save(update_fields=["status", "updated_at"])
+            _append_locked(run, "status_changed", {"status": run.status}, None)
+            log.info(
+                "outbox_cancelled",
+                run_id=str(run.pk),
+                message_id=str(message.pk),
+                attempts=message.attempts,
+                exhausted=exhausted,
+            )
+        elif exhausted and (expired or error):
+            failed = True
+            reason = (
+                "Retry limit reached after worker lease expired"
+                if expired
+                else "Worker retry limit reached"
+            )
+            run.status = "failed"
+            run.checkpoint = {**run.checkpoint, "error": reason}
+            run.save(update_fields=["status", "checkpoint", "updated_at"])
+            _append_locked(run, "status_changed", {"status": run.status, "error": reason}, None)
+        else:
+            return False
+
+    if run.execution_token == message.execution_token:
+        run.execution_token = None
+        run.lease_expires_at = None
+        run.save(update_fields=["execution_token", "lease_expires_at", "updated_at"])
+    message.status = "failed" if failed else "completed"
+    message.last_error = (error or run.checkpoint["error"])[:2000] if failed else ""
+    message.execution_token = None
+    message.lease_expires_at = None
+    message.save(
+        update_fields=["status", "last_error", "execution_token", "lease_expires_at", "updated_at"]
     )
-    sequence = (RunEvent.objects.filter(run=run).aggregate(last=Max("sequence"))["last"] or 0) + 1
-    RunEvent.objects.create(
-        run=run,
-        sequence=sequence,
-        event_type="status_changed",
-        payload={"status": "failed", "error": reason},
-    )
+    return True
 
 
 def _heartbeat(message_id: uuid.UUID, token: uuid.UUID) -> bool:
@@ -195,13 +225,12 @@ def _finish(message_id: uuid.UUID, token: uuid.UUID, error: str | None) -> bool:
             or run.lease_expires_at <= now
         ):
             return False
+        if _resolve_terminal(run, message, error=error):
+            return True
         if error:
             message.last_error = error[:2000]
-            exhausted = message.attempts >= int(getattr(settings, "OUTBOX_MAX_ATTEMPTS", 3))
-            message.status = "failed" if exhausted else "pending"
+            message.status = "pending"
             message.available_at = timezone.now() + timedelta(seconds=min(2**message.attempts, 60))
-            if exhausted and run.status not in TERMINAL:
-                _fail_abandoned_run(run, "Worker retry limit reached")
         else:
             message.status = "completed"
             message.last_error = ""

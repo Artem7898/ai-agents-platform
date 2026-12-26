@@ -21,6 +21,8 @@ Start the consumer with `python manage.py runworker`. For a bounded operational 
 
 `OUTBOX_LEASE_SECONDS` defaults to 600 and `OUTBOX_MAX_ATTEMPTS` to 3. A claimed message has a lease; expired claims can be retried with backoff. Alert before the oldest pending message exceeds the expected workload duration and when failed messages or expired leases accumulate. Tune leases with the maximum run duration and operational recovery time in mind.
 
+An accepted cancellation takes priority over the retry limit. After the current owner finishes or its lease expires, the worker records one `cancelled` run transition and completes the command without spending another attempt. A completed command means delivery has stopped. Previously dispatched calls, usage holds and external receipts still require normal settlement. A late cancellation cannot rewrite a terminal run.
+
 Delivery is at least once. The database cannot atomically commit a payment, message or other effect in a remote API together with a local checkpoint. Tools with side effects must use a stable idempotency key at the destination or be reconciled before retry. Do not manually change `processing` to `pending` to hide an unknown result. Inspect the run, its attempt, checkpoint and remote action first.
 
 Human input must be submitted through the authenticated resume endpoint. Do not edit checkpoint JSON or run status directly to continue a run. A repeated command must not be used as a substitute for investigating a failed external effect.
