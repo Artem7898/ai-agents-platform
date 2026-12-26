@@ -4,6 +4,7 @@ import json
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import timedelta
 from threading import Barrier, Event, Lock
+from uuid import uuid4
 
 import pytest
 from asgiref.sync import async_to_sync, sync_to_async
@@ -64,9 +65,11 @@ def mailbox(monkeypatch):
     return provider
 
 
-def _batch():
+def _batch(batch_size=1, operation_ids=None):
     try:
-        return async_to_sync(worker.process_batch)(batch_size=1)
+        return async_to_sync(worker.process_batch)(
+            batch_size=batch_size, operation_ids=operation_ids
+        )
     finally:
         connections.close_all()
 
@@ -176,11 +179,83 @@ def test_e03_skip_locked_operation(operation_factory, mailbox, lock):
         assert mailbox.lookups == []
 
 
+@pytest.mark.parametrize("phase", ["expired_dispatch", "outcome_unknown"])
+def test_locked_run_does_not_stall_reconciliation_batch(operation_factory, mailbox, phase):
+    first, second = operation_factory(), operation_factory()
+    _lose_reply(first, mailbox)
+    if phase == "outcome_unknown":
+        services.expire_to_unknown(first.pk)
+    first.refresh_from_db()
+    before = first.state_version
+
+    with ThreadPoolExecutor(max_workers=1) as pool, transaction.atomic():
+        type(first.run).objects.select_for_update().get(pk=first.run_id)
+        assert pool.submit(_batch, 2, [first.pk, second.pk]).result(timeout=3) == 1
+        first.refresh_from_db()
+        assert first.state_version == before and first.reconciliation_count == 0
+        _assert_settled(second)
+        assert mailbox.lookups == []
+
+    assert _batch(operation_ids=[first.pk]) == 1
+    _assert_settled(first, lookups=1)
+    assert mailbox.lookups == [first.intent_key]
+    assert mailbox.sends == mailbox.accepted == [first.intent_key, second.intent_key]
+
+
+def test_run_locked_during_lookup_defers_only_the_reviewed_retry(
+    operation_factory, mailbox, monkeypatch
+):
+    first, second = operation_factory(), operation_factory()
+    claim = services.claim_dispatch(first.pk)
+    rejected = ReconciliationFinding(
+        Finding.NOT_ACCEPTED_PROVEN,
+        authoritative=True,
+        completeness_scope="intent",
+        event_type="not_accepted",
+    )
+    services.complete_attempt(first.pk, claim.token, rejected)
+    async_to_sync(fixtures.authorize)(first)
+
+    def provider(request):
+        if request.url.path == "/reconcile":
+            mailbox.lookups.append(json.loads(request.content)["intent_key"])
+            mailbox.started.set()
+            assert mailbox.release.wait(timeout=10)
+            return fixtures.response(request, "not_accepted_proven")
+        return mailbox(request)
+
+    monkeypatch.setattr(worker, "configured_provider", lambda: fixtures.adapter(provider))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(_batch, 2, [first.pk, second.pk])
+        assert mailbox.started.wait(timeout=5)
+        with transaction.atomic():
+            type(first.run).objects.select_for_update().get(pk=first.run_id)
+            mailbox.release.set()
+            assert pending.result(timeout=3) == 2
+            first.refresh_from_db()
+            assert first.state == "retry_authorized" and first.retry_ready
+            assert first.attempt_count == first.reconciliation_count == 1
+            assert mailbox.sends == mailbox.accepted == [second.intent_key]
+            _assert_settled(second)
+
+    # A later batch obtains fresh provider evidence before sending the retry.
+    assert _batch(operation_ids=[first.pk]) == 1
+    first.refresh_from_db()
+    assert first.state == "accepted" and first.attempt_count == 2
+    assert mailbox.lookups == [first.intent_key, first.intent_key]
+    assert mailbox.sends == mailbox.accepted == [second.intent_key, first.intent_key]
+
+
 @pytest.mark.parametrize("outcome", ["accepted", "unknown"])
-def test_e04_once_after_provider_acceptance(operation_factory, mailbox, outcome):
+def test_e04_once_after_provider_acceptance(operation_factory, mailbox, outcome, monkeypatch):
     operation = operation_factory()
     receipt = _lose_reply(operation, mailbox)
     mailbox.inconclusive = outcome == "unknown"
+
+    def unexpected_dispatch(*args, **kwargs):
+        pytest.fail("An observation without a reviewed retry must not request dispatch")
+
+    monkeypatch.setattr(services, "claim_dispatch", unexpected_dispatch)
     call_command("reconcile_effects", "--once", "--operation-id", str(operation.pk))
     operation.refresh_from_db()
     assert operation.transitions.filter(reason_code="lease_expired").count() == 1
@@ -264,3 +339,20 @@ def test_e05_exhausted_lookup_refills_scoped_batch(operation_factory, mailbox, s
     _assert_settled(ready)
     assert mailbox.sends == mailbox.accepted == [first.intent_key, ready.intent_key]
     assert mailbox.lookups == []
+
+
+def test_E1_scope_accepts_a_thousand_ids():
+    ids = tuple(uuid4() for _ in range(1000))
+    assert worker._scope(ids) == ids
+
+
+def test_E2_expiration_exactly_at_cutoff_is_due(operation_factory):
+    item = operation_factory()
+    assert services.claim_dispatch(item.pk)
+    item.refresh_from_db()
+    assert worker._due_query(None, item.lease_expires_at).filter(pk=item.pk).exists()
+
+
+def test_E7_batch_size_of_a_hundred_is_valid(settings):
+    settings.SIDE_EFFECTS_ENABLED = True
+    assert async_to_sync(worker.process_batch)(100, operation_ids=[]) == 0

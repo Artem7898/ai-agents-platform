@@ -183,52 +183,52 @@ async def process_operation(
     return await _process(snapshot, adapter=adapter)
 
 
+async def _try_claim(claim_fn, operation_id, guard: services.ClaimGuard | None):
+    try:
+        return await sync_to_async(claim_fn, thread_sensitive=True)(
+            operation_id, if_available=guard
+        )
+    except (services.StateConflict, ExternalOperation.DoesNotExist):
+        if guard is None:
+            raise
+    except OperationalError as exc:
+        # NOWAIT reports a busy row only. Never hide other database failures.
+        if guard is None or getattr(exc.__cause__, "sqlstate", None) != "55P03":
+            raise
+        log.info("external_operation_busy", operation_id=str(operation_id))
+    return None
+
+
 async def _process(snapshot: ExternalOperation, *, adapter=None, from_batch=False, scope=None):
     operation_id = snapshot.pk
     current_profile = configured_provider_profile()
 
-    def still_due(locked: ExternalOperation) -> bool:
+    def still_due(locked: ExternalOperation, expected: ExternalOperation = snapshot) -> bool:
         # Called inside the claim transaction after acquiring the ordered locks.
         return (
             locked.pk == operation_id
-            and locked.state == snapshot.state
-            and locked.state_version == snapshot.state_version
-            and locked.provider == snapshot.provider
-            and locked.provider_binding_hash == snapshot.provider_binding_hash
+            and locked.state == expected.state
+            and locked.state_version == expected.state_version
+            and locked.provider == expected.provider
+            and locked.provider_binding_hash == expected.provider_binding_hash
             and configured_provider_profile().binding_hash == current_profile.binding_hash
             and _due_query(scope, timezone.now()).filter(pk=locked.pk).exists()
         )
 
     guard = still_due if from_batch else None
     dispatching = snapshot.state == OperationState.INTENT_RECORDED
-    try:
-        if (
-            snapshot.provider != current_profile.provider
-            or snapshot.provider_binding_hash != current_profile.binding_hash
-        ):
-            await sync_to_async(services.hold_for_provider_change, thread_sensitive=True)(
-                operation_id, if_available=guard
-            )
-            return True
-        adapter = adapter or configured_provider()
-        if adapter.binding_hash != current_profile.binding_hash:
-            raise services.SideEffectError("The provider adapter differs from its frozen binding")
-        # The reconciliation claim expires a crashed dispatch before acquiring
-        # the lookup lease, all in the same --once pass.
-        claim_fn = services.claim_dispatch if dispatching else services.claim_reconciliation
-        claim = await sync_to_async(claim_fn, thread_sensitive=True)(
-            operation_id, if_available=guard
-        )
-    except (services.StateConflict, ExternalOperation.DoesNotExist):
-        if not from_batch:
-            raise
-        return False
-    except OperationalError as exc:
-        # NOWAIT reports a busy row only. Never hide other database failures.
-        if not from_batch or getattr(exc.__cause__, "sqlstate", None) != "55P03":
-            raise
-        log.info("external_operation_busy", operation_id=str(operation_id))
-        return False
+    if (
+        snapshot.provider != current_profile.provider
+        or snapshot.provider_binding_hash != current_profile.binding_hash
+    ):
+        return await _try_claim(services.hold_for_provider_change, operation_id, guard) is not None
+    adapter = adapter or configured_provider()
+    if adapter.binding_hash != current_profile.binding_hash:
+        raise services.SideEffectError("The provider adapter differs from its frozen binding")
+    # The reconciliation claim expires a crashed dispatch before acquiring
+    # the lookup lease, all in the same --once pass.
+    claim_fn = services.claim_dispatch if dispatching else services.claim_reconciliation
+    claim = await _try_claim(claim_fn, operation_id, guard)
     if claim is None:
         return False
     if dispatching:
@@ -247,13 +247,27 @@ async def _process(snapshot: ExternalOperation, *, adapter=None, from_batch=Fals
     if finding is None:
         return True
     try:
-        await sync_to_async(services.apply_reconciliation, thread_sensitive=True)(
+        observed = await sync_to_async(services.apply_reconciliation, thread_sensitive=True)(
             operation_id, claim.token, finding
         )
     except services.StaleLease:
         return True
-    await sync_to_async(services.prepare_authorized_retry, thread_sensitive=True)(operation_id)
-    dispatch = await sync_to_async(services.claim_dispatch, thread_sensitive=True)(operation_id)
+    if observed.pending_decision_id is None:
+        return True
+    # The observation is already durable. A concurrent decision or a busy
+    # parent can defer the reviewed retry without losing the provider evidence.
+    prepared = await _try_claim(
+        services.prepare_authorized_retry,
+        operation_id,
+        (lambda locked: locked.state_version == observed.state_version) if from_batch else None,
+    )
+    if prepared is None or not prepared.retry_ready:
+        return True
+    dispatch = await _try_claim(
+        services.claim_dispatch,
+        operation_id,
+        (lambda locked: still_due(locked, prepared)) if from_batch else None,
+    )
     if dispatch is not None:
         await _dispatch(dispatch, adapter)
     return True
