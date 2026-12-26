@@ -704,3 +704,74 @@ async def test_u02_successor_cannot_resend_unsettled_dispatch(start, http, sweep
     assert ledger[0].finished_at is None and ledger[0].dispatched_at is not None
     window = await QuotaWindow.objects.aget()
     assert (window.used_calls, window.reserved_calls, window.reserved_tokens) == (1, 0, 20)
+
+
+async def test_r07_search_lease_changes_while_resolving_credentials(start, http, monkeypatch):
+    from src.agents import knowledge
+
+    run = await start(tool=("search_knowledge_base", {"query": "policy"}))
+    route = http.post(SEARCH).mock(return_value=failure())
+    assert (await work(run)).status == "pending"
+    at_transfer = []
+    http.advance(2)
+    original = knowledge.resolve_runtime_credential_async
+    successor = uuid4()
+
+    async def transfer(*args):
+        result = await original(*args)
+        # The current owner may persist elapsed time before losing its lease.
+        at_transfer.append((await WorkflowRun.objects.aget(pk=run.pk)).checkpoint)
+        await WorkflowRun.objects.filter(pk=run.pk).aupdate(execution_token=successor)
+        await OutboxMessage.objects.filter(run=run).aupdate(execution_token=successor)
+        return result
+
+    monkeypatch.setattr(knowledge, "resolve_runtime_credential_async", transfer)
+    current = await work(run)
+    assert current.execution_token == run.execution_token == successor
+    assert current.status == "processing" and current.attempts == 2
+    assert route.call_count == 1
+    assert at_transfer == [run.checkpoint]
+
+
+async def test_r07_lease_expires_during_final_llm_access_check(start, http, monkeypatch):
+    from src.trials import services
+
+    run = await start()
+    route = http.post(MODEL).mock(return_value=failure())
+    assert (await work(run)).status == "pending"
+    assert route.call_count == 3
+    http.advance(2)
+    original = services.assert_run_entitlement
+
+    def expire_on_dispatch(locked_run):
+        access = original(locked_run)
+        if LLMInvocation.objects.filter(run=locked_run, status="reserved").exists():
+            http.advance(601)
+        return access
+
+    monkeypatch.setattr(services, "assert_run_entitlement", expire_on_dispatch)
+    assert (await work(run)).status == "processing"
+    assert route.call_count == 3
+    last = (await calls(run))[-1]
+    assert last.attempt == 4 and last.dispatched_at is None
+    assert (await QuotaWindow.objects.aget()).used_calls == 3
+
+
+async def test_r06_tool_database_error_after_acceptance_is_not_a_retry(start, http, monkeypatch):
+    for name in ("_executors", "_definitions", "_argument_models", "_context_parameters"):
+        monkeypatch.setattr(ToolRegistry, name, {})
+    accepted = []
+
+    @ToolRegistry.register(description="Synthetic operation with a missing receipt")
+    async def write_record(value: str) -> None:
+        accepted.append(value)
+        raise DatabaseError(PRIVATE)
+
+    run = await start(tool=("write_record", {"value": "synthetic"}))
+    await work(run)
+    http.advance(2)
+    command = await work(run)
+    assert accepted == ["synthetic"]
+    assert (command.status, command.attempts, run.status) == ("completed", 1, "failed")
+    assert "tool_outcome_unknown" in run.checkpoint["error"]
+    assert PRIVATE not in json.dumps(run.checkpoint)

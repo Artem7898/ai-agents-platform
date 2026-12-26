@@ -541,6 +541,8 @@ def mark_dispatched(
             raise RunStateConflict("Only running workflows can dispatch LLM calls")
         if invocation.status != "reserved" or not invocation.reservation_active:
             raise ValueError("Only an admitted reservation can be dispatched")
+        # Entitlement and runtime checks may have waited on other locks.
+        _assert_lease(run, execution_token)
         invocation.dispatched_at = timezone.now()
         invocation.status = "dispatched"
         for bucket in (period, window, trial):

@@ -29,6 +29,7 @@ from src.agents.llm_service import (
     ToolResponseValidationError,
 )
 from src.agents.schemas import AgentSpec, ChatMessage, MessageRole, ToolCall
+from src.agents.tool_access import _dispatch_lease
 from src.agents.tool_context import ToolExecutionContext
 from src.agents.tool_registry import ToolArgumentsValidationError, ToolRegistry
 from src.runs.exceptions import CancellationRequested, ExecutionLeaseLost, RetryableExecutionError
@@ -806,18 +807,30 @@ class WorkflowExecutor:
         allowed_tool_ids: Collection[uuid.UUID],
     ) -> Any:
         assert self.workflow is not None
-        await self._authorize_tool_dispatch(node_id, call_id, tool_name)
-        context = self._tool_context(node_id, call_id)
-        started = time.monotonic()
+        scope = _dispatch_lease.set(self.execution_token)
         try:
-            return await self.registry.execute(
-                tool_name,
-                arguments,
-                allowed_tool_ids=allowed_tool_ids,
-                timeout=self.workflow.limits.tool_timeout_seconds,
-                idempotency_key=context.idempotency_key,
-                execution_context=context,
-            )
+            await self._authorize_tool_dispatch(node_id, call_id, tool_name)
+            context = self._tool_context(node_id, call_id)
+            started = time.monotonic()
+            try:
+                return await self.registry.execute(
+                    tool_name,
+                    arguments,
+                    allowed_tool_ids=allowed_tool_ids,
+                    timeout=self.workflow.limits.tool_timeout_seconds,
+                    idempotency_key=context.idempotency_key,
+                    execution_context=context,
+                )
+            except DatabaseError:
+                # A tool may already have sent a write before losing its own
+                # receipt. Keep checkpoint/authorization errors outside this
+                # boundary so worker persistence failures still propagate.
+                if self.execution_token is None:
+                    raise
+                raise WorkflowExecutionError("tool_outcome_unknown") from None
+            except TimeoutError:
+                duration_ms = math.ceil((time.monotonic() - started) * 1000)
+                raise WorkflowToolTimeout(node_id, tool_name, duration_ms) from None
         except RetryableExecutionError:
             # Tools cannot promote their own failures to command retries.
             raise WorkflowExecutionError("Unexpected tool retry signal") from None
@@ -829,9 +842,8 @@ class WorkflowExecutor:
             ):
                 raise RetryableExecutionError("knowledge", error.code) from None
             raise
-        except TimeoutError:
-            duration_ms = math.ceil((time.monotonic() - started) * 1000)
-            raise WorkflowToolTimeout(node_id, tool_name, duration_ms) from None
+        finally:
+            _dispatch_lease.reset(scope)
 
     async def _handle_tool_exec(self, node: WorkflowNodeSpec) -> Any:
         assert self.workflow is not None

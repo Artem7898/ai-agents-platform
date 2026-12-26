@@ -4,6 +4,7 @@ Snapshots make a run reproducible. They do not grant a deleted/deactivated
 account or a revoked agent the right to call a tool indefinitely.
 """
 
+from contextvars import ContextVar
 from uuid import UUID
 
 from asgiref.sync import sync_to_async
@@ -11,6 +12,10 @@ from django.conf import settings
 from django.db import transaction
 
 from .tool_context import ToolExecutionContext
+
+# Task local only. Never expose an execution token through the public tool
+# dependency, its arguments, a checkpoint or the external idempotency key.
+_dispatch_lease: ContextVar[UUID | None] = ContextVar("dispatch_lease", default=None)
 
 
 @sync_to_async(thread_sensitive=True)
@@ -91,3 +96,8 @@ def authorize_tool_execution(context: ToolExecutionContext, tool_id: UUID) -> No
     from src.trials.services import assert_run_entitlement
 
     assert_run_entitlement(run)
+    token = _dispatch_lease.get()
+    if token is not None:
+        from src.runs.persistence import _assert_lease
+
+        _assert_lease(run, token)
