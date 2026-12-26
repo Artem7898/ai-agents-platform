@@ -185,3 +185,50 @@ async def test_failed_client_replacement_preserves_existing_cached_client(
         assert reused is original
     await pool.close()
     original.close.assert_awaited_once()
+
+
+async def test_runtime_sdk_http_client(observed_http_client):
+    credential = clients.ResolvedCredential(
+        value=SecretStr("synthetic-gateway"),
+        _version="fixture",
+        headers={
+            "x-portkey-api-key": SecretStr("synthetic-gateway"),
+            "x-portkey-virtual-key": SecretStr("synthetic-virtual"),
+        },
+    )
+    sdk = clients._create_client("https://api.portkey.ai/v1", credential)
+    try:
+        client, limits = observed_http_client()
+        assert sdk._client is client
+        assert sdk.timeout == 60 and sdk.max_retries == 2
+        assert client.timeout.read == client.timeout.connect == 60
+        assert (limits.max_connections, limits.max_keepalive_connections) == (50, 20)
+        assert sdk.api_key == "portkey-gateway"
+        assert sdk.default_headers["x-portkey-api-key"] == "synthetic-gateway"
+        assert sdk.default_headers["x-portkey-virtual-key"] == "synthetic-virtual"
+    finally:
+        await sdk.close()
+    assert client.is_closed
+
+
+async def test_t04_runtime_rotation_keeps_active_http_client(settings):
+    settings.LLM_ALLOWED_BASE_URLS = ["https://cloud.example/v1"]
+    settings.LLM_RUNTIME_SECRETS = {"cloud": SecretStr("synthetic-first")}
+    pool = clients.RuntimeClientPool()
+    spec = runtime()
+    try:
+        async with pool.lease(spec) as original:
+            async with pool.lease(spec) as reused:
+                assert original is reused
+            settings.LLM_RUNTIME_SECRETS = {"cloud": SecretStr("synthetic-second")}
+            async with pool.lease(spec) as replacement:
+                assert replacement is not original
+                assert original.api_key == "synthetic-first"
+                assert replacement.api_key == "synthetic-second"
+                assert str(replacement.base_url).rstrip("/") == spec.base_url
+                assert not original.is_closed() and not replacement.is_closed()
+            assert not original.is_closed()
+        assert original.is_closed() and not replacement.is_closed()
+    finally:
+        await pool.close()
+    assert replacement.is_closed()

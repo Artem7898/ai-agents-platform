@@ -243,3 +243,20 @@ async def test_client_shutdown_closes_once_and_resets_singleton(monkeypatch):
     await llm_module.close_llm_client()
     close.assert_awaited_once()
     assert llm_module._llm_client is None
+
+
+async def test_default_sdk_http_client(observed_http_client, settings, monkeypatch):
+    settings.OPENAI_API_KEY = "synthetic-default-client"
+    settings.OPENAI_BASE_URL = "https://default.example/v1"
+    monkeypatch.setattr(llm_module, "_llm_client", None)
+    sdk = llm_module.get_llm_client()
+    try:
+        assert llm_module.get_llm_client() is sdk
+        client, limits = observed_http_client()
+        assert sdk._client is client
+        assert sdk.timeout == 60 and sdk.max_retries == 2
+        assert client.timeout.read == client.timeout.connect == 60
+        assert (limits.max_connections, limits.max_keepalive_connections) == (50, 20)
+    finally:
+        await llm_module.close_llm_client()
+    assert client.is_closed

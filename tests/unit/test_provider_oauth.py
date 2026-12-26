@@ -280,3 +280,91 @@ async def test_huggingface_response_already_expired_in_transit_is_rejected(
         )
         with pytest.raises(RuntimeConfigurationError):
             await exchange_huggingface_code("code", generate_pkce().verifier)
+
+
+@pytest.mark.parametrize("provider", ["openrouter", "huggingface"])
+async def test_oauth_http_client(provider, observed_http_client, hf_callback):
+    verifier = generate_pkce().verifier
+    with respx.mock() as router:
+        if provider == "openrouter":
+            router.post("https://openrouter.ai/api/v1/auth/keys").respond(
+                200, json={"key": "synthetic-openrouter"}
+            )
+            token = await exchange_openrouter_code("test-code", verifier)
+            assert token.get_secret_value() == "synthetic-openrouter"
+        else:
+            router.post("https://huggingface.co/oauth/token").respond(
+                200,
+                json={
+                    "access_token": "synthetic-huggingface",
+                    "token_type": "bearer",
+                    "expires_in": 3600,
+                },
+            )
+            account = await exchange_huggingface_code("test-code", verifier)
+            assert account.access_token.get_secret_value() == "synthetic-huggingface"
+        assert len(router.calls) == 1
+    client, _ = observed_http_client()
+    assert client.timeout.read == client.timeout.connect == 10
+    assert client.is_closed
+
+
+@pytest.mark.parametrize("provider", ["openrouter", "huggingface"])
+@pytest.mark.parametrize("failure", ["redirect", "timeout", "invalid_token"])
+async def test_t03_oauth_failures_are_redacted(provider, failure, hf_callback, caplog, capsys):
+    import traceback
+
+    import httpx
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    code = "synthetic-code-marker"
+    verifier = generate_pkce().verifier
+    key = "synthetic-key-marker"
+    body = "synthetic-response-marker"
+    if provider == "openrouter":
+        exchange = exchange_openrouter_code
+        url = "https://openrouter.ai/api/v1/auth/keys"
+    else:
+        exchange = exchange_huggingface_code
+        url = "https://huggingface.co/oauth/token"
+    spans = InMemorySpanExporter()
+    tracing = TracerProvider()
+    tracing.add_span_processor(SimpleSpanProcessor(spans))
+    tracer = tracing.get_tracer("oauth-test")
+    try:
+        with respx.mock() as router:
+            route = router.post(url)
+            if failure == "redirect":
+                route.respond(
+                    302, text=body + key, headers={"Location": "https://redirect.invalid/"}
+                )
+            elif failure == "timeout":
+                route.mock(side_effect=httpx.ReadTimeout(body + key))
+            else:
+                route.respond(
+                    200,
+                    json={
+                        "key": key + "\r\n" + body,
+                        "access_token": key + "\r\n" + body,
+                        "token_type": "bearer",
+                        "expires_in": 3600,
+                    },
+                )
+            with pytest.raises(
+                RuntimeConfigurationError, match="account authorization failed"
+            ) as caught:
+                with tracer.start_as_current_span("oauth.exchange"):
+                    await exchange(code, verifier)
+            assert route.call_count == len(router.calls) == 1
+            assert set(route.calls[0].request.extensions["timeout"].values()) == {10}
+        [span] = spans.get_finished_spans()
+        assert span.events
+        captured = capsys.readouterr()
+        diagnostics = "".join(traceback.format_exception(caught.value)) + span.to_json()
+        diagnostics += caplog.text + captured.out + captured.err + str(caught.value)
+        for marker in (code, verifier.get_secret_value(), key, body):
+            assert marker not in diagnostics
+    finally:
+        tracing.shutdown()

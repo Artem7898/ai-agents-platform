@@ -49,6 +49,10 @@ An isolated database thread renews both leases every third of the TTL. It reserv
 
 Only connection reset, refusal, broken pipe or database errors with SQLSTATE `08000`, `08001`, `08003`, `08006`, `40001`, `40P01`, `55P03` or `57P03` qualify for up to two further attempts after 100 and 250 ms if time remains. Unclassified errors, token loss or an expired safety margin stop the handler without acknowledgement. Investigate repeated `outbox_heartbeat_retry` or `outbox_lease_lost` events. The next worker checks the stored leases before recovery.
 
+### LLM and OAuth transport
+
+Before rollout, verify the [explicit transport configuration](provider-connections.md) on the worker and web host. Both LLM factories and both OAuth exchanges ignore HTTPX environment settings for proxies and trust stores. Deploy an explicit trusted TLS context if a corporate CA is required. Keep certificate checks enabled.
+
 ## Health and observability
 
 Use liveness to determine whether the process responds and readiness to determine whether it can serve work. A healthy web response does not establish that a worker is consuming messages.

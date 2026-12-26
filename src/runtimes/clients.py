@@ -55,6 +55,7 @@ def _create_client(base_url: str, credential: ResolvedCredential) -> AsyncOpenAI
         }
         or None,
         http_client=httpx.AsyncClient(
+            trust_env=False,
             limits=httpx.Limits(max_connections=50, max_keepalive_connections=20),
             timeout=60.0,
             follow_redirects=False,

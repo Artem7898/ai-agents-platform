@@ -134,7 +134,9 @@ async def exchange_openrouter_code(code: str, verifier: SecretStr | str) -> Secr
         raise RuntimeConfigurationError("Invalid account authorization response")
     try:
         async with asyncio.timeout(15):
-            async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+            async with httpx.AsyncClient(
+                timeout=10, follow_redirects=False, trust_env=False
+            ) as client:
                 raw = bytearray()
                 async with client.stream(
                     "POST",
@@ -221,7 +223,9 @@ async def exchange_huggingface_code(code: str, verifier: SecretStr | str) -> Acc
     started_at = datetime.now(UTC)
     try:
         async with asyncio.timeout(15):
-            async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+            async with httpx.AsyncClient(
+                timeout=10, follow_redirects=False, trust_env=False
+            ) as client:
                 raw = bytearray()
                 async with client.stream(
                     "POST",
