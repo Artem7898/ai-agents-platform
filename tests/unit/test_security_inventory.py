@@ -19,8 +19,9 @@ def test_security_inventory_covers_every_locked_registry_pin_and_discloses_git_g
     assert actual == expected
     assert coverage["registry_pin_count"] == len(expected)
     nova = next(gap for gap in coverage["source_audit_gaps"] if gap["name"] == "django-nova")
-    assert nova["commit"] == "443efb7299c059d4fc7dc6c4b420de893412e355"
+    assert nova["commit"] == "40d85a05b32a8f5ddb50d9d640362a3fafc7ecb3"
     assert nova["source_kind"] == "git"
+    assert nova["version"] == "0.7.5"
 
 
 def test_security_inventory_does_not_export_git_url_credentials():

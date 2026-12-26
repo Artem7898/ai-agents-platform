@@ -69,7 +69,7 @@ requires-dist = [
     { name = "dj-database-url", specifier = ">=2.3,<4" },
     { name = "django", specifier = ">=5.2.20,<5.3" },
     { name = "django-cors-headers", specifier = ">=4.7,<5" },
-    { name = "django-nova", extras = ["drf", "fastapi", "tracing", "observability"], git = "https://github.com/Artem7898/django-nova.git?rev=443efb7299c059d4fc7dc6c4b420de893412e355" },
+    { name = "django-nova", extras = ["drf", "fastapi", "tracing", "observability"], git = "https://github.com/Artem7898/django-nova.git?rev=40d85a05b32a8f5ddb50d9d640362a3fafc7ecb3" },
     { name = "django-stubs", marker = "extra == 'dev'", specifier = ">=5.2,<6" },
     { name = "django-stubs-ext", marker = "extra == 'dev'", specifier = ">=5.2,<6" },
     { name = "django-unfold", specifier = ">=0.40,<1" },
@@ -661,8 +661,8 @@ wheels = [
 
 [[package]]
 name = "django-nova"
-version = "0.6.4"
-source = { git = "https://github.com/Artem7898/django-nova.git?rev=443efb7299c059d4fc7dc6c4b420de893412e355#443efb7299c059d4fc7dc6c4b420de893412e355" }
+version = "0.7.5"
+source = { git = "https://github.com/Artem7898/django-nova.git?rev=40d85a05b32a8f5ddb50d9d640362a3fafc7ecb3#40d85a05b32a8f5ddb50d9d640362a3fafc7ecb3" }
 dependencies = [
     { name = "cachetools" },
     { name = "django" },
