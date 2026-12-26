@@ -181,3 +181,53 @@ def test_Q05_work_and_locks_do_not_scale_with_backlog():
         )
         assert [item.pk for item in result] == [other.pk]
     assert counts[0] == counts[1] < 100
+
+
+def test_Q04_full_workspace_keeps_older_revoked_authority_visible():
+    from src.accounts.models import AccountAccessRevocation
+
+    active, pending, stale = queue(3)
+    assert _claim(1)[0].pk == active.pk
+    revoked = timezone.now() - timedelta(minutes=1)
+    AccountAccessRevocation.objects.create(user_id=active.run.billing_owner_id, revoked_at=revoked)
+    OutboxMessage.objects.filter(pk=stale.pk).update(
+        authorization_issued_at=revoked - timedelta(seconds=1)
+    )
+    assert _claim(1) == []
+    stale.refresh_from_db()
+    pending.refresh_from_db()
+    assert (stale.status, stale.run.status) == ("completed", "waiting_access")
+    assert (pending.status, pending.attempts) == ("pending", 0)
+
+
+def test_Q04_authorization_is_live_after_waiting_for_workspace():
+    from threading import Event
+
+    (command,) = queue(1)
+    entered = Event()
+
+    def observe(execute, sql, params, many, context):
+        if Workspace._meta.db_table in sql and "FOR UPDATE" in sql:
+            entered.set()
+        return execute(sql, params, many, context)
+
+    def claim():
+        try:
+            with connection.execute_wrapper(observe):
+                return _claim(1)
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic():
+            workspace = Workspace.objects.select_for_update().get(owner=command.run.billing_owner)
+            future = pool.submit(claim)
+            assert entered.wait(5)
+            get_user_model().objects.filter(pk=workspace.owner_id).update(is_active=False)
+        assert future.result(timeout=5) == []
+    command.refresh_from_db()
+    assert (command.status, command.run.status, command.attempts) == (
+        "completed",
+        "waiting_access",
+        0,
+    )

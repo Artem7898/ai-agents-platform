@@ -15,6 +15,7 @@ from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.db import connection, transaction
 from django.db.models import Q
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from .exceptions import ExecutionLeaseLost, RetryableExecutionError
@@ -68,7 +69,9 @@ def _claim(
         if full:
             # Defer similar ordinary work only for this poll. Keep cleanup,
             # expired leases and different authorizations in the selection.
-            candidates = candidates.exclude(
+            candidates = candidates.alias(
+                issued_at=Coalesce("authorization_issued_at", "created_at")
+            ).exclude(
                 full
                 & Q(
                     status="pending",
@@ -116,8 +119,10 @@ def _claim(
             )
 
             try:
+                # A membership change may have committed during the workspace
+                # lock wait. Check the grant only after that serialization.
+                workspace = workspace_for_run(run, for_update=True)
                 authorize_command_live(message, defer_legacy_review=True)
-                workspace = workspace_for_run(run)
                 if workspace is not None:
                     assert_owner_entitlement(run.billing_owner_id)
                 if not command_capacity_available(run, message):
@@ -129,6 +134,9 @@ def _claim(
                             saas_authorization__actor_id=grant.actor_id,
                             saas_authorization__action=grant.action,
                             authorized_by_id=message.authorized_by_id,
+                            # An older grant may predate a revocation even if
+                            # its backoff makes it eligible later in this poll.
+                            issued_at__gte=message.authorization_issued_at or message.created_at,
                         )
                         log.info(
                             "outbox_capacity_deferred",
