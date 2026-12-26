@@ -12,7 +12,7 @@ authors = [{name = "Artem Alimpiev", email = "alimpievne@gmail.com"}]
 license = "MIT"
 dependencies = [
     "django>=5.2.20,<5.3",
-    "django-nova[drf,fastapi,tracing,observability] @ git+https://github.com/Artem7898/django-nova.git@443efb7299c059d4fc7dc6c4b420de893412e355",
+    "django-nova[drf,fastapi,tracing,observability] @ git+https://github.com/Artem7898/django-nova.git@40d85a05b32a8f5ddb50d9d640362a3fafc7ecb3",
     "django-cors-headers>=4.7,<5",
     "django-unfold>=0.40,<1",
     "dj-database-url>=2.3,<4",

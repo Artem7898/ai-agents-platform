@@ -54,6 +54,37 @@ availability is established by discovery and a model probe, not by inclusion in
 this table. All real-provider acceptance tests require appropriate credentials;
 the automated suite uses synthetic mocked HTTP responses.
 
+## HTTPX proxy and TLS settings
+
+Four clients set `trust_env=False` explicitly. These are the default LLM client,
+the client for a configured runtime, and the OpenRouter and Hugging Face OAuth
+code exchanges. Each keeps certificate and hostname verification enabled.
+Runtime endpoints, BYOK credentials and gateway headers still come from the
+selected configuration. Other clients retain their own settings.
+
+Before upgrading, check the network policy for both the web process and the
+worker. These four clients ignore `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and
+`NO_PROXY`. A deployment that requires a proxy must configure an approved route
+before enabling traffic. Without it, connections may fail or go directly to the
+destination. An operator-maintained deployment can pass an explicit `proxy=`
+to the appropriate HTTPX constructor. The platform exposes no per-user proxy
+setting.
+
+The clients also ignore `SSL_CERT_FILE` and `SSL_CERT_DIR`. For a private CA,
+have the deployment owner provide a read-only PEM bundle containing the
+approved roots for all required endpoints. Build an explicit TLS context in
+the relevant client factory with
+`context = ssl.create_default_context(cafile="/etc/platform/approved-roots.pem")`.
+Pass `verify=context` alongside `trust_env=False` and retain the existing
+timeouts and redirect policy. This requires a deployment-specific code change.
+Test the approved route and certificate chain in staging, then restart web and
+worker processes to replace cached clients. Roll back both processes together
+if the connectivity check fails.
+
+HTTPX handles `.netrc` authentication separately through
+[NetRCAuth](https://www.python-httpx.org/advanced/authentication/).
+For the environment settings see the [HTTPX reference](https://www.python-httpx.org/environment_variables/).
+
 ## Operator setup
 
 Apply migrations, build frontend assets, and deploy matching web/worker code:

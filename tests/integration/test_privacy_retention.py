@@ -401,3 +401,45 @@ def test_erased_create_idempotency_key_cannot_be_reused_to_create_duplicate(stor
         )
     assert WorkflowRun.objects.count() == count
     assert OutboxMessage.objects.filter(run=run).count() == 1
+
+
+@pytest.mark.postgresql
+@pytest.mark.parametrize("dispatched", [False, True], ids=["not-sent", "unknown"])
+def test_u07_retention_requires_separate_erasure_after_recovery(stored, dispatched):
+    from asgiref.sync import async_to_sync
+
+    from src.usage import services
+    from src.usage.models import LLMInvocation
+    from src.usage.recovery import reconcile_batch
+
+    owner, _, run, _, _ = stored
+    attempt = LLMInvocation.objects.create(
+        owner=owner,
+        run=run,
+        node_id="answer",
+        logical_call=1,
+        attempt=1,
+        model_name="test-model",
+        provider="openai",
+        operation="chat",
+        reserved_tokens=20,
+        max_output_tokens=10,
+        execution_token=uuid.uuid4(),
+        status="dispatched" if dispatched else "reserved",
+        dispatched_at=timezone.now() if dispatched else None,
+    )
+
+    def erase():
+        return erase_run_content(retention_days=30, apply=True, operator=owner)["erased"]
+
+    assert erase() == []
+    result = reconcile_batch(apply=True, min_age_seconds=0)
+    assert result["marked_unknown" if dispatched else "released"] == 1
+    run.refresh_from_db()
+    assert run.input_data == {"text": MARKER} and not ContentErasure.objects.exists()
+    if dispatched:
+        assert erase() == []
+        async_to_sync(services.reconcile)(attempt.pk, total_tokens=7)
+    assert erase() == [str(run.pk)]
+    run.refresh_from_db()
+    assert run.input_data == {} and ContentErasure.objects.count() == 1

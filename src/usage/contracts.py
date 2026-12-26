@@ -1,7 +1,16 @@
 """Transport-facing values; these contain no provider credentials or content."""
 
+import re
 from dataclasses import dataclass
 from uuid import UUID
+
+
+def retryable_provider_code(code: str) -> bool:
+    # Use the same closed set for local retries and durable handoff, including
+    # when a fallback rewraps the exception with accumulated usage.
+    return code in {"connection_error", "timeout", "http_408", "http_409", "http_429"} or (
+        re.fullmatch(r"http_5[0-9]{2}", code) is not None
+    )
 
 
 @dataclass(frozen=True)

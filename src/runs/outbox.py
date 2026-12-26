@@ -14,10 +14,14 @@ import structlog
 from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.db import connection, transaction
-from django.db.models import Max, Q
+from django.db.models import Q
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
-from .models import OutboxMessage, RunEvent, WorkflowRun
+from .exceptions import ExecutionLeaseLost, RetryableExecutionError
+from .heartbeat import check_window, pulse
+from .models import OutboxMessage, WorkflowRun
+from .persistence import _append_locked
 
 log = structlog.get_logger()
 Handler = Callable[[str, dict[str, Any], uuid.UUID], Coroutine[Any, Any, None]]
@@ -30,7 +34,8 @@ def _lease_seconds() -> float:
 
 def _locked(queryset):
     if connection.features.has_select_for_update_skip_locked:
-        return queryset.select_for_update(skip_locked=True)
+        options = {"of": ("self",)} if connection.features.has_select_for_update_of else {}
+        return queryset.select_for_update(skip_locked=True, **options)
     return queryset.select_for_update()
 
 
@@ -45,30 +50,63 @@ def _claim(
     batch_size: int, run_ids: Collection[uuid.UUID | str] | None = None
 ) -> list[OutboxMessage]:
     scope = _run_scope(run_ids)
+    if batch_size < 1 or scope == ():
+        return []
     now = timezone.now()
+    query = OutboxMessage.objects.filter(
+        Q(status="pending", available_at__lte=now)
+        | Q(status="processing", lease_expires_at__lte=now)
+    ).exclude(run__status="waiting_access")
+    if scope is not None:
+        query = query.filter(run_id__in=scope)
+    # A keyset cursor advances past busy runs even if another worker keeps
+    # their commands eligible. Hold at most one candidate per transaction.
+    cursor = Q()
+    full = Q()
     claimed = []
-    with transaction.atomic():
-        query = OutboxMessage.objects.filter(
-            Q(status="pending", available_at__lte=now)
-            | Q(status="processing", lease_expires_at__lte=now)
-        ).exclude(run__status="waiting_access")
-        if scope is not None:
-            query = query.filter(run_id__in=scope)
-        messages = _locked(query.order_by("available_at", "created_at"))
-        # Do not pre-claim a batch: each command receives a full lease immediately
-        # before execution, rather than expiring while waiting behind another run.
-        for message in messages[: max(batch_size * 10, 100)]:
-            run = WorkflowRun.objects.select_for_update().get(pk=message.run_id)
-            if run.status in TERMINAL:
-                message.status = "completed"
-                message.save(update_fields=["status", "updated_at"])
+    while len(claimed) < batch_size:
+        candidates = query.filter(cursor)
+        if full:
+            # Defer similar ordinary work only for this poll. Keep cleanup,
+            # expired leases and different authorizations in the selection.
+            candidates = candidates.alias(
+                issued_at=Coalesce("authorization_issued_at", "created_at")
+            ).exclude(
+                full
+                & Q(
+                    status="pending",
+                    run__cancel_requested=False,
+                    attempts__lt=settings.OUTBOX_MAX_ATTEMPTS,
+                )
+                & ~Q(run__status__in=TERMINAL)
+            )
+        with transaction.atomic():
+            message = _locked(candidates.order_by("available_at", "created_at", "pk")).first()
+            if message is None:
+                break
+            cursor = (
+                Q(available_at__gt=message.available_at)
+                | Q(available_at=message.available_at, created_at__gt=message.created_at)
+                | Q(
+                    available_at=message.available_at,
+                    created_at=message.created_at,
+                    pk__gt=message.pk,
+                )
+            )
+            run = _locked(WorkflowRun.objects.filter(pk=message.run_id)).first()
+            if run is None or run.status == "waiting_access":
                 continue
-            if run.status == "waiting_access":
-                # Other queued human decisions remain durable while access is
-                # held; an explicit resume may release them after fresh checks.
-                continue
+            message.run = run
             claimed_at = timezone.now()
+            if message.status == "pending" and message.available_at > claimed_at:
+                continue
+            if message.status == "processing" and (
+                not message.lease_expires_at or message.lease_expires_at > claimed_at
+            ):
+                continue
             if run.execution_token and run.lease_expires_at and run.lease_expires_at > claimed_at:
+                continue
+            if _resolve_terminal(run, message, expired=True):
                 continue
             from django.core.exceptions import PermissionDenied
 
@@ -81,11 +119,30 @@ def _claim(
             )
 
             try:
+                # A membership change may have committed during the workspace
+                # lock wait. Check the grant only after that serialization.
+                workspace = workspace_for_run(run, for_update=True)
                 authorize_command_live(message, defer_legacy_review=True)
-                if workspace_for_run(run) is not None:
+                if workspace is not None:
                     assert_owner_entitlement(run.billing_owner_id)
                 if not command_capacity_available(run, message):
-                    # Capacity is a queue condition, not an execution attempt.
+                    if workspace is not None:
+                        grant = message.saas_authorization
+                        full |= Q(
+                            run__saas_scope__workspace_id=workspace.pk,
+                            saas_authorization__workspace_id=workspace.pk,
+                            saas_authorization__actor_id=grant.actor_id,
+                            saas_authorization__action=grant.action,
+                            authorized_by_id=message.authorized_by_id,
+                            # An older grant may predate a revocation even if
+                            # its backoff makes it eligible later in this poll.
+                            issued_at__gte=message.authorization_issued_at or message.created_at,
+                        )
+                        log.info(
+                            "outbox_capacity_deferred",
+                            workspace_id=str(workspace.pk),
+                            attempts=message.attempts,
+                        )
                     continue
             except (TrialPolicyHold, PermissionDenied) as error:
                 hold_run(
@@ -107,12 +164,6 @@ def _claim(
                 run.execution_token = None
                 run.lease_expires_at = None
                 run.save(update_fields=["execution_token", "lease_expires_at", "updated_at"])
-                continue
-            if message.attempts >= int(getattr(settings, "OUTBOX_MAX_ATTEMPTS", 3)):
-                message.status = "failed"
-                message.last_error = "Retry limit reached after worker lease expired"
-                message.save(update_fields=["status", "last_error", "updated_at"])
-                _fail_abandoned_run(run, message.last_error)
                 continue
             claimed_at = timezone.now()
             token = uuid.uuid4()
@@ -136,32 +187,70 @@ def _claim(
             run.lease_expires_at = expiry
             run.save(update_fields=["execution_token", "lease_expires_at", "updated_at"])
             claimed.append(message)
-            if len(claimed) >= batch_size:
-                break
     return claimed
 
 
-def _fail_abandoned_run(run: WorkflowRun, reason: str) -> None:
-    run.execution_token = None
-    run.lease_expires_at = None
-    run.status = "failed"
-    run.checkpoint = {**run.checkpoint, "error": reason}
-    run.save(
-        update_fields=["execution_token", "lease_expires_at", "status", "checkpoint", "updated_at"]
+def _resolve_terminal(
+    run: WorkflowRun,
+    message: OutboxMessage,
+    *,
+    expired: bool = False,
+    error: str | None = None,
+) -> bool:
+    """Both rows are locked and ownership was checked by the caller.
+
+    A committed cancellation wins over a new attempt or a retry-limit error.
+    A terminal checkpoint may have committed just before the worker crashed.
+    """
+    exhausted = message.attempts >= int(getattr(settings, "OUTBOX_MAX_ATTEMPTS", 3))
+    failed = False
+    if run.status not in TERMINAL:
+        if run.cancel_requested:
+            run.status = "cancelled"
+            run.save(update_fields=["status", "updated_at"])
+            _append_locked(run, "status_changed", {"status": run.status}, None)
+            log.info(
+                "outbox_cancelled",
+                run_id=str(run.pk),
+                message_id=str(message.pk),
+                attempts=message.attempts,
+                exhausted=exhausted,
+            )
+        elif exhausted and (expired or error):
+            failed = True
+            reason = (
+                "Retry limit reached after worker lease expired"
+                if expired
+                else "Worker retry limit reached"
+            )
+            if not expired and error and error.startswith(("llm_", "knowledge_")):
+                reason = f"{reason}: {error}"
+            run.status = "failed"
+            run.checkpoint = {**run.checkpoint, "error": reason}
+            run.save(update_fields=["status", "checkpoint", "updated_at"])
+            _append_locked(run, "status_changed", {"status": run.status, "error": reason}, None)
+        else:
+            return False
+
+    if run.execution_token == message.execution_token:
+        run.execution_token = None
+        run.lease_expires_at = None
+        run.save(update_fields=["execution_token", "lease_expires_at", "updated_at"])
+    message.status = "failed" if failed else "completed"
+    message.last_error = (error or run.checkpoint["error"])[:2000] if failed else ""
+    message.execution_token = None
+    message.lease_expires_at = None
+    message.save(
+        update_fields=["status", "last_error", "execution_token", "lease_expires_at", "updated_at"]
     )
-    sequence = (RunEvent.objects.filter(run=run).aggregate(last=Max("sequence"))["last"] or 0) + 1
-    RunEvent.objects.create(
-        run=run,
-        sequence=sequence,
-        event_type="status_changed",
-        payload={"status": "failed", "error": reason},
-    )
+    return True
 
 
 def _heartbeat(message_id: uuid.UUID, token: uuid.UUID) -> bool:
     with transaction.atomic():
         message = OutboxMessage.objects.select_for_update().get(pk=message_id)
         run = WorkflowRun.objects.select_for_update().get(pk=message.run_id)
+        check_window()
         # A row-lock wait can outlive the lease. Check the clock only after both
         # locks are held, otherwise an expired worker could revive itself.
         now = timezone.now()
@@ -176,6 +265,7 @@ def _heartbeat(message_id: uuid.UUID, token: uuid.UUID) -> bool:
         message.save(update_fields=["lease_expires_at", "updated_at"])
         run.lease_expires_at = expiry
         run.save(update_fields=["lease_expires_at", "updated_at"])
+        check_window()
         return True
 
 
@@ -195,13 +285,22 @@ def _finish(message_id: uuid.UUID, token: uuid.UUID, error: str | None) -> bool:
             or run.lease_expires_at <= now
         ):
             return False
+        if _resolve_terminal(run, message, error=error):
+            return True
         if error:
             message.last_error = error[:2000]
-            exhausted = message.attempts >= int(getattr(settings, "OUTBOX_MAX_ATTEMPTS", 3))
-            message.status = "failed" if exhausted else "pending"
-            message.available_at = timezone.now() + timedelta(seconds=min(2**message.attempts, 60))
-            if exhausted and run.status not in TERMINAL:
-                _fail_abandoned_run(run, "Worker retry limit reached")
+            message.status = "pending"
+            delay = min(2**message.attempts, 60)
+            message.available_at = now + timedelta(seconds=delay)
+            transaction.on_commit(
+                lambda: log.info(
+                    "outbox_retry_scheduled",
+                    message_id=str(message.pk),
+                    run_id=str(run.pk),
+                    attempt=message.attempts,
+                    delay_seconds=delay,
+                )
+            )
         else:
             message.status = "completed"
             message.last_error = ""
@@ -257,45 +356,42 @@ class OutboxWorker:
                 executor_coroutine(message.topic, message.payload, token)
             )
 
-            async def pulse(
-                current_message: OutboxMessage = message,
-                current_token: uuid.UUID = token,
-            ) -> None:
-                while True:
-                    await asyncio.sleep(max(0.05, _lease_seconds() / 3))
-                    alive = await sync_to_async(_heartbeat, thread_sensitive=True)(
-                        current_message.id, current_token
-                    )
-                    if not alive:
-                        return
-
-            heartbeat_task = asyncio.create_task(pulse())
+            stop = asyncio.Event()
+            assert message.lease_expires_at is not None
+            heartbeat_task = asyncio.create_task(
+                pulse(
+                    message.pk, token, message.lease_expires_at, _lease_seconds(), stop, _heartbeat
+                )
+            )
             error = None
             lease_lost = False
             try:
-                done, _ = await asyncio.wait(
+                await asyncio.wait(
                     {command_task, heartbeat_task}, return_when=asyncio.FIRST_COMPLETED
                 )
-                if command_task in done:
-                    await command_task
-                else:
-                    # A stopped heartbeat or a database failure makes ownership
-                    # uncertain. Cancel work immediately and let the lease expire;
-                    # acknowledging here could release a successor's work.
+                # Resolve an in-flight renewal even if the handler finished in
+                # the same loop iteration. An ambiguous lease always wins.
+                stop.set()
+                try:
+                    lease_lost = not await heartbeat_task
+                except Exception as exc:
                     lease_lost = True
-                    try:
-                        heartbeat_task.result()
-                    except Exception as exc:
-                        log.warning(
-                            "outbox_heartbeat_failed",
-                            message_id=str(message.id),
-                            error_type=type(exc).__name__,
-                        )
+                    log.warning(
+                        "outbox_heartbeat_failed",
+                        message_id=str(message.id),
+                        error_type=type(exc).__name__,
+                    )
+                if not lease_lost:
+                    await command_task
             except asyncio.CancelledError:
                 # Leave processing until lease expiry on worker shutdown.
                 raise
+            except ExecutionLeaseLost:
+                lease_lost = True
+            except RetryableExecutionError as exc:
+                error = str(exc)
             except Exception as exc:
-                error = f"{type(exc).__name__}: {exc}"
+                error = "worker_task_failed"
                 log.error(
                     "outbox_task_failed",
                     message_id=str(message.id),
@@ -314,6 +410,8 @@ class OutboxWorker:
             acknowledged = await sync_to_async(_finish, thread_sensitive=True)(
                 message.id, token, error
             )
-            if acknowledged and error is None:
+            if not acknowledged:
+                log.warning("outbox_lease_lost", message_id=str(message.id))
+            elif error is None:
                 processed += 1
         return processed

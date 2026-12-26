@@ -21,9 +21,39 @@ Start the consumer with `python manage.py runworker`. For a bounded operational 
 
 `OUTBOX_LEASE_SECONDS` defaults to 600 and `OUTBOX_MAX_ATTEMPTS` to 3. A claimed message has a lease; expired claims can be retried with backoff. Alert before the oldest pending message exceeds the expected workload duration and when failed messages or expired leases accumulate. Tune leases with the maximum run duration and operational recovery time in mind.
 
+An accepted cancellation takes priority over the retry limit. After the current owner finishes or its lease expires, the worker records one `cancelled` run transition and completes the command without spending another attempt. A completed command means delivery has stopped. Previously dispatched calls, usage holds and external receipts still require normal settlement. A late cancellation cannot rewrite a terminal run.
+
 Delivery is at least once. The database cannot atomically commit a payment, message or other effect in a remote API together with a local checkpoint. Tools with side effects must use a stable idempotency key at the destination or be reconciled before retry. Do not manually change `processing` to `pending` to hide an unknown result. Inspect the run, its attempt, checkpoint and remote action first.
 
 Human input must be submitted through the authenticated resume endpoint. Do not edit checkpoint JSON or run status directly to continue a run. A repeated command must not be used as a substitute for investigating a failed external effect.
+
+### Recovering LLM reservations
+
+Keep `LLM_RECOVERY_ENABLED=false` during rollout. Run `python manage.py reconcile_llm_reservations --dry-run --limit 100` on a restored test database, match the counts to invocation records, then repeat with `--apply` instead of `--dry-run`. Continue from `--cursor` using the returned `next_cursor`. Verify the holds and run the preview again. A dispatched request with unknown usage keeps its holds pending [manual reconciliation](llm-usage.md). Never resend it to determine its cost.
+
+Set `LLM_RECOVERY_ENABLED=true` on one continuous `runworker` and restart. The defaults process up to 100 records at least 60 seconds old every 60 seconds. Monitor errors, unverifiable records and unknown costs before expanding. Set the flag back to false and restart to stop the job before rolling back workers. Leave the ledger intact. `runworker --once` never sweeps reservations.
+
+### Workspace capacity
+
+Workers visit ready messages in `available_at, created_at, pk` order. A full workspace defers matching pending work until the next poll. `outbox_capacity_deferred` reports that condition. Waiting costs no attempts. The worker still checks cancellations, terminal runs, expired leases, exhausted attempts and different authorizations. PostgreSQL skips locked messages and runs. The worker rechecks access and capacity under lock before every grant.
+
+### Deferred retries
+
+After the local retries and permitted fallback routes are exhausted, a leased command may defer a temporary LLM failure before the first stream chunk (connection error, timeout, 408, 409, temporary 429 or 5xx). Read-only `search_knowledge_base` also supports transient connection failures, temporary 429, 502, 503 and 504. The worker resumes at the checkpoint and rechecks access. Delays start at 2 and 4 seconds, capped at 60 seconds. A partial stream, permanent denial or ambiguous external write never qualifies for this mechanism.
+
+With A allowed deliveries, D eligible routes and L local retries, a logical call can send up to A × D × (1 + L) billable requests. At the defaults this gives 9, 18 and 27 for one, two and three routes. Prior tool messages suppress fallback. The bound covers a single command without crashes or manual reauthorization. Each physical request is metered separately. Missing token usage keeps the original reservation until reconciliation.
+
+The worker checks its lease again after loading search credentials and after the final LLM authorization checks. If a tool loses its own database receipt after accepting an operation, `tool_outcome_unknown` stops the command. Reconcile the original operation before permitting another write.
+
+### Heartbeat deadlines
+
+An isolated database thread renews both leases every third of the TTL. It reserves 10% of the TTL for shutdown. Local deadlines use monotonic time, starting from the last confirmed renewal attempt, never its response time. A heartbeat has at most three seconds within that window. PostgreSQL connection, lock and statement timeouts on its dedicated connection are 2 seconds, 100 ms and 500 ms respectively.
+
+Only connection reset, refusal, broken pipe or database errors with SQLSTATE `08000`, `08001`, `08003`, `08006`, `40001`, `40P01`, `55P03` or `57P03` qualify for up to two further attempts after 100 and 250 ms if time remains. Unclassified errors, token loss or an expired safety margin stop the handler without acknowledgement. Investigate repeated `outbox_heartbeat_retry` or `outbox_lease_lost` events. The next worker checks the stored leases before recovery.
+
+### LLM and OAuth transport
+
+Before rollout, verify the [explicit transport configuration](provider-connections.md) on the worker and web host. Both LLM factories and both OAuth exchanges ignore HTTPX environment settings for proxies and trust stores. Deploy an explicit trusted TLS context if a corporate CA is required. Keep certificate checks enabled.
 
 ## Health and observability
 

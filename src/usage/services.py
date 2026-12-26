@@ -253,6 +253,16 @@ def _release(invocation, period, window, total=None, *, trial=None, not_sent=Fal
     invocation.reservation_active = False
 
 
+def _cancel_unsent_locked(invocation, period, window, trial):
+    """Caller owns all original ledger locks and has verified a non-send."""
+    if invocation.dispatched_at is not None:
+        raise ValueError("A dispatch requires explicit reconciliation")
+    _release(invocation, period, window, trial=trial, not_sent=True)
+    _settle_trial_cost(invocation, trial, not_sent=True)
+    invocation.status = "cancelled"
+    invocation.error_code = "reconciled_not_sent"
+
+
 def _price(invocation):
     if (
         invocation.input_per_million is not None
@@ -322,6 +332,20 @@ def reserve(
         from src.runtimes.access import authorize_invocation_runtime
 
         authorize_invocation_runtime(run, context.node_id, runtime_id, model_name)
+        # The previous owner may have died anywhere between dispatch and
+        # settlement. An expired lease cannot establish non-delivery. Check
+        # the same logical call under the run lock, including before recovery
+        # has marked it unknown. Finalized failures retain their retry policy.
+        logical = LLMInvocation.objects.filter(
+            run=run, node_id=context.node_id, logical_call=context.logical_call
+        )
+        if (
+            context.execution_token is not None
+            and logical.filter(dispatched_at__isnull=False, finished_at__isnull=True)
+            .exclude(execution_token=context.execution_token)
+            .exists()
+        ):
+            raise ValueError("llm_dispatch_unresolved")
         now = timezone.now()
         checkpoint_usage = run.checkpoint.get("usage", {})
         existing_calls = (
@@ -377,12 +401,7 @@ def reserve(
                     and window.used_calls + window.reserved_calls + 1 > quota.request_limit
                 )
             )
-        attempt = (
-            LLMInvocation.objects.filter(
-                run=run, node_id=context.node_id, logical_call=context.logical_call
-            ).aggregate(value=Max("attempt"))["value"]
-            or 0
-        ) + 1
+        attempt = (logical.aggregate(value=Max("attempt"))["value"] or 0) + 1
         rate = (
             LLMRate.objects.filter(
                 runtime_id=runtime_id, model_name=model_name, effective_from__lte=now
@@ -522,6 +541,8 @@ def mark_dispatched(
             raise RunStateConflict("Only running workflows can dispatch LLM calls")
         if invocation.status != "reserved" or not invocation.reservation_active:
             raise ValueError("Only an admitted reservation can be dispatched")
+        # Entitlement and runtime checks may have waited on other locks.
+        _assert_lease(run, execution_token)
         invocation.dispatched_at = timezone.now()
         invocation.status = "dispatched"
         for bucket in (period, window, trial):
@@ -655,10 +676,7 @@ def reconcile(
                         bucket.reserved_calls += 1
                         bucket.save(update_fields=["used_calls", "reserved_calls"])
             invocation.dispatched_at = None
-            _release(invocation, period, window, trial=trial, not_sent=True)
-            _settle_trial_cost(invocation, trial, not_sent=True)
-            invocation.status = "cancelled"
-            invocation.error_code = "reconciled_not_sent"
+            _cancel_unsent_locked(invocation, period, window, trial)
         else:
             for field, value in supplied.items():
                 existing = getattr(invocation, field)

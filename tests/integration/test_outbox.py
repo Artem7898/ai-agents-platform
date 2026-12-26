@@ -387,3 +387,213 @@ def test_heartbeat_checks_expiry_after_waiting_for_run_lock(command, monkeypatch
     monkeypatch.setattr(QuerySet, "get", get_after_lock)
     monkeypatch.setattr(timezone, "now", lambda: clock["now"])
     assert not _heartbeat(message.id, token)
+
+
+def running_attempt(command):
+    run, message = command
+    token = _claim(1)[0].execution_token
+    WorkflowRun.objects.filter(pk=run.id).update(status="running")
+    return run, message, token
+
+
+def request_stop(run):
+    from asgiref.sync import async_to_sync
+
+    from src.runs.services import request_cancel
+
+    return async_to_sync(request_cancel)(run.pk, run.workflow.owner)
+
+
+def assert_terminal(run, message, status, attempts=1):
+    run.refresh_from_db()
+    message.refresh_from_db()
+    assert run.status == status
+    assert message.status == ("failed" if status == "failed" else "completed")
+    assert message.attempts == attempts
+    assert run.execution_token is run.lease_expires_at is None
+    assert message.execution_token is message.lease_expires_at is None
+    terminal = run.event_records.filter(
+        event_type="status_changed", payload__status__in=["completed", "cancelled", "failed"]
+    )
+    assert list(terminal.values_list("payload__status", flat=True)) == [status]
+    if status == "cancelled":
+        assert message.last_error == ""
+        assert "error" not in run.checkpoint
+
+
+@override_settings(OUTBOX_MAX_ATTEMPTS=1)
+def test_C01_cancel_survives_final_worker_crash(command):
+    run, message, _ = running_attempt(command)
+    assert request_stop(run).status == "running"
+    expire(run, message)
+    assert _claim(1) == _claim(1) == []
+    assert_terminal(run, message, "cancelled")
+    assert run.event_records.filter(payload__cancel_requested=True).count() == 1
+    assert run.checkpoint["context"] == {"kept": "after-crash"}
+
+
+@pytest.mark.parametrize("limit", [1, 2])
+def test_C02_cancel_wins_on_handler_error(command, settings, limit):
+    settings.OUTBOX_MAX_ATTEMPTS = limit
+    run, message, token = running_attempt(command)
+    request_stop(run)
+    assert _finish(message.id, token, "transient")
+    assert not _finish(message.id, token, "transient")
+    assert_terminal(run, message, "cancelled")
+
+
+@pytest.mark.parametrize("mode", ["crash", "error", "retry"])
+def test_C03_no_cancel_keeps_failure_and_backoff(command, settings, mode):
+    settings.OUTBOX_MAX_ATTEMPTS = 2 if mode == "retry" else 1
+    run, message, token = running_attempt(command)
+    before = timezone.now()
+    if mode == "crash":
+        expire(run, message)
+    else:
+        assert _finish(message.id, token, "transient")
+    assert _claim(1) == []
+    if mode == "retry":
+        message.refresh_from_db()
+        assert message.status == "pending"
+        assert message.available_at >= before + timedelta(seconds=2)
+        assert message.attempts == 1
+        assert message.execution_token is message.lease_expires_at is None
+    else:
+        assert_terminal(run, message, "failed")
+        with pytest.raises(ValueError, match="terminal"):
+            request_stop(run)
+
+
+@pytest.mark.postgresql
+@pytest.mark.parametrize("first", ["cancel", "error"])
+@override_settings(OUTBOX_MAX_ATTEMPTS=1)
+def test_C04_terminal_choice_under_run_lock(command, first):
+    from threading import Event
+
+    from django.db import transaction
+
+    assert connection.vendor == "postgresql"
+    run, message, token = running_attempt(command)
+    entered = Event()
+
+    def choose(action):
+        if action == "cancel":
+            request_stop(run)
+        else:
+            assert _finish(message.id, token, "transient")
+
+    def second():
+        try:
+
+            def notice(execute, sql, params, many, context):
+                if "FOR UPDATE" in sql:
+                    entered.set()
+                return execute(sql, params, many, context)
+
+            with connection.execute_wrapper(notice):
+                choose("error" if first == "cancel" else "cancel")
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(1) as pool:
+        with transaction.atomic():
+            choose(first)
+            contender = pool.submit(second)
+            assert entered.wait(5)
+        if first == "error":
+            with pytest.raises(ValueError, match="terminal"):
+                contender.result(timeout=10)
+        else:
+            contender.result(timeout=10)
+    assert_terminal(run, message, "cancelled" if first == "cancel" else "failed")
+
+
+@pytest.mark.parametrize(
+    "status", ["pending", "waiting_human", "waiting_access", "completed", "successor"]
+)
+def test_C05_only_clean_the_owned_attempt(command, status):
+    from asgiref.sync import async_to_sync
+
+    from src.runs.persistence import save_progress
+
+    run, message = command
+    if status in {"pending", "waiting_human", "waiting_access"}:
+        WorkflowRun.objects.filter(pk=run.id).update(status=status)
+        request_stop(run)
+        assert _claim(1) == []
+        assert_terminal(run, message, "cancelled", 0)
+        return
+    run, message, token = running_attempt(command)
+    if status == "completed":
+        async_to_sync(save_progress)(
+            run.pk, status="completed", checkpoint=run.checkpoint, execution_token=token
+        )
+        expire(run, message)
+        assert _claim(1) == []
+        assert_terminal(run, message, "completed")
+    else:
+        expire(run, message)
+        successor = _claim(1)[0].execution_token
+        request_stop(run)
+        assert not _finish(message.id, token, "stale")
+        assert _claim(1) == []
+        run.refresh_from_db()
+        message.refresh_from_db()
+        assert run.execution_token == message.execution_token == successor != token
+        assert _finish(message.id, successor, None)
+        assert_terminal(run, message, "cancelled", 2)
+
+
+@override_settings(OUTBOX_MAX_ATTEMPTS=1)
+def test_C06_cancel_does_not_refund_dispatch(command):
+    from asgiref.sync import async_to_sync
+
+    from src.usage import services
+    from src.usage.contracts import InvocationContext
+    from src.usage.models import LLMInvocation, OwnerQuota, QuotaWindow
+    from src.usage.recovery import reconcile_batch
+
+    run, message, token = running_attempt(command)
+    WorkflowRun.objects.filter(pk=run.id).update(
+        billing_owner=run.workflow.owner, workflow_snapshot={}
+    )
+    OwnerQuota.objects.create(owner=run.workflow.owner, token_limit=500, request_limit=5)
+    reserved = async_to_sync(services.reserve)(
+        InvocationContext(run.pk, "node", 1, token),
+        model_name="local",
+        provider="test",
+        estimated_tokens=20,
+        max_output_tokens=10,
+        operation="chat",
+    )
+    async_to_sync(services.mark_dispatched)(reserved.id, token)
+    request_stop(run)
+    expire(run, message)
+    assert _claim(1) == []
+    assert_terminal(run, message, "cancelled")
+    window = QuotaWindow.objects.get()
+    assert (window.used_calls, window.reserved_calls, window.reserved_tokens) == (1, 0, 20)
+    assert LLMInvocation.objects.get().dispatched_at is not None
+    assert reconcile_batch(apply=True, min_age_seconds=0)["marked_unknown"] == 1
+    assert reconcile_batch(apply=True, min_age_seconds=0)["scanned"] == 0
+    assert _claim(1) == []
+    assert LLMInvocation.objects.get().status == "unknown"
+    window.refresh_from_db()
+    assert (window.used_calls, window.reserved_calls, window.reserved_tokens) == (1, 0, 20)
+    assert_terminal(run, message, "cancelled")
+
+
+def test_C07_cancel_during_backoff_drains_duplicates_without_execution(command):
+    from asgiref.sync import async_to_sync
+
+    run, message, token = running_attempt(command)
+    assert _finish(message.id, token, "transient")
+    request_stop(run)
+    assert _claim(1) == []
+    OutboxMessage.objects.filter(pk=message.id).update(available_at=timezone.now())
+    duplicate = OutboxMessage.objects.create(run=run, topic=message.topic, payload=message.payload)
+    handler = AsyncMock()
+    assert async_to_sync(OutboxWorker.process_next_batch)(handler, 1) == 0
+    handler.assert_not_called()
+    assert_terminal(run, message, "cancelled")
+    assert_terminal(run, duplicate, "cancelled", 0)

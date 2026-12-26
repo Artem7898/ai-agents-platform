@@ -9,6 +9,9 @@ from django.utils import timezone
 
 from .schemas import OutboxStatus, RunStatus, WorkflowRunSpec
 
+if TYPE_CHECKING:
+    from src.saas.models import SaasCommandAuthorization
+
 
 class WorkflowRun(models.Model):
     if TYPE_CHECKING:
@@ -99,6 +102,7 @@ class OutboxMessage(models.Model):
     if TYPE_CHECKING:
         run_id: uuid.UUID
         authorized_by_id: int | None
+        saas_authorization: SaasCommandAuthorization
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     run = models.ForeignKey(WorkflowRun, on_delete=models.CASCADE, related_name="commands")

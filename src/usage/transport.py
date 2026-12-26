@@ -18,7 +18,7 @@ import httpx
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
 
 from src.core.privacy import minimize_model_parameters
-from src.usage.contracts import InvocationContext, Reservation
+from src.usage.contracts import InvocationContext, Reservation, retryable_provider_code
 
 T = TypeVar("T")
 TOKEN_FIELDS = ("prompt_tokens", "completion_tokens", "total_tokens")
@@ -40,6 +40,7 @@ class ProviderTransportError(ValueError):
         self.accounted_tokens = accounted_tokens
         self.unknown_calls = unknown_calls
         self.response_started = response_started
+        self.retryable = not response_started and retryable_provider_code(code)
 
 
 @dataclass(frozen=True)
@@ -124,12 +125,7 @@ def _error_code(exc: BaseException) -> str:
 
 
 def _retryable(exc: BaseException) -> bool:
-    if _error_code(exc) == "provider_quota_exceeded":
-        return False
-    return isinstance(exc, (APIConnectionError, httpx.TimeoutException, httpx.NetworkError)) or (
-        isinstance(exc, APIStatusError)
-        and (exc.status_code in (408, 409, 429) or exc.status_code >= 500)
-    )
+    return retryable_provider_code(_error_code(exc))
 
 
 async def _join_shielded(task: asyncio.Future[T]) -> tuple[T, asyncio.CancelledError | None]:

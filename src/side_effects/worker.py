@@ -13,6 +13,7 @@ from contextlib import suppress
 import structlog
 from asgiref.sync import sync_to_async
 from django.conf import settings
+from django.db import OperationalError
 from django.db.models import Q
 from django.utils import timezone
 
@@ -33,18 +34,22 @@ def _scope(operation_ids: Collection[uuid.UUID | str] | None):
     return tuple(uuid.UUID(str(value)) for value in operation_ids)
 
 
+_SNAPSHOT_FIELDS = (
+    "id",
+    "state",
+    "state_version",
+    "created_at",
+    "provider",
+    "provider_binding_hash",
+)
+
+
 @sync_to_async(thread_sensitive=True)
 def _snapshot(operation_id):
-    return (
-        ExternalOperation.objects.filter(pk=operation_id)
-        .values("id", "state", "provider", "provider_binding_hash")
-        .first()
-    )
+    return ExternalOperation.objects.only(*_SNAPSHOT_FIELDS).filter(pk=operation_id).first()
 
 
-@sync_to_async(thread_sensitive=True)
-def _due_operations(batch_size: int, scope):
-    now = timezone.now()
+def _due_query(scope, now):
     query = ExternalOperation.objects.filter(
         Q(state=OperationState.INTENT_RECORDED)
         | Q(
@@ -60,7 +65,21 @@ def _due_operations(batch_size: int, scope):
     )
     if scope is not None:
         query = query.filter(pk__in=scope)
-    return list(query.order_by("created_at", "id").values_list("id", flat=True)[:batch_size])
+    return query
+
+
+@sync_to_async(thread_sensitive=True)
+def _due_operations(batch_size: int, scope, *, cutoff=None, after=None):
+    """Read suggestions only. A snapshot cannot authorize provider I/O."""
+    query = _due_query(scope, cutoff or timezone.now()).order_by("created_at", "id")
+    if cutoff is None:
+        # Retain the read-only list of IDs used by recovery diagnostics.
+        return list(query.values_list("id", flat=True)[:batch_size])
+    if after is not None:
+        query = query.filter(
+            Q(created_at__gt=after.created_at) | Q(created_at=after.created_at, id__gt=after.id)
+        )
+    return list(query.filter(created_at__lte=cutoff).only(*_SNAPSHOT_FIELDS)[:batch_size])
 
 
 async def _leased_observation(
@@ -158,32 +177,63 @@ async def process_operation(
     """
     if not getattr(settings, "SIDE_EFFECTS_ENABLED", False):
         return False
-    operation_id = uuid.UUID(str(operation_id))
-    snapshot = await _snapshot(operation_id)
-    if snapshot is None or snapshot["state"] in {OperationState.ACCEPTED, OperationState.HELD}:
+    snapshot = await _snapshot(uuid.UUID(str(operation_id)))
+    if snapshot is None or snapshot.state in {OperationState.ACCEPTED, OperationState.HELD}:
         return False
-    current_profile = configured_provider_profile()
-    if (
-        snapshot["provider"] != current_profile.provider
-        or snapshot["provider_binding_hash"] != current_profile.binding_hash
-    ):
-        await sync_to_async(services.hold_for_provider_change, thread_sensitive=True)(operation_id)
-        return True
-    adapter = adapter or configured_provider()
-    if adapter.binding_hash != current_profile.binding_hash:
-        raise services.SideEffectError("The provider adapter differs from its frozen binding")
-    if snapshot["state"] == OperationState.INTENT_RECORDED:
-        claim = await sync_to_async(services.claim_dispatch, thread_sensitive=True)(operation_id)
-        if claim is None:
-            return False
-        await _dispatch(claim, adapter)
-        return True
+    return await _process(snapshot, adapter=adapter)
 
-    # This also expires a crashed DISPATCHING/RECONCILING lease to UNKNOWN.
-    # It must run in the same --once invocation as the subsequent lookup.
-    claim = await sync_to_async(services.claim_reconciliation, thread_sensitive=True)(operation_id)
+
+async def _process(snapshot: ExternalOperation, *, adapter=None, from_batch=False, scope=None):
+    operation_id = snapshot.pk
+    current_profile = configured_provider_profile()
+
+    def still_due(locked: ExternalOperation) -> bool:
+        # Called inside the claim transaction after acquiring the ordered locks.
+        return (
+            locked.pk == operation_id
+            and locked.state == snapshot.state
+            and locked.state_version == snapshot.state_version
+            and locked.provider == snapshot.provider
+            and locked.provider_binding_hash == snapshot.provider_binding_hash
+            and configured_provider_profile().binding_hash == current_profile.binding_hash
+            and _due_query(scope, timezone.now()).filter(pk=locked.pk).exists()
+        )
+
+    guard = still_due if from_batch else None
+    dispatching = snapshot.state == OperationState.INTENT_RECORDED
+    try:
+        if (
+            snapshot.provider != current_profile.provider
+            or snapshot.provider_binding_hash != current_profile.binding_hash
+        ):
+            await sync_to_async(services.hold_for_provider_change, thread_sensitive=True)(
+                operation_id, if_available=guard
+            )
+            return True
+        adapter = adapter or configured_provider()
+        if adapter.binding_hash != current_profile.binding_hash:
+            raise services.SideEffectError("The provider adapter differs from its frozen binding")
+        # The reconciliation claim expires a crashed dispatch before acquiring
+        # the lookup lease, all in the same --once pass.
+        claim_fn = services.claim_dispatch if dispatching else services.claim_reconciliation
+        claim = await sync_to_async(claim_fn, thread_sensitive=True)(
+            operation_id, if_available=guard
+        )
+    except (services.StateConflict, ExternalOperation.DoesNotExist):
+        if not from_batch:
+            raise
+        return False
+    except OperationalError as exc:
+        # NOWAIT reports a busy row only. Never hide other database failures.
+        if not from_batch or getattr(exc.__cause__, "sqlstate", None) != "55P03":
+            raise
+        log.info("external_operation_busy", operation_id=str(operation_id))
+        return False
     if claim is None:
         return False
+    if dispatching:
+        await _dispatch(claim, adapter)
+        return True
     if claim.provider_binding_hash != adapter.binding_hash:
         return True
     finding = await _leased_observation(
@@ -217,9 +267,18 @@ async def process_batch(
     scope = _scope(operation_ids)
     if not getattr(settings, "SIDE_EFFECTS_ENABLED", False):
         return 0
-    operation_ids = await _due_operations(batch_size, scope)
+    # Keep the time horizon fixed and advance even when a contender wins.
+    # The immutable keyset also excludes zero-backoff repeats in this pass.
+    cutoff = timezone.now()
+    after = None
     processed = 0
-    for operation_id in operation_ids:
-        if await process_operation(operation_id):
-            processed += 1
+    while processed < batch_size:
+        limit = batch_size - processed
+        candidates = await _due_operations(limit, scope, cutoff=cutoff, after=after)
+        for candidate in candidates:
+            if await _process(candidate, from_batch=True, scope=scope):
+                processed += 1
+        if len(candidates) < limit:
+            break
+        after = candidates[-1]
     return processed

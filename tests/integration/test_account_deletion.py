@@ -374,3 +374,49 @@ def test_idle_queued_work_is_cancelled_then_drained_without_reusing_key(account,
     assert report(deletion, processor=processor)["local_completed"]
     outbox.refresh_from_db()
     assert outbox.status == "completed" and outbox.dedupe_key == "retain-me"
+
+
+@pytest.mark.postgresql
+@pytest.mark.parametrize("dispatched", [False, True], ids=["not-sent", "unknown"])
+def test_u07_account_requires_separate_deletion_after_recovery(account, processor, dispatched):
+    from src.usage import services
+    from src.usage.contracts import InvocationContext
+    from src.usage.recovery import reconcile_batch
+
+    run = WorkflowRun.objects.create(
+        workflow=owner_workflow(account),
+        billing_owner=account,
+        status="running",
+        execution_token=uuid4(),
+        lease_expires_at=timezone.now() + timedelta(minutes=1),
+        input_data={"text": "synthetic"},
+    )
+    attempt = async_to_sync(services.reserve)(
+        InvocationContext(run.pk, "answer", 1, run.execution_token),
+        model_name="test-model",
+        provider="openai",
+        operation="chat",
+        estimated_tokens=20,
+        max_output_tokens=10,
+    )
+    if dispatched:
+        async_to_sync(services.mark_dispatched)(attempt.id, run.execution_token)
+    WorkflowRun.objects.filter(pk=run.pk).update(
+        status="waiting_human",
+        execution_token=None,
+        lease_expires_at=None,
+    )
+    deletion = request_account_deletion(account, PASSWORD)
+    blocked = report(deletion, processor=processor)
+    assert blocked["blockers"] == {"run_content_remaining": 1}
+    result = reconcile_batch(apply=True, min_age_seconds=0)
+    assert result["marked_unknown" if dispatched else "released"] == 1
+    run.refresh_from_db()
+    assert run.status == "waiting_human" and run.input_data == {"text": "synthetic"}
+    if dispatched:
+        assert report(deletion, processor=processor)["blockers"] == {"run_content_remaining": 1}
+        async_to_sync(services.reconcile)(attempt.id, total_tokens=7)
+    finished = report(deletion, processor=processor)
+    assert finished["local_completed"] and finished["cancelled_idle_runs"] == 1
+    run.refresh_from_db()
+    assert run.status == "cancelled" and run.input_data == {}

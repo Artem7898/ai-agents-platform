@@ -10,13 +10,14 @@ import hashlib
 import json
 import math
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.db import transaction
+from django.db import connection, transaction
 from django.utils import timezone
 from pydantic import ValidationError
 
@@ -89,6 +90,7 @@ class OperationClaim:
 
 DispatchClaim = OperationClaim
 ReconciliationClaim = OperationClaim
+ClaimGuard = Callable[[ExternalOperation], bool]
 
 
 def _enabled() -> None:
@@ -175,22 +177,51 @@ def _claim(operation: ExternalOperation, attempt_id=None) -> OperationClaim:
     )
 
 
-def _locked_operation(operation_id, *, reviewer_id=None):
+def _locked_operation(operation_id, *, reviewer_id=None, nowait=False):
     """Lock the run, optional reviewer, workspace, then operation."""
     from src.accounts.revocation import AccountAccessRevoked, lock_active_accounts
     from src.saas.access import workspace_for_owner
 
     reference = ExternalOperation.objects.only("run_id", "owner_id").get(pk=operation_id)
-    run = (
-        WorkflowRun.objects.select_for_update().select_related("workflow").get(pk=reference.run_id)
-    )
+    if connection.vendor == "postgresql" and reviewer_id is None:
+        # The operation mutates neither the workflow nor its owner. A shared
+        # lock still excludes ownership changes but lets another dispatch on
+        # a different run of the same workflow proceed. Django has no FOR SHARE.
+        run = WorkflowRun.objects.select_for_update(nowait=nowait).get(pk=reference.run_id)
+        with connection.cursor() as cursor:
+            if nowait:
+                cursor.execute(
+                    "SELECT id FROM workflows_workflow WHERE id = %s FOR SHARE NOWAIT",
+                    [run.workflow_id],
+                )
+            else:
+                cursor.execute(
+                    "SELECT id FROM workflows_workflow WHERE id = %s FOR SHARE", [run.workflow_id]
+                )
+    else:
+        run = (
+            WorkflowRun.objects.select_for_update(nowait=nowait)
+            .select_related("workflow")
+            .get(pk=reference.run_id)
+        )
     if reviewer_id is not None:
         try:
             lock_active_accounts(reviewer_id)
         except AccountAccessRevoked:
             raise PermissionDenied("External operation reviewer permission is required") from None
-    workspace = workspace_for_owner(reference.owner_id, for_update=True)
-    operation = ExternalOperation.objects.select_for_update().get(pk=operation_id)
+    if nowait:
+        from src.saas.models import Workspace
+
+        # A busy workspace must never be mistaken for an unmanaged operation.
+        workspace = (
+            Workspace.objects.select_related("owner")
+            .select_for_update(nowait=True, of=("self",))
+            .filter(owner_id=reference.owner_id)
+            .first()
+        )
+    else:
+        workspace = workspace_for_owner(reference.owner_id, for_update=True)
+    operation = ExternalOperation.objects.select_for_update(nowait=nowait).get(pk=operation_id)
     return operation, run, workspace
 
 
@@ -410,11 +441,17 @@ def expire_to_unknown(operation_id) -> ExternalOperation:
         return operation
 
 
-def hold_for_provider_change(operation_id) -> ExternalOperation:
+def hold_for_provider_change(
+    operation_id, *, if_available: ClaimGuard | None = None
+) -> ExternalOperation:
     """Configuration rebinding cannot turn a different provider's absence into proof."""
     _enabled()
     with transaction.atomic():
-        operation = ExternalOperation.objects.select_for_update().get(pk=operation_id)
+        operation = ExternalOperation.objects.select_for_update(
+            nowait=if_available is not None
+        ).get(pk=operation_id)
+        if if_available is not None and not if_available(operation):
+            raise StateConflict()
         now = timezone.now()
         if operation.state == OperationState.ACCEPTED:
             return operation
@@ -441,10 +478,14 @@ def _lease(operation: ExternalOperation) -> None:
     )
 
 
-def claim_dispatch(operation_id, *, expected_version: int | None = None) -> DispatchClaim | None:
+def claim_dispatch(
+    operation_id, *, expected_version: int | None = None, if_available: ClaimGuard | None = None
+) -> DispatchClaim | None:
     _enabled()
     with transaction.atomic():
-        operation, run, workspace = _locked_operation(operation_id)
+        operation, run, workspace = _locked_operation(operation_id, nowait=if_available is not None)
+        if if_available is not None and not if_available(operation):
+            raise StateConflict()
         now = timezone.now()
         _expire(operation, now)
         if expected_version is not None and operation.state_version != expected_version:
@@ -772,10 +813,16 @@ def record_evidence(
         return operation
 
 
-def claim_reconciliation(operation_id) -> ReconciliationClaim | None:
+def claim_reconciliation(
+    operation_id, *, if_available: ClaimGuard | None = None
+) -> ReconciliationClaim | None:
     _enabled()
     with transaction.atomic():
-        operation = ExternalOperation.objects.select_for_update().get(pk=operation_id)
+        operation = ExternalOperation.objects.select_for_update(
+            nowait=if_available is not None
+        ).get(pk=operation_id)
+        if if_available is not None and not if_available(operation):
+            raise StateConflict()
         now = timezone.now()
         _expire(operation, now)
         if operation.state not in {

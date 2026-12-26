@@ -442,3 +442,62 @@ async def test_independent_runs_race_one_shared_paid_allowance(billing):
     for bucket in await buckets(billing):
         assert (bucket.reserved_tokens, bucket.reserved_calls) == (105, 1)
     assert await LLMInvocation.objects.filter(error_code="billing_overage_limit").acount() == 1
+
+
+@pytest.mark.postgresql
+@pytest.mark.parametrize("dispatched", [False, True], ids=["not-sent", "unknown"])
+async def test_u06_u07_recovery_unlocks_only_settled_period(billing, monkeypatch, dispatched):
+    from asgiref.sync import sync_to_async
+
+    from src.billing.contracts import BillingError
+    from src.billing.services import issue_overage
+    from src.usage.recovery import reconcile_batch
+
+    run = billing.run
+    run.execution_token = uuid.uuid4()
+    run.lease_expires_at = timezone.now() + timedelta(minutes=1)
+    await run.asave()
+    reservation = await services.reserve(
+        InvocationContext(run.pk, "answer", 1, run.execution_token),
+        provider="openai",
+        model_name="paid-model",
+        operation="chat",
+        estimated_tokens=20,
+        max_output_tokens=10,
+    )
+    if dispatched:
+        await services.mark_dispatched(reservation.id, run.execution_token)
+    previous = billing.period
+    following = await new_period_after_boundary(billing, monkeypatch)
+
+    async def close():
+        return await sync_to_async(issue_overage)(owner_id=billing.owner.pk, period_id=previous.pk)
+
+    async def assert_blocked():
+        with pytest.raises(BillingError) as error:
+            await close()
+        assert error.value.code == "usage_unsettled"
+
+    def counts(period):
+        return period.reserved_calls, period.used_calls, period.reserved_tokens, period.used_tokens
+
+    await previous.arefresh_from_db()
+    assert counts(previous) == ((0, 1, 20, 0) if dispatched else (1, 0, 20, 0))
+    await assert_blocked()
+    result = await sync_to_async(reconcile_batch)(apply=True)
+    assert result["marked_unknown" if dispatched else "released"] == 1
+    assert not await Invoice.objects.filter(period=previous).aexists()
+    await previous.arefresh_from_db()
+    assert previous.closed_at is None
+    assert counts(previous) == ((0, 1, 20, 0) if dispatched else (0, 0, 0, 0))
+    if dispatched:
+        await assert_blocked()
+        await services.reconcile(reservation.id, **USAGE)
+    invoice = await close()
+    assert (await close()).pk == invoice.pk
+    await previous.arefresh_from_db()
+    await following.arefresh_from_db()
+    assert previous.closed_at is not None and following.closed_at is None
+    assert counts(previous) == ((0, 1, 0, 12) if dispatched else (0, 0, 0, 0))
+    assert counts(following) == (0, 0, 0, 0)
+    assert (await LLMInvocation.objects.aget(pk=reservation.id)).billing_period_id == previous.pk

@@ -6,6 +6,8 @@ This deployment runs web and worker from the same verified image. Only web is pu
 
 The profile enables `LLM_MASK_CONTACTS_FOR_ALL_CALLS` so outbound model requests mask recognizable email addresses and phone numbers. Review other sensitive data and the provider's retention policy before permitting customer traffic.
 
+The worker starts with automatic LLM reservation recovery disabled. Rehearse the [dry run, accounting checks and rollback](../../docs/llm-usage.md#recovery-after-worker-loss) on an isolated database first. To opt in, set `LLM_RECOVERY_ENABLED=true` in the deployment environment and recreate the worker. To stop automatic changes, set it to `false` and recreate the worker again.
+
 ## Prepare the deployment
 
 - Pull or load the verified release image before startup. Use its registry digest in `APP_IMAGE`. A locally built immutable image ID is also accepted. Set `APP_RELEASE_SHA` to the verified source revision for the deployment report and console. Optionally set `APP_DEPLOYED_AT` to the recorded rollout time in ISO 8601 with a time zone. **Settings → Profile → Build information** shows this metadata and displays the rollout date in UTC.

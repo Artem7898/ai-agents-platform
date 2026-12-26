@@ -142,6 +142,7 @@ def get_llm_client() -> AsyncOpenAI:
             timeout=60.0,
             max_retries=2,
             http_client=httpx.AsyncClient(
+                trust_env=False,
                 limits=httpx.Limits(max_connections=50, max_keepalive_connections=20),
                 timeout=60.0,
             ),
@@ -454,7 +455,9 @@ async def _create_completion(
             unknown += exc.unknown_calls
             if index + 1 < len(destinations) and _can_fail_over(exc):
                 continue
-            raise ProviderTransportError(exc.code, accounted, unknown) from None
+            raise ProviderTransportError(
+                exc.code, accounted, unknown, response_started=exc.response_started
+            ) from None
         return result.response, accounted + result.accounted_tokens, unknown + result.unknown_calls
     raise AssertionError("Unreachable fallback route")
 
