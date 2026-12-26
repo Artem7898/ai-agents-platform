@@ -27,6 +27,8 @@ Delivery is at least once. The database cannot atomically commit a payment, mess
 
 Human input must be submitted through the authenticated resume endpoint. Do not edit checkpoint JSON or run status directly to continue a run. A repeated command must not be used as a substitute for investigating a failed external effect.
 
+If the worker loses its acknowledgement after saving a human wait, the next claim closes only the delivery proven complete by the checkpoint. A queued decision still requires live authorization. Revocation before approval leaves the question open. Revocation during a retry after approval puts the run in `waiting_access`. Restore the original reviewer’s authority before resuming, or cancel the run. Recovery retires an expired held delivery before issuing its replacement.
+
 ### Recovering LLM reservations
 
 Keep `LLM_RECOVERY_ENABLED=false` during rollout. Run `python manage.py reconcile_llm_reservations --dry-run --limit 100` on a restored test database, match the counts to invocation records, then repeat with `--apply` instead of `--dry-run`. Continue from `--cursor` using the returned `next_cursor`. Verify the holds and run the preview again. A dispatched request with unknown usage keeps its holds pending [manual reconciliation](llm-usage.md). Never resend it to determine its cost.
@@ -37,9 +39,13 @@ Set `LLM_RECOVERY_ENABLED=true` on one continuous `runworker` and restart. The d
 
 Workers visit ready messages in `available_at, created_at, pk` order. A full workspace defers matching pending work until the next poll. `outbox_capacity_deferred` reports that condition. Waiting costs no attempts. The worker still checks cancellations, terminal runs, expired leases, exhausted attempts and different authorizations. PostgreSQL skips locked messages and runs. The worker rechecks access and capacity under lock before every grant.
 
+An individual ticket assignment is checked even when the same operator has other queued work in a full workspace. A PostgreSQL worker skips a locked workspace to claim ready work for another owner. When there is no alternative it allows up to 250 ms for the workspace lock, then defers the claim without spending an attempt.
+
 ### Deferred retries
 
 After the local retries and permitted fallback routes are exhausted, a leased command may defer a temporary LLM failure before the first stream chunk (connection error, timeout, 408, 409, temporary 429 or 5xx). Read-only `search_knowledge_base` also supports transient connection failures, temporary 429, 502, 503 and 504. The worker resumes at the checkpoint and rechecks access. Delays start at 2 and 4 seconds, capped at 60 seconds. A partial stream, permanent denial or ambiguous external write never qualifies for this mechanism.
+
+An outstanding transport retry has priority over other approvals for the same run. Those approvals stay queued until the worker advances the checkpoint. A known hard quota denial in either `error.code` or `error.type` stops retries, even when the HTTP status is 429.
 
 With A allowed deliveries, D eligible routes and L local retries, a logical call can send up to A × D × (1 + L) billable requests. At the defaults this gives 9, 18 and 27 for one, two and three routes. Prior tool messages suppress fallback. The bound covers a single command without crashes or manual reauthorization. Each physical request is metered separately. Missing token usage keeps the original reservation until reconciliation.
 
