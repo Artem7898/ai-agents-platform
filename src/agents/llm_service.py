@@ -454,7 +454,9 @@ async def _create_completion(
             unknown += exc.unknown_calls
             if index + 1 < len(destinations) and _can_fail_over(exc):
                 continue
-            raise ProviderTransportError(exc.code, accounted, unknown) from None
+            raise ProviderTransportError(
+                exc.code, accounted, unknown, response_started=exc.response_started
+            ) from None
         return result.response, accounted + result.accounted_tokens, unknown + result.unknown_calls
     raise AssertionError("Unreachable fallback route")
 

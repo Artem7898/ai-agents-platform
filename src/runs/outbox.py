@@ -17,6 +17,7 @@ from django.db import connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from .exceptions import ExecutionLeaseLost, RetryableExecutionError
 from .models import OutboxMessage, WorkflowRun
 from .persistence import _append_locked
 
@@ -213,6 +214,8 @@ def _resolve_terminal(
                 if expired
                 else "Worker retry limit reached"
             )
+            if not expired and error and error.startswith(("llm_", "knowledge_")):
+                reason = f"{reason}: {error}"
             run.status = "failed"
             run.checkpoint = {**run.checkpoint, "error": reason}
             run.save(update_fields=["status", "checkpoint", "updated_at"])
@@ -276,7 +279,17 @@ def _finish(message_id: uuid.UUID, token: uuid.UUID, error: str | None) -> bool:
         if error:
             message.last_error = error[:2000]
             message.status = "pending"
-            message.available_at = timezone.now() + timedelta(seconds=min(2**message.attempts, 60))
+            delay = min(2**message.attempts, 60)
+            message.available_at = now + timedelta(seconds=delay)
+            transaction.on_commit(
+                lambda: log.info(
+                    "outbox_retry_scheduled",
+                    message_id=str(message.pk),
+                    run_id=str(run.pk),
+                    attempt=message.attempts,
+                    delay_seconds=delay,
+                )
+            )
         else:
             message.status = "completed"
             message.last_error = ""
@@ -369,8 +382,12 @@ class OutboxWorker:
             except asyncio.CancelledError:
                 # Leave processing until lease expiry on worker shutdown.
                 raise
+            except ExecutionLeaseLost:
+                lease_lost = True
+            except RetryableExecutionError as exc:
+                error = str(exc)
             except Exception as exc:
-                error = f"{type(exc).__name__}: {exc}"
+                error = "worker_task_failed"
                 log.error(
                     "outbox_task_failed",
                     message_id=str(message.id),

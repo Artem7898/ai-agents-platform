@@ -22,6 +22,7 @@ from typing import Any, Protocol
 import structlog
 from django.db import DatabaseError
 
+from src.agents.knowledge import KnowledgeTransportError
 from src.agents.llm_service import (
     LLMService,
     StructuredOutputValidationError,
@@ -30,9 +31,10 @@ from src.agents.llm_service import (
 from src.agents.schemas import AgentSpec, ChatMessage, MessageRole, ToolCall
 from src.agents.tool_context import ToolExecutionContext
 from src.agents.tool_registry import ToolArgumentsValidationError, ToolRegistry
-from src.runs.exceptions import CancellationRequested, ExecutionLeaseLost
+from src.runs.exceptions import CancellationRequested, ExecutionLeaseLost, RetryableExecutionError
 from src.runs.schemas import EventType, ResumeRequest, RunCheckpoint, RunStatus
 from src.trials.contracts import TrialPolicyHold
+from src.usage.transport import ProviderTransportError
 from src.workflows.schemas import (
     ConditionPredicate,
     NodeKind,
@@ -371,6 +373,16 @@ class WorkflowExecutor:
             self.checkpoint.completed.append(node.id)
             await self._persist(RunStatus.RUNNING)
             await self._event(EventType.NODE_EXIT, {"node_id": node.id}, snapshot=True)
+        except RetryableExecutionError as error:
+            # Preserve pending tool work, granted repairs, elapsed execution
+            # time and all physical attempts before releasing this lease.
+            await self._persist(RunStatus.RUNNING)
+            if (
+                error.category == "llm"
+                and self.checkpoint.usage["budget_tokens"] >= self.workflow.limits.max_tokens
+            ):
+                raise WorkflowExecutionError("Run token budget exceeded") from None
+            raise
         except (
             asyncio.CancelledError,
             RunCancelled,
@@ -384,6 +396,16 @@ class WorkflowExecutor:
         except Exception as error:
             await self._event(EventType.NODE_FAILED, {"node_id": node.id, "error": str(error)})
             raise WorkflowExecutionError(f"Node {node.id} failed: {error}") from error
+
+    def _defer_provider_failure(self, error: ProviderTransportError) -> None:
+        if self._metered and self.execution_token is not None and error.retryable:
+            raise RetryableExecutionError(
+                "llm",
+                error.code,
+                accounted_tokens=error.accounted_tokens,
+                unknown_calls=error.unknown_calls,
+                response_started=error.response_started,
+            ) from None
 
     async def _handle_llm_call(self, node: WorkflowNodeSpec) -> str | dict[str, Any]:
         assert self.workflow is not None
@@ -495,6 +517,9 @@ class WorkflowExecutor:
                     max_output_tokens=min(self.workflow.limits.max_output_tokens, remaining_tokens),
                     **runtime_kwargs,
                 )
+            except ProviderTransportError as error:
+                self._defer_provider_failure(error)
+                raise
             except ToolResponseValidationError as error:
                 self._account_response(error, remaining_tokens)
                 state["rounds"] = state.get("rounds", 0) + 1
@@ -594,6 +619,9 @@ class WorkflowExecutor:
                     max_output_tokens=min(self.workflow.limits.max_output_tokens, remaining_tokens),
                     **runtime_kwargs,
                 )
+            except ProviderTransportError as error:
+                self._defer_provider_failure(error)
+                raise
             except StructuredOutputValidationError as error:
                 self._account_response(error, remaining_tokens)
                 state["output_rounds"] = state.get("output_rounds", 0) + 1
@@ -790,6 +818,17 @@ class WorkflowExecutor:
                 idempotency_key=context.idempotency_key,
                 execution_context=context,
             )
+        except RetryableExecutionError:
+            # Tools cannot promote their own failures to command retries.
+            raise WorkflowExecutionError("Unexpected tool retry signal") from None
+        except KnowledgeTransportError as error:
+            if (
+                self._metered
+                and self.execution_token is not None
+                and tool_name == "search_knowledge_base"
+            ):
+                raise RetryableExecutionError("knowledge", error.code) from None
+            raise
         except TimeoutError:
             duration_ms = math.ceil((time.monotonic() - started) * 1000)
             raise WorkflowToolTimeout(node_id, tool_name, duration_ms) from None

@@ -23,6 +23,46 @@ from .tool_access import authorize_tool_execution
 from .tool_context import ToolExecutionContext
 
 
+class KnowledgeTransportError(ValueError):
+    """Transient read failure. Never include service details in diagnostics."""
+
+    def __init__(self, code: str):
+        super().__init__(
+            "The search service did not return a successful result"
+            if code.startswith("http_")
+            else "The search service request failed"
+        )
+        self.code = code
+
+
+async def _temporary_limit(response: httpx.Response, max_bytes: int) -> bool:
+    # A plain 429 is rate limiting. A structured error may instead report a
+    # permanent quota denial. Never trust an unbounded/compressed error body.
+    if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+        return False
+    limit = min(max_bytes, 4096)
+    data = bytearray()
+    async for chunk in response.aiter_bytes(chunk_size=limit + 1):
+        if len(data) + len(chunk) > limit:
+            return False
+        data.extend(chunk)
+    if not data:
+        return True
+    try:
+        error = json.loads(data, object_pairs_hook=_strict_object)
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(error, dict):
+        return False
+    details = error.get("error", error)
+    return isinstance(details, dict) and details.get("code") in (
+        "rate_limit_exceeded",
+        "rate_limited",
+        "too_many_requests",
+        "temporary",
+    )
+
+
 class KnowledgeProfile(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
@@ -147,6 +187,11 @@ async def search(
             async with client.stream(
                 "POST", profile.endpoint, json=body, headers=headers
             ) as response:
+                if response.status_code in (502, 503, 504) or (
+                    response.status_code == 429
+                    and await _temporary_limit(response, profile.max_response_bytes)
+                ):
+                    raise KnowledgeTransportError(f"http_{response.status_code}")
                 if response.status_code != 200:
                     raise ValueError("The search service did not return a successful result")
                 if response.headers.get("Content-Encoding", "identity").lower() != "identity":
@@ -168,7 +213,11 @@ async def search(
                     if len(data) + len(chunk) > profile.max_response_bytes:
                         raise ValueError("The search response exceeds its byte limit")
                     data.extend(chunk)
-    except (httpx.HTTPError, TimeoutError):
+    except httpx.NetworkError:
+        raise KnowledgeTransportError("connection_error") from None
+    except (httpx.TimeoutException, TimeoutError):
+        raise KnowledgeTransportError("timeout") from None
+    except httpx.HTTPError:
         # Provider error text, URLs and auth headers may contain client data.
         raise ValueError("The search service request failed") from None
     try:

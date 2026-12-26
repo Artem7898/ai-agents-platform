@@ -37,6 +37,12 @@ Set `LLM_RECOVERY_ENABLED=true` on one continuous `runworker` and restart. The d
 
 Workers visit ready messages in `available_at, created_at, pk` order. A full workspace defers matching pending work until the next poll. `outbox_capacity_deferred` reports that condition. Waiting costs no attempts. The worker still checks cancellations, terminal runs, expired leases, exhausted attempts and different authorizations. PostgreSQL skips locked messages and runs. The worker rechecks access and capacity under lock before every grant.
 
+### Deferred retries
+
+After the local retries and permitted fallback routes are exhausted, a leased command may defer a temporary LLM failure before the first stream chunk (connection error, timeout, 408, 409, temporary 429 or 5xx). Read-only `search_knowledge_base` also supports transient connection failures, temporary 429, 502, 503 and 504. The worker resumes at the checkpoint and rechecks access. Delays start at 2 and 4 seconds, capped at 60 seconds. A partial stream, permanent denial or ambiguous external write never qualifies for this mechanism.
+
+With A allowed deliveries, D eligible routes and L local retries, a logical call can send up to A × D × (1 + L) billable requests. At the defaults this gives 9, 18 and 27 for one, two and three routes. Prior tool messages suppress fallback. The bound covers a single command without crashes or manual reauthorization. Each physical request is metered separately. Missing token usage keeps the original reservation until reconciliation.
+
 ## Health and observability
 
 Use liveness to determine whether the process responds and readiness to determine whether it can serve work. A healthy web response does not establish that a worker is consuming messages.
