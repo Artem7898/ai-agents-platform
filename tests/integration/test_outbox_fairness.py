@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Barrier
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -231,3 +232,46 @@ def test_Q04_authorization_is_live_after_waiting_for_workspace():
         "waiting_access",
         0,
     )
+
+
+def test_locked_workspace_does_not_stall_an_independent_command():
+    first, sibling = queue(2)
+    (other,) = queue(1)
+    barrier = Barrier(2)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic():
+            Workspace.objects.select_for_update().get(owner=first.run.billing_owner)
+            future = pool.submit(concurrent_claim, barrier)
+            barrier.wait(timeout=5)
+            # Do not release the parent lock until an unrelated command is claimed.
+            assert [item.pk for item in future.result(timeout=3)] == [other.pk]
+            assert (
+                OutboxMessage.objects.filter(
+                    pk__in=[first.pk, sibling.pk], status="pending", attempts=0
+                ).count()
+                == 2
+            )
+    assert _claim(1)[0].pk == first.pk
+
+
+def test_Q6_uuid_breaks_an_exact_timestamp_tie():
+    pair = sorted(queue(2, legacy=True), key=lambda item: item.pk)
+    now = timezone.now()
+    OutboxMessage.objects.filter(pk__in=[m.pk for m in pair]).update(
+        available_at=now, created_at=now
+    )
+    busy = pair[0].run
+    busy.execution_token = uuid4()
+    busy.lease_expires_at = now + timedelta(minutes=1)
+    busy.save(update_fields=["execution_token", "lease_expires_at"])
+    assert [m.pk for m in _claim(1)] == [pair[1].pk]
+
+
+def test_Q7_defer_equivalent_grants_with_identical_issue_time():
+    commands = queue(4)
+    OutboxMessage.objects.update(authorization_issued_at=timezone.now())
+    assert _claim(1)[0].pk == commands[0].pk
+    with patch("src.runs.outbox.log") as log:
+        assert _claim(1) == []
+    assert sum(item.args[0] == "outbox_capacity_deferred" for item in log.info.call_args_list) == 1
+    assert OutboxMessage.objects.filter(status="pending", attempts=0).count() == 3

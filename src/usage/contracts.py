@@ -4,6 +4,15 @@ import re
 from dataclasses import dataclass
 from uuid import UUID
 
+_QUOTA_DENIALS = frozenset(
+    {"insufficient_quota", "billing_hard_limit_reached", "billing_not_active", "quota_exceeded"}
+)
+
+
+def provider_quota_denied(code: object, error_type: object) -> bool:
+    """A hard quota marker in either structured field overrides temporary rate limiting."""
+    return any(isinstance(value, str) and value in _QUOTA_DENIALS for value in (code, error_type))
+
 
 def retryable_provider_code(code: str) -> bool:
     # Use the same closed set for local retries and durable handoff, including

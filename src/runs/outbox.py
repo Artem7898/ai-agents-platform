@@ -13,7 +13,7 @@ from typing import Any
 import structlog
 from asgiref.sync import sync_to_async
 from django.conf import settings
-from django.db import connection, transaction
+from django.db import OperationalError, connection, transaction
 from django.db.models import Q
 from django.db.models.functions import Coalesce
 from django.utils import timezone
@@ -44,6 +44,69 @@ def _run_scope(run_ids: Collection[uuid.UUID | str] | None) -> tuple[uuid.UUID, 
         return None
     # An empty explicit scope must never fall back to claiming every run.
     return tuple(uuid.UUID(str(run_id)) for run_id in run_ids)
+
+
+def _other_delivery_owns_retry(run: WorkflowRun, message: OutboxMessage) -> bool:
+    # The scheduler drives the whole saved graph on every resume. While a
+    # transport retry owns this checkpoint, a sibling approval would execute
+    # the very same node with a fresh attempt budget. Let the original command
+    # advance first, even when both messages are due. Never stall cancellation.
+    if run.status not in {"running", "pending"} or run.cancel_requested:
+        return False
+    if run.status == "pending" and not run.checkpoint:
+        return False
+    owner = (
+        OutboxMessage.objects.filter(
+            # An explicit access restoration replaces the exact held delivery.
+            # It must recheck the original approval before siblings can run.
+            Q(dedupe_key__startswith=f"access:{run.pk}:")
+            | Q(last_error__startswith="llm_")
+            | Q(last_error__startswith="knowledge_"),
+            run=run,
+            status__in=("pending", "processing"),
+        )
+        .order_by("available_at", "created_at", "pk")
+        .values_list("pk", flat=True)
+        .first()
+    )
+    return owner is not None and owner != message.pk
+
+
+class _WorkspaceBusy(Exception):
+    """Skip a contended owner for the rest of this poll."""
+
+
+def _claim_workspace(run: WorkflowRun, has_alternative: Callable[[], bool]):
+    from src.saas.access import workspace_for_run
+
+    if connection.vendor != "postgresql":
+        return workspace_for_run(run, for_update=True)
+
+    # NOWAIT distinguishes contention from a legacy run with no workspace.
+    # Roll back just the failed lock acquisition before trying other owners.
+    try:
+        with transaction.atomic():
+            return workspace_for_run(run, for_update=True, nowait=True)
+    except OperationalError as exc:
+        if getattr(exc.__cause__, "sqlstate", None) != "55P03":
+            raise
+        if has_alternative():
+            raise _WorkspaceBusy from exc
+
+    # Only one owner has eligible work. Allow a short concurrent grant to
+    # finish. Restore the caller's lock policy before checking live access.
+    try:
+        with transaction.atomic(), connection.cursor() as db:
+            db.execute("SHOW lock_timeout")
+            previous = db.fetchone()[0]
+            db.execute("SET LOCAL lock_timeout = '250ms'")
+            workspace = workspace_for_run(run, for_update=True)
+            db.execute("SELECT set_config('lock_timeout', %s, true)", [previous])
+            return workspace
+    except OperationalError as exc:
+        if getattr(exc.__cause__, "sqlstate", None) != "55P03":
+            raise
+        raise _WorkspaceBusy from exc
 
 
 def _claim(
@@ -106,11 +169,13 @@ def _claim(
                 continue
             if run.execution_token and run.lease_expires_at and run.lease_expires_at > claimed_at:
                 continue
+            if _other_delivery_owns_retry(run, message):
+                continue
             if _resolve_terminal(run, message, expired=True):
                 continue
             from django.core.exceptions import PermissionDenied
 
-            from src.saas.access import authorize_command_live, workspace_for_run
+            from src.saas.access import authorize_command_live
             from src.trials.contracts import TrialPolicyHold
             from src.trials.services import (
                 assert_owner_entitlement,
@@ -119,31 +184,42 @@ def _claim(
             )
 
             try:
-                # A membership change may have committed during the workspace
-                # lock wait. Check the grant only after that serialization.
-                workspace = workspace_for_run(run, for_update=True)
+                workspace = _claim_workspace(
+                    run,
+                    lambda owner_id=run.workflow.owner_id: (
+                        bool(claimed)
+                        or query.filter(cursor).exclude(run__workflow__owner_id=owner_id).exists()
+                    ),
+                )
                 authorize_command_live(message, defer_legacy_review=True)
                 if workspace is not None:
                     assert_owner_entitlement(run.billing_owner_id)
                 if not command_capacity_available(run, message):
                     if workspace is not None:
                         grant = message.saas_authorization
-                        full |= Q(
-                            run__saas_scope__workspace_id=workspace.pk,
-                            saas_authorization__workspace_id=workspace.pk,
-                            saas_authorization__actor_id=grant.actor_id,
-                            saas_authorization__action=grant.action,
-                            authorized_by_id=message.authorized_by_id,
-                            # An older grant may predate a revocation even if
-                            # its backoff makes it eligible later in this poll.
-                            issued_at__gte=message.authorization_issued_at or message.created_at,
-                        )
+                        # Resume permissions can depend on the individual
+                        # ticket assignment, even for the same actor and role.
+                        if grant.action == "runs_execute":
+                            full |= Q(
+                                run__saas_scope__workspace_id=workspace.pk,
+                                saas_authorization__workspace_id=workspace.pk,
+                                saas_authorization__actor_id=grant.actor_id,
+                                saas_authorization__action=grant.action,
+                                authorized_by_id=message.authorized_by_id,
+                                # An older grant may predate a revocation even if
+                                # its backoff makes it eligible later in this poll.
+                                issued_at__gte=message.authorization_issued_at
+                                or message.created_at,
+                            )
                         log.info(
                             "outbox_capacity_deferred",
                             workspace_id=str(workspace.pk),
                             attempts=message.attempts,
                         )
                     continue
+            except _WorkspaceBusy:
+                query = query.exclude(run__workflow__owner_id=run.workflow.owner_id)
+                continue
             except (TrialPolicyHold, PermissionDenied) as error:
                 hold_run(
                     run, getattr(error, "code", "workspace_execution_revoked"), command=message
@@ -190,6 +266,28 @@ def _claim(
     return claimed
 
 
+def _reached_human_wait(run: WorkflowRun, message: OutboxMessage) -> bool:
+    """Can the saved checkpoint prove this expired delivery finished its work?"""
+    if message.status != "processing" or run.status != "waiting_human":
+        return False
+    if not run.checkpoint.get("waiting"):
+        return False
+    if message.topic == "run_workflow":
+        return True
+    # A resume can itself have reached the next approval, or the worker
+    # might have died before applying it. Never discard an unapplied input.
+    if message.topic != "resume_workflow":
+        return False
+    decision = message.payload.get("human_input", {})
+    node = decision.get("node_id")
+    recorded = run.checkpoint.get("human_inputs", {})
+    return (
+        node in run.checkpoint.get("completed", [])
+        and node in recorded
+        and recorded[node] == decision.get("input")
+    )
+
+
 def _resolve_terminal(
     run: WorkflowRun,
     message: OutboxMessage,
@@ -216,6 +314,10 @@ def _resolve_terminal(
                 attempts=message.attempts,
                 exhausted=exhausted,
             )
+        elif expired and _reached_human_wait(run, message):
+            # The worker crashed after committing the wait but before ACK.
+            # Only close its delivery, leaving any queued approvals intact.
+            pass
         elif exhausted and (expired or error):
             failed = True
             reason = (

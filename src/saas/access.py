@@ -91,10 +91,10 @@ def require_workspace_role(workspace, user, action, *, allow_inactive=False):
     return membership
 
 
-def workspace_for_owner(owner_id, *, for_update=False):
+def workspace_for_owner(owner_id, *, for_update=False, nowait=False):
     query = Workspace.objects.select_related("owner")
     if for_update:
-        query = query.select_for_update(of=("self",))
+        query = query.select_for_update(of=("self",), nowait=nowait)
     return query.filter(owner_id=owner_id).first()
 
 
@@ -140,8 +140,8 @@ def require_workflow_actor(workflow, user, action="runs_execute"):
     return workspace
 
 
-def workspace_for_run(run, *, for_update=False):
-    workspace = workspace_for_owner(run.workflow.owner_id, for_update=for_update)
+def workspace_for_run(run, *, for_update=False, nowait=False):
+    workspace = workspace_for_owner(run.workflow.owner_id, for_update=for_update, nowait=nowait)
     if workspace is None:
         return None
     scope = SaasRunScope.objects.filter(run_id=run.pk).first()

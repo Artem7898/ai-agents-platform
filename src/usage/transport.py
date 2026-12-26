@@ -18,7 +18,12 @@ import httpx
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
 
 from src.core.privacy import minimize_model_parameters
-from src.usage.contracts import InvocationContext, Reservation, retryable_provider_code
+from src.usage.contracts import (
+    InvocationContext,
+    Reservation,
+    provider_quota_denied,
+    retryable_provider_code,
+)
 
 T = TypeVar("T")
 TOKEN_FIELDS = ("prompt_tokens", "completion_tokens", "total_tokens")
@@ -113,12 +118,7 @@ def _error_code(exc: BaseException) -> str:
     if isinstance(exc, (APIConnectionError, httpx.NetworkError)):
         return "connection_error"
     if isinstance(exc, APIStatusError):
-        if exc.status_code == 429 and getattr(exc, "code", None) in {
-            "insufficient_quota",
-            "billing_hard_limit_reached",
-            "billing_not_active",
-            "quota_exceeded",
-        }:
+        if exc.status_code == 429 and provider_quota_denied(exc.code, exc.type):
             return "provider_quota_exceeded"
         return f"http_{exc.status_code}"
     return "invalid_response" if isinstance(exc, ValueError) else "transport_error"

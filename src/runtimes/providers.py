@@ -18,6 +18,8 @@ import httpx
 from django.core.exceptions import ValidationError
 from pydantic import SecretStr
 
+from src.usage.contracts import provider_quota_denied
+
 from .policies import validate_runtime_endpoint
 from .secret_contracts import RuntimeConfigurationError, validate_secret_value
 
@@ -290,9 +292,7 @@ def _endpoint(provider_id: str, base_url: str) -> str:
 def _public_http_error(status: int, body: Any) -> ProviderRequestError:
     # Examine only known machine codes. Never return arbitrary text, headers,
     # request IDs, exception strings or a vendor-provided status description.
-    error = body.get("error", {}) if isinstance(body, dict) else {}
-    code = error.get("code") if isinstance(error, dict) else None
-    code = code if isinstance(code, str) else None
+    error = body.get("error", body) if isinstance(body, dict) else None
     if status == 401:
         return ProviderRequestError(
             "invalid_key", "The API key is invalid, expired, or revoked.", status_code=status
@@ -305,7 +305,8 @@ def _public_http_error(status: int, body: Any) -> ProviderRequestError:
         )
     if status == 402 or (
         status == 429
-        and code in {"insufficient_quota", "quota_exceeded", "billing_hard_limit_reached"}
+        and isinstance(error, dict)
+        and provider_quota_denied(error.get("code"), error.get("type"))
     ):
         return ProviderRequestError(
             "quota_exceeded",

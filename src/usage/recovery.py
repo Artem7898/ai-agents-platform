@@ -135,13 +135,15 @@ def reconcile_one(invocation_id: UUID, *, cutoff: datetime, apply: bool = False)
         },
         None,
     )
+    # A diagnostic failure after commit must not count as a rolled-back item.
     transaction.on_commit(
         lambda: log.info(
             "llm_reservation_recovered",
             invocation_id=str(item.pk),
             run_id=str(run.pk),
             action=action,
-        )
+        ),
+        robust=True,
     )
     return action
 

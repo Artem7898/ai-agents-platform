@@ -1,5 +1,6 @@
 """HR-03. Durable delivery, live authority, real accounting and synthetic HTTP."""
 
+import asyncio
 import json
 from datetime import timedelta
 from uuid import uuid4
@@ -228,6 +229,11 @@ async def test_r02_bounded_physical_requests_and_single_terminal_error(start, ht
     ("response", "code", "retryable"),
     [
         (failure(429), "http_429", True),
+        (
+            httpx.Response(429, json={"error": {"code": None, "type": "rate_limit_exceeded"}}),
+            "http_429",
+            True,
+        ),
         (failure(429, "insufficient_quota"), "provider_quota_exceeded", False),
         (failure(401), "http_401", False),
         (failure(403), "http_403", False),
@@ -252,6 +258,30 @@ async def test_r03_metered_classification(start, http, response, code, retryable
         assert run.status == "failed" and command.status == "completed"
         assert code in run.checkpoint["error"]
     assert PRIVATE not in command.last_error
+
+
+@pytest.mark.parametrize(
+    ("code", "error_type"),
+    [
+        (None, "insufficient_quota"),
+        ("rate_limit_exceeded", "billing_hard_limit_reached"),
+        ("billing_not_active", "rate_limit_exceeded"),
+        (["invalid"], "quota_exceeded"),
+    ],
+)
+async def test_r03_hard_429_denial_stops_local_and_durable_retries(start, http, code, error_type):
+    run = await start()
+    body = {"error": {"code": code, "type": error_type, "message": PRIVATE}}
+    route = http.post(MODEL).mock(return_value=httpx.Response(429, json=body))
+    for delay in (0, 2, 4):
+        http.advance(delay)
+        command = await work(run)
+    assert route.call_count == 1
+    assert (command.status, command.attempts, run.status) == ("completed", 1, "failed")
+    (row,) = await calls(run)
+    assert row.error_code == "provider_quota_exceeded"
+    assert row.reservation_active and row.total_tokens is None
+    assert PRIVATE not in json.dumps(run.checkpoint)
 
 
 @pytest.mark.parametrize("valid", [True, False])
@@ -471,10 +501,17 @@ async def test_r05_pending_batch_keeps_successes_keys_and_tool_budget(start, own
         (failure(502), "http_502"),
         (failure(503), "http_503"),
         (failure(504), "http_504"),
+        (httpx.Response(429), "http_429"),
         (failure(429, "rate_limit_exceeded"), "http_429"),
         (httpx.ConnectError(PRIVATE), "connection_error"),
         (httpx.ConnectTimeout(PRIVATE), "timeout"),
         (failure(429, "insufficient_quota"), None),
+        (
+            httpx.Response(
+                429, json={"error": {"code": "rate_limit_exceeded", "type": "insufficient_quota"}}
+            ),
+            None,
+        ),
         (failure(403), None),
         (failure(500), None),
         (httpx.Response(200, text="invalid"), None),
@@ -706,6 +743,60 @@ async def test_u02_successor_cannot_resend_unsettled_dispatch(start, http, sweep
     assert (window.used_calls, window.reserved_calls, window.reserved_tokens) == (1, 0, 20)
 
 
+@pytest.mark.parametrize("interrupt", ["shutdown", "heartbeat"])
+async def test_u02_successor_stops_after_cancellation_in_flight(start, http, settings, interrupt):
+    from src.usage.recovery import reconcile_batch
+
+    run = await start()
+    if interrupt == "heartbeat":
+        settings.OUTBOX_LEASE_SECONDS = 1.5
+    ttl = settings.OUTBOX_LEASE_SECONDS
+    accepted = asyncio.Event()
+    received = 0
+
+    async def provider(request):
+        nonlocal received
+        received += 1
+        if received == 1:
+            # The provider has the POST. Let renewal observe the expired lease
+            # or stop the worker while the response is still outstanding.
+            if interrupt == "heartbeat":
+                http.advance(ttl + 1)
+            accepted.set()
+            await asyncio.Event().wait()
+        return completion()
+
+    http.post(MODEL).mock(side_effect=provider)
+    async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+        first = group.create_task(work(run))
+        await accepted.wait()
+        if interrupt == "shutdown":
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+        else:
+            assert (await first).status == "processing"
+
+    (old,) = await calls(run)
+    assert old.dispatched_at and old.finished_at
+    assert (old.status, old.usage_status) == ("cancelled", "unknown")
+    assert old.reservation_active and old.total_tokens is None
+    http.advance(ttl + 61)
+    if interrupt == "heartbeat":
+        assert (await sync_to_async(reconcile_batch)(apply=True))["scanned"] == 0
+    successor = await work(run)
+    assert received == 1
+    assert (successor.status, successor.attempts) == ("completed", 2)
+    assert run.status == "failed" and "llm_dispatch_unresolved" in run.checkpoint["error"]
+    assert (await calls(run)) == [old]
+    window = await QuotaWindow.objects.aget()
+    assert (window.used_calls, window.reserved_tokens, window.used_tokens) == (
+        1,
+        old.reserved_tokens,
+        0,
+    )
+
+
 async def test_r07_search_lease_changes_while_resolving_credentials(start, http, monkeypatch):
     from src.agents import knowledge
 
@@ -775,3 +866,64 @@ async def test_r06_tool_database_error_after_acceptance_is_not_a_retry(start, ht
     assert (command.status, command.attempts, run.status) == ("completed", 1, "failed")
     assert "tool_outcome_unknown" in run.checkpoint["error"]
     assert PRIVATE not in json.dumps(run.checkpoint)
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+async def test_sibling_approval_cannot_drive_a_deferred_call(
+    owner, http, agent_factory, workflow_factory, recovers
+):
+    agent = await agent_factory(owner=owner, model_name="model")
+    workflow = await workflow_factory(
+        owner=owner,
+        nodes=[
+            {"id": "first", "kind": "hitl_approval"},
+            {"id": "other", "kind": "hitl_approval"},
+            {"id": "ask", "kind": "llm_call", "agent_id": str(agent.pk)},
+        ],
+        edges=[{"source": "first", "target": "ask"}],
+        limits={"max_output_tokens": 10},
+    )
+    run = await create_run(workflow.pk, {"prompt": "synthetic"}, owner)
+    responses = [failure() for _ in range(3 if recovers else 9)]
+    if recovers:
+        responses.append(completion())
+    route = http.post(MODEL).mock(side_effect=responses)
+    await work(run)
+    assert run.status == "waiting_human" and not route.called
+    for node in ("first", "other"):
+        await enqueue_resume(run.pk, {"node_id": node, "input": {"approved": True}}, owner)
+    first, other = [
+        m
+        async for m in run.commands.filter(topic="resume_workflow").order_by(
+            "available_at", "created_at", "pk"
+        )
+    ]
+    assert first.payload["human_input"]["node_id"] == "first"
+    await work(run)
+    await first.arefresh_from_db()
+    assert first.status == "pending" and first.last_error == "llm_http_503"
+    assert first.available_at == timezone.now() + timedelta(seconds=2)
+    await work(run)
+    await other.arefresh_from_db()
+    assert (route.call_count, other.attempts, other.status) == (3, 0, "pending")
+
+    http.advance(2)
+    await work(run)
+    await first.arefresh_from_db()
+    assert first.attempts == 2
+    if recovers:
+        assert run.status == "waiting_human" and route.call_count == 4
+        await work(run)
+        assert run.status == "completed" and route.call_count == 4
+        assert set(run.checkpoint["human_inputs"]) == {"first", "other"}
+        assert await run.event_records.filter(event_type="hitl_resumed").acount() == 2
+    else:
+        await work(run)
+        assert route.call_count == 6
+        http.advance(4)
+        await work(run)
+        await work(run)
+        assert run.status == "failed" and route.call_count == 9
+        assert await run.event_records.filter(event_type="hitl_resumed").acount() == 1
+    assert len(await calls(run)) == route.call_count
+    assert not await run.commands.filter(status__in=["pending", "processing"]).aexists()

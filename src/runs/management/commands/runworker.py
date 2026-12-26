@@ -24,7 +24,7 @@ async def executor_handler(topic: str, payload: dict[str, Any], execution_token:
     elif topic == "resume_workflow":
         from src.triage.access import authorize_queued_decision
 
-        if not await authorize_queued_decision(run_id, payload):
+        if not await authorize_queued_decision(run_id, payload, execution_token=execution_token):
             return
         await executor.resume(payload["human_input"])
     else:

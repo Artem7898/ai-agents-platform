@@ -5,7 +5,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Barrier
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 import pytest_asyncio
@@ -17,6 +17,7 @@ from django.utils import timezone
 
 from src.runs.models import OutboxMessage, RunEvent, WorkflowRun
 from src.runs.outbox import OutboxWorker, _claim, _finish, _heartbeat
+from src.usage.contracts import retryable_provider_code
 from src.workflows.models import Workflow
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -89,6 +90,41 @@ def test_expired_claim_can_be_recovered_without_losing_checkpoint(command):
     assert message.attempts == 2
     assert run.execution_token == message.execution_token
     assert run.checkpoint == {"context": {"kept": "after-crash"}}
+
+
+@pytest.mark.parametrize("applied", [False, True])
+def test_expired_resume_only_closes_an_already_applied_decision(command, applied):
+    run, message = command
+    decision = {"node_id": "first", "input": {"approved": True}}
+    message.topic = "resume_workflow"
+    message.payload["human_input"] = decision
+    message.save()
+    run.status = "waiting_human"
+    run.checkpoint = {"waiting": ["first", "other"]}
+    run.save()
+    token = _claim(1)[0].execution_token
+    if applied:
+        WorkflowRun.objects.filter(pk=run.pk).update(
+            checkpoint={
+                "completed": ["first"],
+                "waiting": ["other"],
+                "human_inputs": {"first": decision["input"]},
+            }
+        )
+    expire(run, message)
+    reclaimed = _claim(1)
+    message.refresh_from_db()
+    run.refresh_from_db()
+    assert run.status == "waiting_human"
+    assert not _finish(message.pk, token, None)
+    if applied:
+        assert not reclaimed
+        assert (message.status, message.attempts) == ("completed", 1)
+        assert message.execution_token is run.execution_token is None
+    else:
+        assert [item.pk for item in reclaimed] == [message.pk]
+        assert message.execution_token == run.execution_token != token
+        assert (message.status, message.attempts) == ("processing", 2)
 
 
 def test_old_worker_cannot_acknowledge_or_extend_successor_lease(command):
@@ -342,7 +378,7 @@ async def test_worker_handler_uses_run_id_token_and_routes_resume(
     executor.execute.assert_awaited_once_with()
     executor.resume.assert_awaited_once_with({"approved": True})
     authorize.assert_awaited_once_with(
-        run_id, {"run_id": str(run_id), "human_input": {"approved": True}}
+        run_id, {"run_id": str(run_id), "human_input": {"approved": True}}, execution_token=token
     )
     with pytest.raises(ValueError, match="Unknown"):
         await runworker.executor_handler("unknown_topic", {"run_id": str(run_id)}, token)
@@ -361,7 +397,7 @@ async def test_worker_handler_does_not_resume_when_live_authorization_is_revoked
     run_id, token = uuid.uuid4(), uuid.uuid4()
     payload = {"run_id": str(run_id), "human_input": {"node_id": "approval", "input": {}}}
     await runworker.executor_handler("resume_workflow", payload, token)
-    authorize.assert_awaited_once_with(run_id, payload)
+    authorize.assert_awaited_once_with(run_id, payload, execution_token=token)
     executor.execute.assert_not_awaited()
     executor.resume.assert_not_awaited()
 
@@ -597,3 +633,21 @@ def test_C07_cancel_during_backoff_drains_duplicates_without_execution(command):
     handler.assert_not_called()
     assert_terminal(run, message, "cancelled")
     assert_terminal(run, duplicate, "cancelled", 0)
+
+
+def test_R2_delay_is_capped_after_sixth_attempt(command, settings):
+    settings.OUTBOX_MAX_ATTEMPTS = 7
+    _, item = command
+    OutboxMessage.objects.filter(pk=item.pk).update(attempts=5)
+    now = timezone.now()
+    with patch("django.utils.timezone.now", return_value=now):
+        (claimed,) = _claim(1)
+        assert claimed.attempts == 6
+        assert _finish(claimed.pk, claimed.execution_token, "llm_timeout")
+    item.refresh_from_db()
+    assert item.available_at == now + timedelta(seconds=60)
+
+
+def test_R5_entire_5xx_family_including_upper_boundary():
+    assert all(retryable_provider_code(f"http_{code}") for code in range(500, 600))
+    assert not retryable_provider_code("http_600")

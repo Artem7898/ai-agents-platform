@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from src.runtimes.policies import canonicalize_endpoint
 from src.runtimes.secrets import credential_is_current, resolve_runtime_credential_async
+from src.usage.contracts import provider_quota_denied
 
 from .tool_access import authorize_tool_execution
 from .tool_context import ToolExecutionContext
@@ -55,7 +56,12 @@ async def _temporary_limit(response: httpx.Response, max_bytes: int) -> bool:
     if not isinstance(error, dict):
         return False
     details = error.get("error", error)
-    return isinstance(details, dict) and details.get("code") in (
+    if not isinstance(details, dict):
+        return False
+    code = details.get("code")
+    if provider_quota_denied(code, details.get("type")):
+        return False
+    return code in (
         "rate_limit_exceeded",
         "rate_limited",
         "too_many_requests",
