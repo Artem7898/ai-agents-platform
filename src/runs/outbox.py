@@ -31,7 +31,8 @@ def _lease_seconds() -> float:
 
 def _locked(queryset):
     if connection.features.has_select_for_update_skip_locked:
-        return queryset.select_for_update(skip_locked=True)
+        options = {"of": ("self",)} if connection.features.has_select_for_update_of else {}
+        return queryset.select_for_update(skip_locked=True, **options)
     return queryset.select_for_update()
 
 
@@ -46,25 +47,58 @@ def _claim(
     batch_size: int, run_ids: Collection[uuid.UUID | str] | None = None
 ) -> list[OutboxMessage]:
     scope = _run_scope(run_ids)
+    if batch_size < 1 or scope == ():
+        return []
     now = timezone.now()
+    query = OutboxMessage.objects.filter(
+        Q(status="pending", available_at__lte=now)
+        | Q(status="processing", lease_expires_at__lte=now)
+    ).exclude(run__status="waiting_access")
+    if scope is not None:
+        query = query.filter(run_id__in=scope)
+    # A keyset cursor advances past busy runs even if another worker keeps
+    # their commands eligible. Hold at most one candidate per transaction.
+    cursor = Q()
+    full = Q()
     claimed = []
-    with transaction.atomic():
-        query = OutboxMessage.objects.filter(
-            Q(status="pending", available_at__lte=now)
-            | Q(status="processing", lease_expires_at__lte=now)
-        ).exclude(run__status="waiting_access")
-        if scope is not None:
-            query = query.filter(run_id__in=scope)
-        messages = _locked(query.order_by("available_at", "created_at"))
-        # Do not pre-claim a batch: each command receives a full lease immediately
-        # before execution, rather than expiring while waiting behind another run.
-        for message in messages[: max(batch_size * 10, 100)]:
-            run = WorkflowRun.objects.select_for_update().get(pk=message.run_id)
-            if run.status == "waiting_access":
-                # Other queued human decisions remain durable while access is
-                # held; an explicit resume may release them after fresh checks.
+    while len(claimed) < batch_size:
+        candidates = query.filter(cursor)
+        if full:
+            # Defer similar ordinary work only for this poll. Keep cleanup,
+            # expired leases and different authorizations in the selection.
+            candidates = candidates.exclude(
+                full
+                & Q(
+                    status="pending",
+                    run__cancel_requested=False,
+                    attempts__lt=settings.OUTBOX_MAX_ATTEMPTS,
+                )
+                & ~Q(run__status__in=TERMINAL)
+            )
+        with transaction.atomic():
+            message = _locked(candidates.order_by("available_at", "created_at", "pk")).first()
+            if message is None:
+                break
+            cursor = (
+                Q(available_at__gt=message.available_at)
+                | Q(available_at=message.available_at, created_at__gt=message.created_at)
+                | Q(
+                    available_at=message.available_at,
+                    created_at=message.created_at,
+                    pk__gt=message.pk,
+                )
+            )
+            run = _locked(WorkflowRun.objects.filter(pk=message.run_id)).first()
+            if run is None or run.status == "waiting_access":
                 continue
+            message.run = run
             claimed_at = timezone.now()
+            if message.status == "pending" and message.available_at > claimed_at:
+                continue
+            if message.status == "processing" and (
+                not message.lease_expires_at or message.lease_expires_at > claimed_at
+            ):
+                continue
             if run.execution_token and run.lease_expires_at and run.lease_expires_at > claimed_at:
                 continue
             if _resolve_terminal(run, message, expired=True):
@@ -81,10 +115,24 @@ def _claim(
 
             try:
                 authorize_command_live(message, defer_legacy_review=True)
-                if workspace_for_run(run) is not None:
+                workspace = workspace_for_run(run)
+                if workspace is not None:
                     assert_owner_entitlement(run.billing_owner_id)
                 if not command_capacity_available(run, message):
-                    # Capacity is a queue condition, not an execution attempt.
+                    if workspace is not None:
+                        grant = message.saas_authorization
+                        full |= Q(
+                            run__saas_scope__workspace_id=workspace.pk,
+                            saas_authorization__workspace_id=workspace.pk,
+                            saas_authorization__actor_id=grant.actor_id,
+                            saas_authorization__action=grant.action,
+                            authorized_by_id=message.authorized_by_id,
+                        )
+                        log.info(
+                            "outbox_capacity_deferred",
+                            workspace_id=str(workspace.pk),
+                            attempts=message.attempts,
+                        )
                     continue
             except (TrialPolicyHold, PermissionDenied) as error:
                 hold_run(
@@ -129,8 +177,6 @@ def _claim(
             run.lease_expires_at = expiry
             run.save(update_fields=["execution_token", "lease_expires_at", "updated_at"])
             claimed.append(message)
-            if len(claimed) >= batch_size:
-                break
     return claimed
 
 

@@ -33,6 +33,10 @@ Keep `LLM_RECOVERY_ENABLED=false` during rollout. Run `python manage.py reconcil
 
 Set `LLM_RECOVERY_ENABLED=true` on one continuous `runworker` and restart. The defaults process up to 100 records at least 60 seconds old every 60 seconds. Monitor errors, unverifiable records and unknown costs before expanding. Set the flag back to false and restart to stop the job before rolling back workers. Leave the ledger intact. `runworker --once` never sweeps reservations.
 
+### Workspace capacity
+
+Workers visit ready messages in `available_at, created_at, pk` order. A full workspace defers matching pending work until the next poll. `outbox_capacity_deferred` reports that condition. Waiting costs no attempts. The worker still checks cancellations, terminal runs, expired leases, exhausted attempts and different authorizations. PostgreSQL skips locked messages and runs. The worker rechecks access and capacity under lock before every grant.
+
 ## Health and observability
 
 Use liveness to determine whether the process responds and readiness to determine whether it can serve work. A healthy web response does not establish that a worker is consuming messages.
