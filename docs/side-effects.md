@@ -142,6 +142,12 @@ uv run --frozen python manage.py reconcile_effects --batch-size 10 --poll-interv
 
 All processes must use the same application version and database. The payload is fixed before the first network request. Recovery uses the original key and message content.
 
+A pass considers operations due at its start in creation order, with the UUID breaking ties. On PostgreSQL, a coordinator that encounters a locked row or a stale version moves forward within the requested scope. A busy claim logs `external_operation_busy`. Each pass considers each ID at most once. The batch limit (1–100, default 5) counts processed operations. A skipped claim or an exhausted lookup budget leaves room for the next candidate. Up to 1,000 `--operation-id` values are accepted.
+
+A coordinator commits one lease before contacting the provider. Other operations remain available to other coordinators during that request. An expired dispatch goes through reconciliation in the same pass. Under the strict policy an inconclusive lookup keeps the operation in review. An operator cannot authorize a resend while acceptance remains possible.
+
+To roll back, stop the coordinators, return all processes to the previous release and restart the coordinators against the same ledger. Preserve the leases, attempt counters and provider binding. Reconcile uncertain deliveries before considering a retry.
+
 ## API and review screen
 
 Enabling the feature exposes these entry points.
