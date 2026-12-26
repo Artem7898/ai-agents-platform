@@ -12,10 +12,13 @@ from asgiref.sync import sync_to_async
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
 from django.db.models import F, Q
+from django.utils import timezone
 from pydantic import Field, StrictBool, field_validator
 
 from src.accounts.revocation import account_is_active
+from src.runs.exceptions import ExecutionLeaseLost
 from src.runs.models import OutboxMessage, RunEvent, WorkflowRun
+from src.runs.persistence import _assert_lease
 
 from .models import TriageAssignment, TriageMembership, TriageReviewDecision, TriageTeam
 from .schemas import StrictContract, TicketCategory
@@ -176,71 +179,102 @@ def record_review_revocation(run, decision):
     )
 
 
-@sync_to_async(thread_sensitive=True)
-def authorize_queued_decision(run_id, payload):
-    """A revoked queued decision is consumed without resuming or writing.
-
-    Historical commands keep their frozen input/schema; their owner still
-    has to be active. New team grants can only create audited commands.
-    """
+def check_queued_review(run, payload, command):
+    """Caller holds the run lock. Check the original reviewer even on a replacement delivery."""
     decision_id = payload.get("triage_decision_id")
+    if decision_id is None:
+        # Historical commands use the owner's authority and the frozen input.
+        issued_at = (
+            command.authorization_issued_at or command.created_at
+            if command is not None
+            else run.created_at
+        )
+        owner = run.workflow.owner
+        allowed = (
+            owner is not None
+            and run.billing_owner_id in {None, owner.pk}
+            and account_is_active(owner.pk, issued_at=issued_at)
+        )
+        return allowed, None
+    try:
+        identifier = uuid.UUID(str(decision_id))
+        decision = TriageReviewDecision.objects.select_related("actor").get(
+            pk=identifier, run_id=run.pk
+        )
+    except (ValueError, TriageReviewDecision.DoesNotExist):
+        raise ValueError("Invalid triage review authorization") from None
+    if decision.input_hash != _input_hash(payload.get("human_input")):
+        raise ValueError("Triage review input does not match its authorization")
+    issued_at = (
+        OutboxMessage.objects.filter(pk=decision.command_id)
+        .values_list("authorization_issued_at", flat=True)
+        .first()
+        or decision.created_at
+    )
+    try:
+        assignment = require_review_access(run, decision.actor, lock=True)
+        allowed = (
+            decision.owner_id == run.workflow.owner_id
+            and (assignment.pk if assignment is not None else None) == decision.assignment_id
+            and account_is_active(decision.actor_id, issued_at=issued_at)
+            and account_is_active(decision.owner_id, issued_at=issued_at)
+        )
+    except ObjectDoesNotExist:
+        allowed = False
+    return allowed, decision
+
+
+@sync_to_async(thread_sensitive=True)
+def authorize_queued_decision(run_id, payload, *, execution_token=None):
+    """Keep an unapplied review open. A suspended continuation needs a durable hold."""
+    from src.trials.services import hold_run
+
     with transaction.atomic():
         run = WorkflowRun.objects.select_for_update().select_related("workflow").get(pk=run_id)
-        if decision_id is None:
-            if not is_triage_run(run):
-                return True
-            owner = run.workflow.owner
-            command = (
-                OutboxMessage.objects.filter(run=run, execution_token=run.execution_token).first()
-                if run.execution_token is not None
-                else None
+        if payload.get("triage_decision_id") is None and not is_triage_run(run):
+            _assert_lease(run, execution_token)
+            return True
+
+        # All claim, heartbeat and finish writes serialize on the locked run.
+        # Locking the message here would invert their message -> run order.
+        command = None
+        if execution_token is not None:
+            command = OutboxMessage.objects.filter(
+                run=run,
+                status="processing",
+                topic="resume_workflow",
+                execution_token=execution_token,
+            ).first()
+        allowed, decision = check_queued_review(run, payload, command)
+        # Assignment and membership locks can outlive the lease.
+        _assert_lease(run, execution_token)
+        if execution_token is not None and (
+            command is None
+            or command.payload != payload
+            or not command.lease_expires_at
+            or command.lease_expires_at <= timezone.now()
+        ):
+            raise ExecutionLeaseLost("Review command no longer owns this delivery")
+        if allowed:
+            return True
+
+        if decision is None:
+            _review_event(
+                run,
+                "triage_review_revoked",
+                {"legacy_command": True, "reason": "owner_access_revoked"},
             )
-            issued_at = (
-                command.authorization_issued_at or command.created_at
-                if command is not None
-                else run.created_at
-            )
-            allowed = (
-                owner is not None
-                and run.billing_owner_id in {None, owner.pk}
-                and account_is_active(owner.pk, issued_at=issued_at)
-            )
-            if not allowed:
-                _review_event(
-                    run,
-                    "triage_review_revoked",
-                    {"legacy_command": True, "reason": "owner_access_revoked"},
-                )
-            return allowed
-        try:
-            identifier = uuid.UUID(str(decision_id))
-            decision = TriageReviewDecision.objects.select_related("actor").get(
-                pk=identifier, run_id=run.pk
-            )
-        except (ValueError, TriageReviewDecision.DoesNotExist):
-            raise ValueError("Invalid triage review authorization") from None
-        if decision.input_hash != _input_hash(payload.get("human_input")):
-            raise ValueError("Triage review input does not match its authorization")
-        issued_at = (
-            OutboxMessage.objects.filter(pk=decision.command_id)
-            .values_list("authorization_issued_at", flat=True)
-            .first()
-            or decision.created_at
-        )
-        allowed = True
-        try:
-            assignment = require_review_access(run, decision.actor, lock=True)
-            allowed = (
-                decision.owner_id == run.workflow.owner_id
-                and (assignment.pk if assignment is not None else None) == decision.assignment_id
-                and account_is_active(decision.actor_id, issued_at=issued_at)
-                and account_is_active(decision.owner_id, issued_at=issued_at)
-            )
-        except ObjectDoesNotExist:
-            allowed = False
-        if not allowed:
+        else:
             record_review_revocation(run, decision)
-        return allowed
+        # If the decision has already committed, consuming the retry would
+        # strand a running workflow. The outbox resolves a requested cancellation.
+        if (
+            run.status in {"running", "pending"}
+            and not run.cancel_requested
+            and command is not None
+        ):
+            hold_run(run, "triage_review_revoked", command=command)
+        return False
 
 
 def _review_event(run, event_type, payload):

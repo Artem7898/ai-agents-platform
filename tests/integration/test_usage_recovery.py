@@ -11,6 +11,7 @@ from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
 from threading import Barrier, Event, Thread
+from unittest.mock import Mock, patch
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -362,6 +363,28 @@ def test_u03_successor_and_completed_rows_are_untouched(leased):
     assert balances() == (1, 1, 40, 0)
 
 
+@pytest.mark.parametrize("not_sent", [False, True])
+def test_u03_cancelled_dispatch_without_error_code_blocks_until_reconciled(leased, not_sent):
+    pk = reserve(leased)
+    async_to_sync(services.mark_dispatched)(pk, leased.execution_token)
+    async_to_sync(services.finalize)(pk, status="cancelled", execution_token=leased.execution_token)
+    # Existing cancellations may have a finish time and no diagnostic code.
+    previous = LLMInvocation.objects.get(pk=pk)
+    assert previous.finished_at and previous.error_code is None
+    leased.execution_token = uuid4()
+    leased.save(update_fields=["execution_token"])
+    with pytest.raises(ValueError, match="llm_dispatch_unresolved"):
+        reserve(leased)
+    assert balances() == (0, 1, 20, 0)
+    assert LLMInvocation.objects.count() == 1
+
+    evidence = {"not_sent": True} if not_sent else {"total_tokens": 7}
+    for _ in range(2):
+        async_to_sync(services.reconcile)(pk, **evidence)
+    assert balances() == ((0, 0, 0, 0) if not_sent else (0, 1, 0, 7))
+    assert LLMInvocation.objects.get(pk=reserve(leased)).attempt == 2
+
+
 def test_u04_two_sweepers(leased, monkeypatch):
     reserve(leased)
     expire(leased)
@@ -513,6 +536,25 @@ def test_u08_failed_event_rolls_back_only_one_item(leased, monkeypatch, capsys):
     assert RunEvent.objects.filter(payload__source="auto").count() == 2
 
 
+def test_u08_failed_post_commit_log_keeps_committed_results(leased, monkeypatch):
+    unsent, sent = reserve(leased), reserve(leased)
+    async_to_sync(services.mark_dispatched)(sent, leased.execution_token)
+    expire(leased)
+    logger = Mock()
+    logger.info.side_effect = OSError("synthetic logging failure")
+    monkeypatch.setattr(recovery, "log", logger)
+
+    summary = sweep()
+    assert logger.info.call_count == 2
+    logger.error.assert_not_called()
+    assert (summary["released"], summary["marked_unknown"], summary["errors"]) == (1, 1, 0)
+    assert LLMInvocation.objects.get(pk=unsent).status == "cancelled"
+    assert LLMInvocation.objects.get(pk=sent).status == "unknown"
+    assert balances() == (0, 1, 20, 0)
+    assert sweep()["scanned"] == 0
+    assert RunEvent.objects.filter(run=leased, payload__source="auto").count() == 2
+
+
 @pytest.mark.parametrize("once", [False, True], ids=["disabled", "once"])
 def test_u08_no_global_sweep(leased, settings, monkeypatch, once):
     settings.LLM_RECOVERY_ENABLED = once
@@ -630,3 +672,14 @@ call_command("runworker","--poll-interval","60")
                 child.wait(timeout=5)
     assert balances() == (0, 0, 0, 0)
     assert RunEvent.objects.filter(payload__source="auto").count() == 1
+
+
+def test_U1_equal_lease_is_expired(leased):
+    reserve(leased)
+    with patch("django.utils.timezone.now", return_value=leased.lease_expires_at):
+        summary = recovery.reconcile_batch(min_age_seconds=0)
+    assert summary["would_release"] == 1 and summary["skipped_active"] == 0
+
+
+def test_U10_largest_reservation_page_is_valid():
+    assert recovery.reconcile_batch(limit=1000)["scanned"] == 0

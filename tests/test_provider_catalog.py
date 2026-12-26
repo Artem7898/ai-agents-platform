@@ -355,12 +355,19 @@ async def test_errors_never_echo_vendor_bodies_or_keys(status, code, respx_mock)
     assert KEY not in str(caught.value) and KEY not in repr(caught.value.__dict__)
 
 
+@pytest.mark.parametrize(
+    "details",
+    [
+        {"code": "insufficient_quota"},
+        {"code": None, "type": "billing_not_active"},
+        {"code": "rate_limit_exceeded", "type": "quota_exceeded"},
+        {"code": "billing_hard_limit_reached", "type": "rate_limit_exceeded"},
+    ],
+)
 @pytest.mark.asyncio
-async def test_explicit_quota_error_is_distinguished_from_rate_limiting(respx_mock):
+async def test_explicit_quota_error_is_distinguished_from_rate_limiting(respx_mock, details):
     respx_mock.get(BASE + "/models").mock(
-        return_value=httpx.Response(
-            429, json={"error": {"code": "insufficient_quota", "message": KEY}}
-        )
+        return_value=httpx.Response(429, json={"error": {**details, "message": KEY}})
     )
     with pytest.raises(ProviderRequestError) as caught:
         await discover_models("openai", BASE, KEY)

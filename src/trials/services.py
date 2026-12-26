@@ -288,6 +288,60 @@ def command_capacity_available(run, command):
     )
 
 
+def _settle_held_command(run, command_id):
+    """Reproduce a missed access-hold ACK before replacing its exact delivery."""
+    from src.runs.models import OutboxMessage
+
+    # The caller owns the run lock. A heartbeat or ACK may already own the
+    # message and be waiting on this run, so never wait in the reverse order.
+    query = OutboxMessage.objects.filter(run=run, pk=command_id)
+    command = query.select_for_update(skip_locked=True).first()
+    if command is None:
+        if query.exists():
+            raise TrialPolicyHold("run_command_still_finishing")
+        raise TrialPolicyHold("run_command_required")
+    if command.status == "completed":
+        if (
+            run.execution_token
+            or run.lease_expires_at
+            or command.execution_token
+            or command.lease_expires_at
+        ):
+            raise TrialPolicyHold("run_hold_command_mismatch")
+        return command
+
+    if (
+        command.status != "processing"
+        or not command.execution_token
+        or command.execution_token != run.execution_token
+        or not command.lease_expires_at
+        or not run.lease_expires_at
+    ):
+        raise TrialPolicyHold("run_hold_command_mismatch")
+    now = timezone.now()
+    if command.lease_expires_at > now or run.lease_expires_at > now:
+        raise TrialPolicyHold("run_command_still_finishing")
+
+    # Match the normal waiting_access ACK. Only this held attempt is free.
+    command.status = "completed"
+    command.attempts = max(0, command.attempts - 1)
+    command.last_error = ""
+    command.execution_token = command.lease_expires_at = None
+    command.save(
+        update_fields=[
+            "status",
+            "attempts",
+            "last_error",
+            "execution_token",
+            "lease_expires_at",
+            "updated_at",
+        ]
+    )
+    run.execution_token = run.lease_expires_at = None
+    run.save(update_fields=["execution_token", "lease_expires_at", "updated_at"])
+    return command
+
+
 @transaction.atomic
 def resume_access_sync(run_id, user, *, idempotency_key=None):
     from src.accounts.revocation import AccountAccessRevoked, lock_active_accounts
@@ -339,17 +393,27 @@ def resume_access_sync(run_id, user, *, idempotency_key=None):
         command_id = uuid.UUID(str(held.payload["held_command_id"]))
     except (KeyError, TypeError, ValueError, AttributeError):
         raise TrialPolicyHold("run_hold_command_required") from None
-    previous = OutboxMessage.objects.filter(run=run, pk=command_id).first()
-    if previous is None:
-        raise TrialPolicyHold("run_command_required")
+    previous = _settle_held_command(run, command_id)
     payload = dict(previous.payload)
     topic = previous.topic
     waiting = run.checkpoint.get("waiting", [])
-    if topic == "resume_workflow" and payload.get("human_input", {}).get("node_id") not in waiting:
-        topic = "run_workflow"
-        payload = {"run_id": str(run.pk)}
+    waiting_for_input = (
+        topic == "resume_workflow" and payload.get("human_input", {}).get("node_id") in waiting
+    )
+    if topic == "resume_workflow" and not waiting_for_input:
+        from src.triage.access import check_queued_review, is_triage_run
+
+        if is_triage_run(run):
+            # Keep the audited decision for the worker's live review check.
+            # The executor recognizes an already committed decision on resume.
+            allowed, _ = check_queued_review(run, payload, previous)
+            if not allowed:
+                raise TrialPolicyHold("triage_review_revoked")
+        else:
+            topic = "run_workflow"
+            payload = {"run_id": str(run.pk)}
     digest = hashlib.sha256(str(idempotency_key or uuid.uuid4()).encode()).hexdigest()
-    if topic == "resume_workflow":
+    if waiting_for_input:
         from src.saas.models import SaasCommandAuthorization
         from src.triage.access import record_review_revocation
         from src.triage.models import TriageReviewDecision
@@ -383,7 +447,7 @@ def resume_access_sync(run_id, user, *, idempotency_key=None):
         dedupe_key=f"access:{run.pk}:{digest}"[:128],
     )
     record_command_authorization(command, user, action="runs_resume")
-    run.status = "waiting_human" if topic == "resume_workflow" else "pending"
+    run.status = "waiting_human" if waiting_for_input else "pending"
     run.save(update_fields=["status", "updated_at"])
     _append_status(run, run.status, reason="access_restored", run_id=str(run.pk))
     return run

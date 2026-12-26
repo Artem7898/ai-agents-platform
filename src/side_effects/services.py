@@ -225,6 +225,18 @@ def _locked_operation(operation_id, *, reviewer_id=None, nowait=False):
     return operation, run, workspace
 
 
+def _locked_observation(operation_id, if_available: ClaimGuard | None) -> ExternalOperation:
+    if if_available is None:
+        return ExternalOperation.objects.select_for_update().get(pk=operation_id)
+    # Expiring and reclaiming an operation writes two versions in one transaction.
+    # PostgreSQL can recheck the run FK at COMMIT. Take the usual ordered locks
+    # with NOWAIT up front, without requiring send authority for a lookup.
+    operation, _, _ = _locked_operation(operation_id, nowait=True)
+    if not if_available(operation):
+        raise StateConflict()
+    return operation
+
+
 def _dispatch_access_denial(operation, run, workspace, *, authorization_time=None):
     """New effects need live access; observations and settlement never call this."""
     from django.core.exceptions import PermissionDenied as WorkspacePermissionDenied
@@ -447,11 +459,7 @@ def hold_for_provider_change(
     """Configuration rebinding cannot turn a different provider's absence into proof."""
     _enabled()
     with transaction.atomic():
-        operation = ExternalOperation.objects.select_for_update(
-            nowait=if_available is not None
-        ).get(pk=operation_id)
-        if if_available is not None and not if_available(operation):
-            raise StateConflict()
+        operation = _locked_observation(operation_id, if_available)
         now = timezone.now()
         if operation.state == OperationState.ACCEPTED:
             return operation
@@ -818,11 +826,7 @@ def claim_reconciliation(
 ) -> ReconciliationClaim | None:
     _enabled()
     with transaction.atomic():
-        operation = ExternalOperation.objects.select_for_update(
-            nowait=if_available is not None
-        ).get(pk=operation_id)
-        if if_available is not None and not if_available(operation):
-            raise StateConflict()
+        operation = _locked_observation(operation_id, if_available)
         now = timezone.now()
         _expire(operation, now)
         if operation.state not in {
@@ -935,10 +939,16 @@ def _retry_safe(operation: ExternalOperation, now: datetime) -> bool:
     )
 
 
-def prepare_authorized_retry(operation_id) -> ExternalOperation:
+def prepare_authorized_retry(
+    operation_id, *, if_available: ClaimGuard | None = None
+) -> ExternalOperation:
     _enabled()
     with transaction.atomic():
-        operation = ExternalOperation.objects.select_for_update().get(pk=operation_id)
+        operation = ExternalOperation.objects.select_for_update(
+            nowait=if_available is not None
+        ).get(pk=operation_id)
+        if if_available is not None and not if_available(operation):
+            raise StateConflict()
         if (
             operation.state == OperationState.ACCEPTED
             or operation.pending_decision_id is None

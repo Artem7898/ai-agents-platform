@@ -9,7 +9,7 @@ from uuid import UUID
 
 from asgiref.sync import sync_to_async
 from django.db import transaction
-from django.db.models import BigIntegerField, Case, F, Max, Sum, Value, When
+from django.db.models import BigIntegerField, Case, F, Max, Q, Sum, Value, When
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
@@ -332,16 +332,19 @@ def reserve(
         from src.runtimes.access import authorize_invocation_runtime
 
         authorize_invocation_runtime(run, context.node_id, runtime_id, model_name)
-        # The previous owner may have died anywhere between dispatch and
-        # settlement. An expired lease cannot establish non-delivery. Check
-        # the same logical call under the run lock, including before recovery
-        # has marked it unknown. Finalized failures retain their retry policy.
+        # Shutdown or heartbeat loss can finalize a cancelled HTTP task after
+        # the provider received it. Its active hold still fences successors,
+        # including for older rows without an error code. A confirmed non-send
+        # or settlement clears that hold. Finalized transient failures can retry.
         logical = LLMInvocation.objects.filter(
             run=run, node_id=context.node_id, logical_call=context.logical_call
         )
         if (
             context.execution_token is not None
-            and logical.filter(dispatched_at__isnull=False, finished_at__isnull=True)
+            and logical.filter(
+                Q(finished_at__isnull=True) | Q(status="cancelled", reservation_active=True),
+                dispatched_at__isnull=False,
+            )
             .exclude(execution_token=context.execution_token)
             .exists()
         ):

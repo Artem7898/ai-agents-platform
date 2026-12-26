@@ -3,7 +3,8 @@
 import asyncio
 from datetime import timedelta
 from threading import Event
-from unittest.mock import Mock
+from time import monotonic
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 import pytest
@@ -13,7 +14,7 @@ from django.contrib.auth import get_user_model
 from django.db import OperationalError, connection, connections, transaction
 from django.utils import timezone
 
-from src.runs import outbox
+from src.runs import heartbeat, outbox
 from src.runs.models import OutboxMessage, WorkflowRun
 from src.workflows.models import Workflow
 
@@ -298,3 +299,29 @@ async def test_H05_renewal_connections_close_after_repeated_workers(message, mon
         assert len(handles) == index + 1
         assert all(handle.closed for handle in handles)
     assert await OutboxMessage.objects.filter(status="completed", attempts=1).acount() == 3
+
+
+def test_H2_database_deadlock_is_transient():
+    error = OperationalError("synthetic")
+    error.sqlstate = "40P01"
+    assert heartbeat._transient(error)
+
+
+def test_H3_cancelled_renewal_cannot_write_before_deadline():
+    cancelled = Event()
+    token = heartbeat._window.set((cancelled, monotonic() + 100))
+    try:
+        heartbeat.check_window()
+        cancelled.set()
+        with pytest.raises(TimeoutError, match="renewal_window_closed"):
+            heartbeat.check_window()
+    finally:
+        heartbeat._window.reset(token)
+
+
+async def test_H5_first_poll_occurs_at_one_third_of_ttl():
+    expires = timezone.now() + timedelta(seconds=600)
+    stop = asyncio.Event()
+    with patch.object(heartbeat, "_stopped", new=AsyncMock(return_value=True)) as wait:
+        assert await heartbeat.pulse(uuid4(), uuid4(), expires, 600, stop, lambda *_: True)
+    wait.assert_awaited_once_with(stop, 200.0)

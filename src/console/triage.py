@@ -20,7 +20,12 @@ from src.runs.models import OutboxMessage, RunEvent, WorkflowRun
 from src.runs.schemas import EventType
 from src.runs.services import enqueue_resume
 from src.saas.access import authorize_run_actor, resolve_workspace, workspace_for_run
-from src.triage.access import MANUAL_HANDOFF_EVENT, record_manual_handoff, visible_run_ids
+from src.triage.access import (
+    MANUAL_HANDOFF_EVENT,
+    _input_hash,
+    record_manual_handoff,
+    visible_run_ids,
+)
 from src.triage.models import TriageReceipt, TriageReviewDecision
 from src.triage.qualification import pilot_creation_commands
 from src.triage.schemas import CATEGORIES, ConfirmedCategoryV1, TicketClassificationV1
@@ -227,8 +232,24 @@ def _pending_approvals(runs):
     return pending
 
 
+def _decision_applied(run, decision):
+    checkpoint = _checkpoint(run)
+    completed = checkpoint.get("completed")
+    inputs = checkpoint.get("human_inputs")
+    if (
+        not isinstance(completed, list)
+        or decision.node_id not in completed
+        or not isinstance(inputs, dict)
+        or decision.node_id not in inputs
+    ):
+        return False
+    envelope = {"node_id": decision.node_id, "input": inputs[decision.node_id]}
+    return decision.input_hash == _input_hash(envelope)
+
+
 def _decision_actors(runs):
-    ids = [run.pk for run in runs]
+    by_id = {run.pk: run for run in runs}
+    ids = list(by_id)
     last_revocation = (
         RunEvent.objects.filter(run_id=OuterRef("run_id"), event_type="triage_review_revoked")
         .order_by("-sequence")
@@ -252,7 +273,10 @@ def _decision_actors(runs):
             "username": decision.actor.get_username(),
             "submitted_at": decision.created_at.isoformat(),
             "decision_id": str(decision.pk),
-            "revoked": str(decision.pk) in revoked_ids,
+            # Losing access during a continuation pauses the run. The console
+            # should only ask for a new decision if the original was never applied.
+            "revoked": str(decision.pk) in revoked_ids
+            and not _decision_applied(by_id[decision.run_id], decision),
         }
         for decision in decisions
     }
