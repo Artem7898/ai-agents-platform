@@ -21,6 +21,8 @@ class TransitionReason(models.TextChoices):
         "Intent owner authorization changed",
     )
     DISPATCH_BUDGET_EXHAUSTED = "dispatch_budget_exhausted", "Dispatch budget exhausted"
+    REVOCATION_REQUESTED = "revocation_requested", "Approval revocation recorded"
+    DISPATCH_AUTHORIZED = "dispatch_authorized", "Local dispatch authorized"
     DISPATCH_CLAIMED = "dispatch_claimed", "Dispatch claimed"
     DISPATCH_GUARD_DENIED = "dispatch_guard_denied", "Final dispatch guard denied request"
     DISPATCH_OBSERVED = "dispatch_observed", "Dispatch result observed"
@@ -95,6 +97,7 @@ class OperationQuerySet(models.QuerySet):
         "payload_hash",
         "policy",
         "supports_idempotent_dispatch",
+        "requires_initial_approval",
         "idempotency_window_seconds",
         "provider_binding_hash",
     }
@@ -130,6 +133,10 @@ class ExternalOperation(models.Model):
         owner_id: int
         run_id: uuid.UUID
         pending_decision_id: uuid.UUID | None
+        current_approval_id: uuid.UUID | None
+        attempts: models.Manager["ExternalAttempt"]
+        transitions: models.Manager["OperationTransition"]
+        revocations: models.Manager["ApprovalRevocation"]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
@@ -166,6 +173,15 @@ class ExternalOperation(models.Model):
     lease_token = models.UUIDField(null=True, blank=True)
     lease_expires_at = models.DateTimeField(null=True, blank=True)
     next_reconcile_at = models.DateTimeField(null=True, blank=True)
+    requires_initial_approval = models.BooleanField(default=False)
+    # Unlike pending_decision, this pointer survives use and read-only lookups.
+    current_approval = models.ForeignKey(
+        "side_effects.HumanDecision",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="approved_operations",
+    )
     pending_decision = models.ForeignKey(
         "side_effects.HumanDecision",
         null=True,
@@ -228,7 +244,10 @@ class ExternalAttempt(models.Model):
     )
     attempt_no = models.PositiveIntegerField()
     worker_token = models.UUIDField()
+    # Legacy sent_at is the insertion time, never proof of network activity.
     sent_at = models.DateTimeField(auto_now_add=True)
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    dispatch_authorized_at = models.DateTimeField(null=True, blank=True)
     response_at = models.DateTimeField(null=True, blank=True)
     transport_outcome = models.CharField(max_length=32, default="pending")
     provider_reference = models.CharField(max_length=128, null=True, blank=True)
@@ -307,6 +326,51 @@ class HumanDecision(AppendOnlyModel):
         ordering = ["created_at", "id"]
 
 
+class ApprovalRevocation(AppendOnlyModel):
+    """One local withdrawal per grant. Provider observations are independent."""
+
+    if TYPE_CHECKING:
+        operation_id: uuid.UUID
+        approval_id: uuid.UUID
+        attempt_id: uuid.UUID | None
+        actor_id: int
+
+    class Reason(models.TextChoices):
+        CHANGED_MIND = "changed_mind"
+        INCORRECT_CONTENT = "incorrect_content"
+        INCORRECT_RECIPIENT = "incorrect_recipient"
+        OTHER = "other"
+
+    class Effect(models.TextChoices):
+        BLOCKED = "blocked_before_dispatch"
+        DISPATCHED = "revoked_after_dispatch"
+        ACCEPTED = "already_accepted"
+        UNCERTAIN = "prior_outcome_uncertain"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    operation = models.ForeignKey(
+        ExternalOperation, on_delete=models.PROTECT, related_name="revocations"
+    )
+    approval = models.OneToOneField(
+        HumanDecision, on_delete=models.PROTECT, related_name="revocation"
+    )
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    requested_at = models.DateTimeField(default=timezone.now, editable=False)
+    reason_code = models.CharField(max_length=32, choices=Reason.choices)
+    attempt = models.ForeignKey(ExternalAttempt, on_delete=models.PROTECT, null=True, blank=True)
+    phase_at_request = models.CharField(max_length=32)
+    local_effect = models.CharField(max_length=32, choices=Effect.choices)
+    state_version = models.PositiveIntegerField()
+
+    class Meta:
+        ordering = ["state_version"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["operation", "state_version"], name="effects_unique_revocation_version"
+            )
+        ]
+
+
 class OperationTransition(AppendOnlyModel):
     """Versioned local history, not independent proof of provider delivery.
 
@@ -330,6 +394,7 @@ class OperationTransition(AppendOnlyModel):
     payload_hash = models.CharField(max_length=64)
     provider_binding_hash = models.CharField(max_length=64)
     provider_reference = models.CharField(max_length=128, null=True, blank=True)
+    attempt_id = models.UUIDField(null=True, blank=True)
     evidence_id = models.UUIDField(null=True, blank=True)
     decision_id = models.UUIDField(null=True, blank=True)
     created_at = models.DateTimeField(default=timezone.now, editable=False)

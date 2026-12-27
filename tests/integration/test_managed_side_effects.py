@@ -30,6 +30,7 @@ from src.side_effects.models import ExternalOperation, ExternalOperationAuthorit
 from src.side_effects.providers.base import Finding, ReconciliationFinding
 from src.trials.models import TrialGrant
 from src.workflows.models import Workflow
+from tests.integration.test_side_effect_services import begin_reviewed_dispatch
 
 pytestmark = pytest.mark.django_db(transaction=True)
 API = "/api/v1/external-operations/"
@@ -263,7 +264,7 @@ def test_final_guard_denial_preserves_budget_and_restored_paid_retry_keeps_same_
     paid_access(case)
     retry = restore_retry(case)
     assert retry.intent_key == first.intent_key
-    assert services.is_dispatch_current(case.operation.pk, retry.token)
+    assert begin_reviewed_dispatch(retry)
     services.complete_attempt(case.operation.pk, retry.token, accepted())
     case.operation.refresh_from_db()
     assert case.operation.state == "accepted" and case.operation.attempt_count == 2
@@ -303,7 +304,7 @@ def test_access_held_first_send_can_be_restored_through_owner_review_with_fresh_
     retry_option = next(row for row in review_options(case.operation) if row["value"] == "retry")
     assert retry_option["enabled"] and case.operation.attempt_count == 0
     claim = restore_retry(case)
-    assert services.is_dispatch_current(case.operation.pk, claim.token)
+    assert begin_reviewed_dispatch(claim)
     services.complete_attempt(case.operation.pk, claim.token, accepted())
     case.operation.refresh_from_db()
     assert case.operation.state == "accepted"

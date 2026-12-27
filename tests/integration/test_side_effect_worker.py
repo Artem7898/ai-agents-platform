@@ -219,6 +219,11 @@ async def test_late_acceptance_before_final_guard_prevents_an_extra_send(
     await process_operation(operation.pk, adapter=transport)
     await operation.arefresh_from_db()
     assert operation.state == "accepted"
+    original_attempt = await operation.attempts.aget(attempt_no=1)
+    retry = await operation.attempts.aget(attempt_no=2)
+    assert original_attempt.transport_outcome == "unknown"
+    assert (retry.transport_outcome, retry.error_kind) == ("not_sent", "late_acceptance")
+    assert retry.dispatch_authorized_at is None and operation.lease_token is None
     assert calls == ["/send", "/reconcile"]
 
 
@@ -243,7 +248,7 @@ async def test_acceptance_after_final_local_guard_needs_provider_idempotency(
     transport = adapter(handler)
     await process_operation(operation.pk, adapter=transport)
     await authorize(operation)
-    original = services.is_dispatch_current
+    original = services.begin_dispatch
 
     def receipt_after_guard(*args, **kwargs):
         current = original(*args, **kwargs)
@@ -260,8 +265,9 @@ async def test_acceptance_after_final_local_guard_needs_provider_idempotency(
             )
         return current
 
-    monkeypatch.setattr(services, "is_dispatch_current", receipt_after_guard)
+    monkeypatch.setattr(services, "begin_dispatch", receipt_after_guard)
     await process_operation(operation.pk, adapter=transport)
+    assert await operation.evidence.filter(source="provider", finding="accepted").acount() == 1
     await operation.arefresh_from_db()
     assert operation.state == "accepted"
     # The local guard cannot erase the distributed race. The second request

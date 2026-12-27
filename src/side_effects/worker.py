@@ -13,8 +13,8 @@ from contextlib import suppress
 import structlog
 from asgiref.sync import sync_to_async
 from django.conf import settings
-from django.db import OperationalError
-from django.db.models import Q
+from django.db import OperationalError, connection
+from django.db.models import F, Q
 from django.utils import timezone
 
 from . import services
@@ -50,13 +50,38 @@ def _snapshot(operation_id):
 
 
 def _due_query(scope, now):
+    # Cancelled send grants cannot consume a batch slot. Read-only lookup
+    # work and expired leases remain eligible even after a withdrawal.
+    valid_grant = Q(
+        pending_decision_id=F("current_approval_id"),
+        pending_decision__operation_id=F("pk"),
+        pending_decision__result="queued",
+        pending_decision__request_id=None,
+        pending_decision__revocation__isnull=True,
+    )
+    initial = Q(state=OperationState.INTENT_RECORDED) & (
+        Q(
+            requires_initial_approval=False,
+            attempt_count=0,
+            pending_decision_id=None,
+            current_approval_id=None,
+        )
+        | (valid_grant & Q(pending_decision__decision="approve"))
+    )
     query = ExternalOperation.objects.filter(
-        Q(state=OperationState.INTENT_RECORDED)
+        initial
         | Q(
-            state__in=[OperationState.DISPATCHING, OperationState.RECONCILING],
+            state__in=[
+                OperationState.CLAIMED,
+                OperationState.DISPATCHING,
+                OperationState.RECONCILING,
+            ],
             lease_expires_at__lte=now,
         )
-        | Q(state=OperationState.RETRY_AUTHORIZED)
+        | (
+            Q(state=OperationState.RETRY_AUTHORIZED, pending_decision__decision="retry")
+            & valid_grant
+        )
         | Q(
             state__in=[OperationState.OUTCOME_UNKNOWN, OperationState.REVIEW_REQUIRED],
             next_reconcile_at__lte=now,
@@ -147,11 +172,22 @@ async def _dispatch(claim: services.DispatchClaim, adapter: ProviderAdapter) -> 
         # A process-local configuration change cannot repoint an existing
         # intent. Leave the claim to expire; its replacement will hold it.
         return
-    if not await sync_to_async(services.is_dispatch_current, thread_sensitive=True)(
-        claim.operation_id, claim.token
-    ):
-        return
     payload = services.canonical_payload_bytes(claim.payload)
+    if claim.approval_id:
+        allowed = await sync_to_async(services.begin_dispatch, thread_sensitive=True)(
+            claim.operation_id,
+            claim.attempt_id,
+            claim.token,
+            payload=payload,
+            intent_key=claim.intent_key,
+            provider_binding_hash=adapter.binding_hash,
+        )
+    else:
+        allowed = await sync_to_async(services.is_dispatch_current, thread_sensitive=True)(
+            claim.operation_id, claim.token
+        )
+    if not allowed:
+        return
     result = await _leased_observation(
         claim, lambda: adapter.send(intent_key=claim.intent_key, payload=payload)
     )
@@ -183,10 +219,18 @@ async def process_operation(
     return await _process(snapshot, adapter=adapter)
 
 
+def _worker_claim(claim_fn, operation_id, guard):
+    # async_to_sync can return here on a caller's thread with an open atomic
+    # block. Neither dispatch nor a provider lookup may inherit that block.
+    if not connection.get_autocommit():
+        raise RuntimeError("Worker claims must commit before contacting the provider")
+    return claim_fn(operation_id, if_available=guard)
+
+
 async def _try_claim(claim_fn, operation_id, guard: services.ClaimGuard | None):
     try:
-        return await sync_to_async(claim_fn, thread_sensitive=True)(
-            operation_id, if_available=guard
+        return await sync_to_async(_worker_claim, thread_sensitive=True)(
+            claim_fn, operation_id, guard
         )
     except (services.StateConflict, ExternalOperation.DoesNotExist):
         if guard is None:

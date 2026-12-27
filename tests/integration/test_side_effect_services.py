@@ -106,6 +106,18 @@ def decision(operation, owner, action="retry"):
     )
 
 
+def begin_reviewed_dispatch(claim):
+    """Simulate the worker's final authorization, including the exact bytes it will send."""
+    return services.begin_dispatch(
+        claim.operation_id,
+        claim.attempt_id,
+        claim.token,
+        payload=services.canonical_payload_bytes(claim.payload),
+        intent_key=claim.intent_key,
+        provider_binding_hash=claim.provider_binding_hash,
+    )
+
+
 def reconciled(operation, finding):
     claim = services.claim_reconciliation(operation.pk)
     assert claim is not None
@@ -308,9 +320,11 @@ def test_late_receipt_invalidates_prepared_retry_and_final_guard(setup):
     reconciled(operation, rejected())
     services.prepare_authorized_retry(operation.pk)
     retry = services.claim_dispatch(operation.pk)
-    assert services.is_dispatch_current(operation.pk, retry.token)
+    assert begin_reviewed_dispatch(retry)
     services.record_evidence(operation.pk, accepted(), source="webhook")
-    assert not services.is_dispatch_current(operation.pk, retry.token)
+    operation.refresh_from_db()
+    assert operation.state == "accepted" and operation.lease_token is None
+    assert not begin_reviewed_dispatch(retry)
     with pytest.raises(services.StaleLease):
         services.complete_attempt(operation.pk, retry.token, accepted(reference="different"))
 
@@ -632,7 +646,7 @@ def test_review_authorization_is_rechecked_after_retry_claim(setup, revocation):
             username="new-workflow-owner-" + uuid.uuid4().hex
         )
         Workflow.objects.filter(pk=run.workflow_id).update(owner=other)
-    assert not services.is_dispatch_current(operation.pk, retry.token)
+    assert not begin_reviewed_dispatch(retry)
     operation.refresh_from_db()
     assert operation.state == "review_required"
     assert operation.attempts.get(pk=retry.attempt_id).transport_outcome == "not_sent"
@@ -658,7 +672,7 @@ def test_idempotency_window_rechecked_immediately_before_network_guard(setup, se
     ExternalOperation.objects.filter(pk=operation.pk).update(
         idempotency_expires_at=timezone.now() + timedelta(seconds=5)
     )
-    assert not services.is_dispatch_current(operation.pk, retry.token)
+    assert not begin_reviewed_dispatch(retry)
     assert operation.attempts.get(pk=retry.attempt_id).error_kind == "idempotency_window_expired"
     operation.refresh_from_db()
     assert operation.state == "review_required"

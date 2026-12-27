@@ -24,6 +24,7 @@ from src.side_effects.models import (
 from src.side_effects.providers.base import Finding, ReconciliationFinding
 from src.side_effects.providers.fake_email import FakeEmailProvider
 from src.workflows.models import Workflow
+from tests.integration.test_side_effect_services import begin_reviewed_dispatch
 
 pytestmark = pytest.mark.django_db(transaction=True)
 TOOL_ID = str(
@@ -107,7 +108,7 @@ def test_evidence_invalidated_after_retry_claim_stops_the_final_send(operations,
     services.record_evidence(operation.pk, finding(late_kind), source="webhook")
     operation.refresh_from_db()
     assert operation.last_reconciled_at is None
-    assert not services.is_dispatch_current(operation.pk, retry.token)
+    assert not begin_reviewed_dispatch(retry)
     operation.refresh_from_db()
     assert operation.state == "review_required"
     attempt = operation.attempts.get(pk=retry.attempt_id)
@@ -195,13 +196,18 @@ def test_automatic_budget_exhaustion_after_crash_does_not_starve_new_intents(
 def test_every_state_version_has_one_ordered_transition_without_payload(operations):
     owner, create = operations
     operation = create()
-    retry, _ = retry_claim(operation, owner)
+    retry, approval = retry_claim(operation, owner)
+    assert begin_reviewed_dispatch(retry)
     services.complete_attempt(operation.pk, retry.token, finding(Finding.ACCEPTED))
     operation.refresh_from_db()
     history = list(operation.transitions.all())
     assert [row.state_version for row in history] == list(range(operation.state_version + 1))
     assert history[0].from_state is None
     assert history[0].reason_code == "intent_recorded"
+    authorization = history[-2]
+    assert authorization.reason_code == "dispatch_authorized"
+    assert authorization.from_state == "claimed" and authorization.to_state == "dispatching"
+    assert authorization.decision_id == approval.pk and authorization.attempt_id == retry.attempt_id
     assert history[-1].to_state == "accepted"
     assert history[-1].evidence_id is not None
     assert operation.evidence.filter(pk=history[-1].evidence_id).exists()
