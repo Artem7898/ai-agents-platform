@@ -635,3 +635,23 @@ def test_rate_rollover_enforces_trial_cost_cap_before_reserving(trial_account, m
     trial_account.grant.refresh_from_db()
     assert trial_account.grant.reserved_platform_cost == 0
     assert row.quota_window.reserved_tokens == trial_account.grant.reserved_tokens == 0
+
+
+def test_usage_evidence_cannot_reopen_a_released_trial_hold(trial_account):
+    rate()
+    reservation = admit(trial_account)
+    settle(trial_account, reservation, status="failed")
+    WorkflowRun.objects.filter(pk=trial_account.run.pk).update(execution_token=None)
+    for usage in (USAGE, {"total_tokens": 10}):
+        with pytest.raises(ValueError, match="undispatched"):
+            async_to_sync(services.reconcile)(reservation.id, **usage)
+    row = LLMInvocation.objects.get(pk=reservation.id)
+    assert row.status == "failed" and row.usage_status == "unknown"
+    assert row.total_tokens is None and row.cost is None
+    assert not row.trial_cost_reservation_active
+    assert row.trial_settled_platform_cost == 0
+    grant = trial_account.grant
+    grant.refresh_from_db()
+    assert grant.reserved_tokens == grant.used_tokens == 0
+    assert grant.reserved_calls == grant.used_calls == 0
+    assert grant.reserved_platform_cost == grant.used_platform_cost == 0

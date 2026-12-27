@@ -691,6 +691,11 @@ def reconcile(
             invocation.dispatched_at = None
             _cancel_unsent_locked(invocation, period, window, trial)
         else:
+            # A local failure or cancellation already returned the unsent
+            # hold. Recording usage now would bypass all original counters.
+            # Dispatched attempts may still need their cost split completed.
+            if invocation.dispatched_at is None and not invocation.reservation_active:
+                raise ValueError("A released undispatched invocation cannot report usage")
             for field, value in supplied.items():
                 existing = getattr(invocation, field)
                 if existing is not None and value != existing:
