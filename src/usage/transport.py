@@ -69,6 +69,31 @@ def normalized_usage(response: Any) -> dict[str, int | None] | None:
     return usage
 
 
+def _stream_usage(
+    previous: dict[str, int | None] | None, chunk: Any
+) -> dict[str, int | None] | None:
+    """Stream usage is cumulative. Only combine compatible snapshots, never add totals."""
+    current = normalized_usage(chunk)
+    if current is None or not any(value is not None for value in current.values()):
+        return previous
+    if previous is None:
+        return current
+    merged = previous.copy()
+    for field, value in current.items():
+        if value is None:
+            continue
+        if previous[field] is not None and previous[field] != value:
+            # A changed counter starts a new snapshot. Old detail may no longer apply.
+            return current
+        merged[field] = value
+    total = merged["total_tokens"]
+    if total is not None and total < (merged["prompt_tokens"] or 0) + (
+        merged["completion_tokens"] or 0
+    ):
+        return current
+    return merged
+
+
 def _setting(name: str, default: Any) -> Any:
     from django.conf import settings
 
@@ -213,7 +238,12 @@ async def _settle(
     response: Any = None,
     error: BaseException | None = None,
     credential: str | Sequence[str] | None = None,
+    response_started: bool = False,
 ) -> None:
+    code = _error_code(error) if error is not None else None
+    if status == "failed" and response_started:
+        # A transport error after yielding data is terminal even across a new lease.
+        code = "partial_stream"
     await _shield(
         finalize(
             reservation.id,
@@ -222,7 +252,7 @@ async def _settle(
             provider_request_id=_request_id(
                 response if response is not None else error, credential
             ),
-            error_code=_error_code(error) if error is not None else None,
+            error_code=code,
             execution_token=context.execution_token,
         )
     )
@@ -336,9 +366,7 @@ async def metered_stream(
             stream = await client.chat.completions.create(**parameters)
             async for chunk in stream:
                 saw_chunk = True
-                candidate = normalized_usage(chunk)
-                if candidate is not None:
-                    usage = candidate
+                usage = _stream_usage(usage, chunk)
                 response = chunk
                 yield chunk
             await _shield(stream.close())
@@ -360,6 +388,7 @@ async def metered_stream(
                     usage=usage,
                     response=response,
                     error=exc,
+                    response_started=saw_chunk,
                     credential=_request_credentials(client),
                 )
             if dispatched:

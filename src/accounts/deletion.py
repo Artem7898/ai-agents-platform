@@ -13,7 +13,11 @@ from django.db.models.functions import Cast, Concat
 from django.utils import timezone
 
 from src.agents.models import Agent
-from src.core.privacy import eligible_run_content, erase_locked_run_content
+from src.core.privacy import (
+    eligible_run_content,
+    erase_locked_run_content,
+    unsettled_llm_reservations,
+)
 from src.helpdesk.models import HelpdeskSource
 from src.runs.models import OutboxMessage, WorkflowRun
 from src.runs.services import _append_status
@@ -23,7 +27,6 @@ from src.runtimes.oauth_cleanup import cleanup_oauth_attempts
 from src.runtimes.secret_contracts import RuntimeConfigurationError
 from src.saas.models import Workspace
 from src.side_effects.models import ExternalOperation
-from src.usage.models import LLMInvocation
 from src.workflows.models import Workflow
 
 from .models import AccountDeletionRequest, AccountToken, Identity, LocalNotification
@@ -157,9 +160,7 @@ def _idle_owned_runs(account_id):
                 )
             )
         )
-        .exclude(
-            Exists(LLMInvocation.objects.filter(run_id=OuterRef("pk"), reservation_active=True))
-        )
+        .exclude(Exists(unsettled_llm_reservations().filter(run_id=OuterRef("pk"))))
     )
 
 
