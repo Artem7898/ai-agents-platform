@@ -37,6 +37,8 @@ Human input must be submitted through the authenticated resume endpoint. Do not 
 
 If the worker loses its acknowledgement after saving a human wait, the next claim closes only the delivery proven complete by the checkpoint. A queued decision still requires live authorization. Revocation before approval leaves the question open. Revocation during a retry after approval puts the run in `waiting_access`. Restore the original reviewer’s authority before resuming, or cancel the run. Recovery retires an expired held delivery before issuing its replacement.
 
+For parallel approvals the worker locks the run and checks the expired delivery against its execution token and checkpoint before another branch can advance. If the checkpoint proves the decision was applied, the worker closes that delivery without charging the sibling an attempt. A locked or unproven delivery must wait for its owner or recovery. Each outstanding approval still needs a human decision.
+
 ### Recovering LLM reservations
 
 Keep `LLM_RECOVERY_ENABLED=false` during rollout. Run `python manage.py reconcile_llm_reservations --dry-run --limit 100` on a restored test database, match the counts to invocation records, then repeat with `--apply` instead of `--dry-run`. Continue from `--cursor` using the returned `next_cursor`. Verify the holds and run the preview again. A dispatched request with unknown usage keeps its holds pending [manual reconciliation](llm-usage.md). Never resend it to determine its cost.
@@ -54,6 +56,8 @@ An individual ticket assignment is checked even when the same operator has other
 After the local retries and permitted fallback routes are exhausted, a leased command may defer a temporary LLM failure before the first stream chunk (connection error, timeout, 408, 409, temporary 429 or 5xx). Read-only `search_knowledge_base` also supports transient connection failures, temporary 429, 502, 503 and 504. The worker resumes at the checkpoint and rechecks access. Delays start at 2 and 4 seconds, capped at 60 seconds. A partial stream, permanent denial or ambiguous external write never qualifies for this mechanism.
 
 An outstanding transport retry has priority over other approvals for the same run. Those approvals stay queued until the worker advances the checkpoint. A known hard quota denial in either `error.code` or `error.type` stops retries, even when the HTTP status is 429.
+
+On redelivery under a new lease, check the latest dispatched attempt for the same run, node and logical call. A recorded permanent denial such as `429 insufficient_quota` or HTTP 422, or a failed partial stream, stops automatic replay. If the ledger shows success but the result is missing from the checkpoint, execution stops with `llm_response_not_checkpointed`. Inspect the provider record and reconcile usage before deciding whether to start a new run. The ledger cannot reconstruct a model response.
 
 With A allowed deliveries, D eligible routes and L local retries, a logical call can send up to A × D × (1 + L) billable requests. At the defaults this gives 9, 18 and 27 for one, two and three routes. Prior tool messages suppress fallback. The bound covers a single command without crashes or manual reauthorization. Each physical request is metered separately. Missing token usage keeps the original reservation until reconciliation.
 
@@ -113,11 +117,7 @@ builders, so domain-specific backend authorization belongs inside sensitive tool
 implementations. The current catalogue contains a read-only search adapter whose
 endpoint is configured by the operator.
 
-Checkpoints are the durable execution state. Status transitions and their events
-commit atomically. Node timeline events are appended separately, so a process
-crash can leave an incomplete node timeline even when recovery correctly skips
-a completed node. The event API is an inspection log, not arbitrary event replay
-or rollback of external effects.
+The built-in PostgreSQL store commits `node_enter`, `node_exit`, `node_skipped` and `hitl_waiting` with the corresponding checkpoint. It commits a terminal `node_failed` with the failed run status. A worker can therefore skip a completed node after a crash and retain its history. Separate telemetry and custom persistence adapters can have different guarantees. The event API is for inspection. A local commit cannot roll back a remote effect or guarantee exactly-once delivery.
 
 
 ## Aggregate operational statistics
