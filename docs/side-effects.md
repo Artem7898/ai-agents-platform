@@ -84,6 +84,7 @@ The API represents each operation state explicitly.
 | Value | Meaning |
 | --- | --- |
 | `intent_recorded` | The intent was recorded and dispatch has yet to start |
+| `claimed` | The worker has a lease. Dispatch still requires a separate commit |
 | `dispatching` | The current worker owns the dispatch attempt |
 | `outcome_unknown` | The attempt has no confirmed external outcome |
 | `reconciling` | The current worker is checking provider evidence |
@@ -97,7 +98,7 @@ The `strict` policy blocks a retry when the outcome of dispatch is unknown. The 
 
 ## Enable the feature
 
-Apply migrations as usual before starting the updated application.
+Stop old senders before applying migrations. Follow the upgrade steps below.
 
 ```sh
 uv run --frozen python manage.py migrate
@@ -110,6 +111,7 @@ The external-operation settings are separate from the workflow worker and triage
 | Setting | Purpose |
 | --- | --- |
 | `SIDE_EFFECTS_ENABLED` | Explicitly enables managed external operations. Defaults to `false` |
+| `SIDE_EFFECTS_REQUIRE_INITIAL_APPROVAL` | Require approval for the first send of new intents. Defaults to `false` |
 | `SIDE_EFFECTS_DEMO_PROVIDER_URL` | Address of the separate local test provider |
 | `SIDE_EFFECTS_DEMO_PROVIDER_TOKEN` | Test-provider authentication secret. Keep it out of Git |
 | `SIDE_EFFECTS_LEASE_SECONDS` | Lease duration for one external operation. Defaults to 30 seconds |
@@ -146,8 +148,6 @@ A pass considers operations due at its start in creation order, with the UUID br
 
 A coordinator commits one lease before contacting the provider. Other operations remain available to other coordinators during that request. An expired dispatch goes through reconciliation in the same pass. Under the strict policy an inconclusive lookup keeps the operation in review. An operator cannot authorize a resend while acceptance remains possible.
 
-To roll back, stop the coordinators, return all processes to the previous release and restart the coordinators against the same ledger. Preserve the leases, attempt counters and provider binding. Reconcile uncertain deliveries before considering a retry.
-
 ## API and review screen
 
 Enabling the feature exposes these entry points.
@@ -155,8 +155,9 @@ Enabling the feature exposes these entry points.
 - `/api/v1/external-operations/` — Token API to create an intent or read operations you own.
 - `/api/v1/external-operations/<operation_id>/` — State, attempts and evidence for one operation.
 - `/api/v1/external-operations/<operation_id>/decisions/` — Queue a review decision.
+- `/api/v1/external-operations/<operation_id>/revocations/` — Withdraw a specific approval.
 - `/api/v1/external-operations/<operation_id>/transitions/` — Read the transition journal using the state-version cursor.
-- `/api/v1/external-operations/<operation_id>/timeline/<kind>/` — Paginate through an owned operation's `attempts`, `evidence`, `decisions` or `transitions`.
+- `/api/v1/external-operations/<operation_id>/timeline/<kind>/` — Paginate through an owned operation's `attempts`, `evidence`, `decisions`, `revocations` or `transitions`.
 - `/api/v1/external-operations/metrics/` — Metrics for your own operations.
 - `/console/api/external-operations/` — The same operations through a Django session with CSRF protection for writes.
 - `/console/side-effects/` — The external-operation review screen.
@@ -185,7 +186,7 @@ The server selects the provider, policy and intent key. Submitting the same key 
 
 To use the tool from a workflow, choose a dedicated node to execute `record_demo_email_intent` and pass the same synthetic fields. Create a new workflow or workflow version to preserve previous run snapshots. The workflow process records the intent. The separate coordinator handles any network dispatch.
 
-A reviewer submits `retry`, `hold` or `reconcile`, a reason and the state version they read.
+A reviewer submits `approve`, `retry`, `hold` or `reconcile`, a reason and the state version they read.
 
 ```json
 {
@@ -202,6 +203,67 @@ After an error or conflict, the form keeps the entered reason and shows the prev
 The worker checks the state, version, policy and provider evidence again when applying the authorization. Late evidence of acceptance cancels a pending retry. Non-acceptance requires provider evidence. A human decision alone leaves the outcome unknown and, under strict policy, the operation stays held or in review.
 
 A `retry` request asks the coordinator to recheck the operation and conditionally authorize a retry. The server must still check the conditions described by the interface warning. If new evidence arrives after the worker claims the attempt and invalidates the earlier basis for retry, the final check blocks dispatch and returns the operation to reconciliation or review.
+
+## Approve or withdraw one send
+
+The server freezes `SIDE_EFFECTS_REQUIRE_INITIAL_APPROVAL` when the tool or API creates an intent. With `false`, an ordinary first send keeps the existing path. With `true`, a new intent starts in `held` and waits for a decision. Changing the setting or recording the same intent again preserves the original rule. To approve, POST the following fields to the operation's `decisions/` endpoint using the current version.
+
+```json
+{"decision":"approve","reason":"Reviewed the synthetic notification","expected_state_version":0}
+```
+
+A `202` response records the decision. Use its `decision.id` or the operation's `approval_id` for withdrawal. `retry` also creates a revocable approval in both modes. Each approval applies to one attempt with the same operation, recipient, payload hash and provider binding.
+
+Open `/console/side-effects/` and choose **Revoke approval** for the exact decision, including while a worker owns a claim or is reconciling. You can also POST to `/api/v1/external-operations/<operation_id>/revocations/` with a token, or to `/console/api/external-operations/<operation_id>/revocations/` with a session and CSRF protection.
+
+```json
+{"approval_id":"b51edb0a-31d9-45f1-8322-08d83144d563","reason_code":"changed_mind"}
+```
+
+Use the real decision UUID. Allowed reasons are `changed_mind`, `incorrect_content`, `incorrect_recipient` and `other`. Only the active owner who issued the approval and still has review permission may withdraw it. This action consumes no send quota and does not contact the provider. It leaves the workflow, account and other approvals intact.
+
+| Response | Operator action |
+| --- | --- |
+| `201` | Save `revocation_id` and `revocation_state_version`. Check the local effect and provider outcome separately. |
+| `200` | The same withdrawal already exists. Its ID and reason are unchanged. Read the current state, which may have advanced. |
+| `409` | The reason conflicts or the decision has been replaced. Refresh and explicitly choose the intended approval. |
+| `400`, `401`, `403`, `404` | Check the fields, authentication, personal workspace, permission and operation. A hidden operation, unrelated decision or disabled feature is unavailable. |
+
+A withdrawal uses the exact approval ID even when the worker has advanced `state_version`. A replay for A never withdraws a replacement B. The response includes `boundary=local_dispatch_commit` and `can_dispatch_with_this_approval=false`. One already authorized request may still reach the provider.
+
+| Local effect | What to do |
+| --- | --- |
+| `blocked_before_dispatch` | This grant cannot send. A stopped claim remains in history as `not_sent`. Check earlier attempts separately. |
+| `revoked_after_dispatch` | The local send permission was committed. Check `provider_outcome`, then reconcile or review an unknown outcome. |
+| `prior_outcome_uncertain` | Historical data cannot establish the dispatch phase. Keep the operation under review. |
+| `already_accepted` | The provider confirmed acceptance. Keep its receipt and the withdrawal. Delivery remains unverified. |
+
+The EN, ES and RU screens show both facts. Lists and details expose `requires_initial_approval`, `awaiting_initial_approval`, `can_approve`, `approval_id`, `can_revoke`, `has_revocations`, `revocation`, `provider_outcome` and `requires_human_attention`. Details include `revocations` and the paginated `timeline/revocations/` retains earlier events. Each event records the actor, reason, time, phase and linked attempt when one exists. Use `attempt_id` and `decision_id` in the transition history. Compare `claimed_at` with `dispatch_authorized_at`. The legacy `sent_at` records creation of the attempt. Neither timestamp proves HTTP delivery. A receipt observed after withdrawal may describe an earlier external event.
+
+If no send was ever authorized, issue a fresh `approve` when offered. After a possible send and withdrawal, even an active idempotency window cannot authorize a repeat. Require a definitive rejection, a new `retry` decision and a fresh authoritative lookup covering the same full intent. A negative snapshot cannot exclude a delayed request from a worker that lost its lease after local authorization. Keep such cases under review. Preserve the existing key and hashes. A changed recipient or separate action needs a new intent.
+
+### Upgrade and rollback
+
+1. Stop old senders from taking new work. Drain outstanding requests, inventory active leases and arrange reconciliation for uncertain results. Keep old sender processes stopped.
+2. Apply `side_effects.0005_approval_revocation` with the schema migration command above. Deploy one compatible version of the API, workflow producers and coordinators. The migration retains old grants when unambiguous and leaves historical timestamps unknown.
+3. On isolated synthetic operations check both initial policies, withdrawal before authorization and recovery after it. Resume processing only with compatible workers.
+4. For rollback, pause dispatch and preserve the schema, decisions, withdrawals, evidence, counters and leases. Resume only on code that enforces the stored withdrawals. If the old release cannot do so, deploy a compatible forward fix. Reconcile uncertain outcomes first.
+
+### Verify locally
+
+Use an isolated PostgreSQL 16 test database and the project's Chromium setup. The following tests include real child process termination against the loopback fixture. The v1 offline evidence collector continues to verify its original five scenarios separately.
+
+```sh
+export DJANGO_SETTINGS_MODULE=config.settings.test
+export CONSOLE_BROWSER_TESTS=1
+uv run --frozen --all-extras pytest -ra \
+  tests/integration/test_side_effect_approval_revocation.py \
+  tests/integration/test_side_effects_crash.py \
+  tests/integration/test_side_effect_revocation_compatibility.py \
+  tests/integration/test_side_effect_approval_migration.py \
+  tests/integration/test_side_effects_api.py \
+  tests/integration/test_side_effects_browser.py
+```
 
 ## Metrics and operations
 
@@ -249,7 +311,7 @@ The history response has a size limit and reports `timeline_has_more` for attemp
 
 The history endpoint uses an `after` cursor on `state_version` for `transitions` and `offset` for the other collections. The server bounds `limit` and returns the next cursor or offset and `has_more`. Pages can reflect different states as the operation changes between requests (`snapshot_consistent=false`). Record each response's version and time in an investigation and preserve any gaps when drawing conclusions. `baseline_imported` explicitly marks unavailable pre-migration history.
 
-You can enable this layer while the existing `runworker` continues using its current outbox lease settings. The separate coordinator handles only managed external operations. To test crash recovery, use a separate test database and terminate only the process your test started.
+Update `runworker` with the intent producers. Keep its current outbox lease settings. The separate coordinator handles only managed external operations. To test crash recovery, use a separate test database and terminate only the process your test started.
 
 ## What to verify
 

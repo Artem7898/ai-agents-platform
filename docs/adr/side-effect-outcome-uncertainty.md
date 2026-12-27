@@ -41,6 +41,17 @@ An internal attempt can have a transport failure while the external operation re
 9. Public API/UI output exposes operation identities, opaque recipient hints, hashes, typed outcomes and timestamps. Do not expose stored payloads, credentials or provider exception text. The fake payload schema excludes real email addresses and free-form customer message content.
 10. Existing runs keep their frozen definitions. Introducing a new tool, workflow or opt-in feature does not rewrite old run snapshots or change the old triage contract.
 
+## Withdrawing a specific approval
+
+On creation, the server fixes `requires_initial_approval` for the lifetime of the intent. With `SIDE_EFFECTS_REQUIRE_INITIAL_APPROVAL=true` the first send waits in `held` for `approve`. The default remains `false`. Every `retry` uses the same withdrawal mechanism. The approval UUID identifies an original decision linked to the operation, its reviewed version and the immutable hashes in its transition. A worker claim may advance the version. Withdrawal still targets the exact original UUID.
+
+1. The worker locks the operation, creates a leased `claimed` attempt, retains its authorization and commits. A withdrawal here closes the claim as `not_sent` and preserves the network budget. Expiry in this phase also requires another decision. Previous uncertain attempts still require reconciliation.
+2. The final check locks the same row, verifies the prepared bytes, intent, provider, live permissions, lease and retry evidence, then commits `dispatching` once. Only a confirmed outer commit permits the HTTP call. A lost commit acknowledgement leaves recovery to the ledger. A second call with the same token gets no new permission.
+3. `ApprovalRevocation` and `revocation_requested` commit together. A later withdrawal preserves the in-flight lease, observed outcome and historical decision. `ProviderEvidence` may arrive independently. The time we see a receipt cannot establish the order of events inside the provider.
+4. After withdrawal, even an unexpired idempotency window cannot override uncertainty. A fresh `approve` is possible when all prior attempts stopped locally. Otherwise require a definitive rejection that excludes a delayed POST, a new `retry` and a new exhaustive lookup. Keep the original identity. Pre-migration `dispatching` remains potentially sent.
+
+See the [operator guide](../side-effects.md#approve-or-withdraw-one-send) for rollout, forward recovery and the token and session endpoints.
+
 ## Data and boundaries
 
 - `ExternalOperation` stores the logical intent, bound workflow run/node, immutable payload identity, current state/version, policy, provider reference and lease information.
