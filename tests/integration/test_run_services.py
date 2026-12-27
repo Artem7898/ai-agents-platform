@@ -275,3 +275,78 @@ async def test_concurrent_cross_run_resume_key_conflict_is_controlled(
     assert sum("different command data" in result for result in results) == 1
     assert sum(result in {str(first.pk), str(second.pk)} for result in results) == 1
     assert await OutboxMessage.objects.filter(topic="resume_workflow").acount() == 1
+
+
+@pytest.mark.parametrize("first_key", ["submission-A", None])
+async def test_coalesced_resume_key_stays_bound_to_first_approval(
+    workflow_factory, async_client, first_key
+):
+    from tests.e2e.test_run_lifecycle import identity
+    from tests.integration.test_outbox_transport_retry import work
+
+    owner, headers = await identity("synthetic-reviewer")
+    workflow = await workflow_factory(
+        owner=owner,
+        nodes=[
+            {"id": "first", "kind": "hitl_approval"},
+            {"id": "second", "kind": "hitl_approval"},
+        ],
+        edges=[{"source": "first", "target": "second"}],
+    )
+    run = await create_run(workflow.pk, {}, owner)
+    await work(run)
+    assert run.status == "waiting_human" and run.checkpoint["waiting"] == ["first"]
+    body = {"input": {"approved": True}}
+
+    async def submit(key):
+        response = await async_client.post(
+            f"/api/v2/runs/{run.pk}/resume",
+            headers={**headers, **({"Idempotency-Key": key} if key else {})},
+            json=body,
+        )
+        assert response.status_code == 202 and response.json()["status"] == "queued"
+
+    await submit(first_key)
+    await submit("submission-B")
+    await submit("submission-B")
+    command = await run.commands.aget(topic="resume_workflow")
+    assert await command.resume_keys.acount() == (2 if first_key else 1)
+    await work(run)
+    assert run.status == "waiting_human" and run.checkpoint["waiting"] == ["second"]
+
+    if first_key:
+        await submit(first_key)
+    await submit("submission-B")
+    await work(run)
+    assert run.status == "waiting_human"
+    assert run.checkpoint["human_inputs"] == {"first": {"approved": True}}
+    assert await run.commands.filter(topic="resume_workflow").acount() == 1
+    with pytest.raises(ValueError, match="different command data"):
+        await enqueue_resume(
+            run.pk, {**body, "node_id": "second"}, owner, idempotency_key="submission-B"
+        )
+    with pytest.raises(ValueError, match="different command data"):
+        await enqueue_resume(
+            run.pk, {"input": {"approved": False}}, owner, idempotency_key="submission-B"
+        )
+    other = await waiting_run(owner)
+    with pytest.raises(ValueError, match="different command data"):
+        await enqueue_resume(other.pk, body, owner, idempotency_key="submission-B")
+
+    await submit("new-human-decision")
+    await work(run)
+    assert run.status == "completed"
+    assert sorted(run.checkpoint["human_inputs"]) == ["first", "second"]
+
+
+async def test_legacy_resume_key_replay_resolves_without_new_binding(django_user_model):
+    owner = await make_user(django_user_model)
+    run = await waiting_run(owner)
+    body = {"input": {"approved": True}}
+    await enqueue_resume(run.pk, body, owner, idempotency_key="legacy")
+    command = await run.commands.aget(topic="resume_workflow")
+    await command.resume_keys.all().adelete()
+    await WorkflowRun.objects.filter(pk=run.pk).aupdate(status=RunStatus.COMPLETED)
+    replay = await enqueue_resume(run.pk, body, owner, idempotency_key="legacy")
+    assert replay.pk == run.pk
+    assert await run.commands.acount() == 1
