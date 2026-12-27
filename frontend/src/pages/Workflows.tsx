@@ -205,12 +205,16 @@ const advanced = (draft: Draft) =>
     output_node_id: draft.output_node_id,
   });
 
+// Match the Unicode word class used by the server's ConditionPredicate.
+// Keep the original key, including combining marks, for the actual lookup.
+const pathSegment = /^[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}-]+$/u;
+
 function predicateError(value: unknown): string | null {
   if (
     !object(value) ||
     typeof value.path !== "string" ||
-    !/^[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*$/u.test(value.path) ||
-    value.path.length > 256 ||
+    Array.from(value.path).length > 256 ||
+    !value.path.split(".").every((key) => pathSegment.test(key)) ||
     (value.op !== undefined && typeof value.op !== "string") ||
     !OPS.includes(String(value.op ?? "eq"))
   )
@@ -225,35 +229,44 @@ function predicateError(value: unknown): string | null {
   return null;
 }
 
-function assertJsonTree(value: unknown) {
+function jsonTreeError(value: unknown): Error | null {
   const pending: [unknown, number][] = [[value, 0]];
   let visited = 0;
   while (pending.length) {
     const [item, depth] = pending.pop()!;
     if (++visited > 100000 || depth > 64)
-      throw new Error("JSON is too deeply nested or complex for the editor.");
+      return new Error("JSON is too deeply nested or complex for the editor.");
     if (typeof item === "number" && !Number.isFinite(item))
-      throw new Error("JSON numbers must be finite.");
+      return new Error("JSON numbers must be finite.");
+    if (Number.isInteger(item) && !Number.isSafeInteger(item))
+      return new Error(
+        "This integer cannot be saved reliably. Use a quoted string for large identifiers.",
+      );
     if (Array.isArray(item))
       item.forEach((child) => pending.push([child, depth + 1]));
     else if (object(item))
       Object.values(item).forEach((child) => pending.push([child, depth + 1]));
   }
+  return null;
 }
 
 function parseEditorJson(text: string, error: string | Error): unknown {
+  let value: unknown;
   try {
-    return JSON.parse(text);
+    value = JSON.parse(text);
   } catch {
     throw typeof error === "string" ? new Error(error) : error;
   }
+  const invalid = jsonTreeError(value);
+  if (invalid) throw invalid;
+  return value;
 }
 
 /** Client feedback complements the server's authoritative schema and access checks. */
 function draftError(draft: Draft): Error | null {
-  if (!draft.name.trim() || draft.name.length > 256)
+  if (!draft.name.trim() || Array.from(draft.name).length > 256)
     return new Error("Enter a workflow name between 1 and 256 characters.");
-  if (!Number.isInteger(draft.version) || draft.version < 1)
+  if (!Number.isSafeInteger(draft.version) || draft.version < 1)
     return new Error("Version must be a positive integer.");
   if (
     !Array.isArray(draft.nodes) ||
@@ -263,6 +276,10 @@ function draftError(draft: Draft): Error | null {
     return new Error("Add between 1 and 1,000 nodes before saving.");
   if (!Array.isArray(draft.edges) || draft.edges.length > 10000)
     return new Error("A workflow supports up to 10,000 connections.");
+  // Previously saved definitions can also arrive from the API. Never resubmit
+  // a rounded identifier when saving or duplicating an unrelated field.
+  const invalid = jsonTreeError(draft);
+  if (invalid) return invalid;
   const nodes = new Map<string, Node>();
   for (const node of draft.nodes) {
     if (
@@ -430,7 +447,6 @@ export function parseAdvanced(text: string, draft: Draft): Draft {
     text,
     "Advanced definition must be valid JSON.",
   );
-  assertJsonTree(value);
   if (
     !object(value) ||
     Object.keys(value).some(
@@ -730,7 +746,6 @@ export default function Workflows() {
           node: node.id,
         }),
       );
-      assertJsonTree(config);
       if (!object(config))
         throw new WorkflowEditorError(
           "{node}: configuration must be a JSON object.",
@@ -918,7 +933,6 @@ export default function Workflows() {
         configText(selectedNode),
         "Node configuration must be valid JSON.",
       );
-      assertJsonTree(value);
       if (!object(value))
         throw new Error("Node configuration must be a JSON object.");
       if (selectedNode.kind === "condition") {
@@ -1142,7 +1156,6 @@ export default function Workflows() {
                 <Field label={t("Workflow name")}>
                   <input
                     value={draft.name}
-                    maxLength={256}
                     onChange={(event) =>
                       updateDraft({ ...draft, name: event.target.value })
                     }

@@ -28,6 +28,8 @@ export function money(
 }
 export function duration(seconds: number | null, locale = "en") {
   if (seconds === null) return "—";
+  const rounded = Math.max(0, Math.round(seconds));
+  const minutes = Math.floor(rounded / 60);
   if (locale !== "en") {
     const unit = (value: number, name: "hour" | "minute" | "second") =>
       new Intl.NumberFormat(locale, {
@@ -35,16 +37,14 @@ export function duration(seconds: number | null, locale = "en") {
         unit: name,
         unitDisplay: "short",
       }).format(value);
-    const minutes = Math.floor(seconds / 60);
     if (minutes >= 60)
       return `${unit(Math.floor(minutes / 60), "hour")} ${unit(minutes % 60, "minute")}`;
     if (minutes >= 1)
-      return `${unit(minutes, "minute")} ${unit(Math.round(seconds % 60), "second")}`;
-    return unit(Math.max(0, Math.round(seconds)), "second");
+      return `${unit(minutes, "minute")} ${unit(rounded % 60, "second")}`;
+    return unit(rounded, "second");
   }
-  if (seconds < 60) return `${Math.max(0, Math.round(seconds))}s`;
-  const minutes = Math.floor(seconds / 60);
+  if (minutes < 1) return `${rounded}s`;
   return minutes >= 60
     ? `${Math.floor(minutes / 60)}h ${minutes % 60}m`
-    : `${minutes}m ${Math.round(seconds % 60)}s`;
+    : `${minutes}m ${rounded % 60}s`;
 }
