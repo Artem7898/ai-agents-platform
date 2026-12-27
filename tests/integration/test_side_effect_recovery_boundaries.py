@@ -7,7 +7,8 @@ import pytest
 from django.db import connection
 from django.utils import timezone
 
-from src.side_effects import api, services
+from src.side_effects import api, services, views
+from src.side_effects.review_copy import page_copy
 from tests.integration import test_side_effect_approval_revocation as gates
 from tests.integration import test_side_effect_services as ledger
 from tests.integration import test_side_effects_crash as proof
@@ -204,3 +205,54 @@ def test_live_lookup_can_report_a_previously_recorded_event(setup):
     assert observed.lease_token is None and observed.reconciliation_count == 1
     assert services.prepare_authorized_retry(operation.pk).retry_ready
     assert ledger.begin_reviewed_dispatch(services.claim_dispatch(operation.pk))
+
+
+@pytest.mark.parametrize("hold_first", [False, True])
+def test_revoking_after_a_hold_preserves_uncertainty(hold_first, settings, tmp_path, monkeypatch):
+    with proof.provider_fixture(tmp_path, idempotent=False) as provider:
+        operation, approval = gates.grant(settings, provider)
+        settings.SIDE_EFFECTS_LEASE_SECONDS = 1
+        provider.lookup = "not_accepted"
+        with gates.paused_at_commit(operation, monkeypatch, before=False):
+            observe_before_late_post(operation)
+            if hold_first:
+                assert proof.review(operation, "hold").result == "held"
+            proof.revoke(operation, approval)
+            assert services.revocation_blocks_retry(operation)
+        assert provider.observations()["simulated_delivery_count"] == 1
+        detail = proof.card(operation)
+        assert detail["state"] == ("held" if hold_first else "review_required")
+        assert detail["provider_outcome"] == "unknown"
+        copy = page_copy("en")
+        assert views._revocation_notice(detail, copy) == copy["notice_unknown"]
+        if hold_first:
+            assert operation.next_reconcile_at is None and gates.batch(operation) == 0
+
+
+@pytest.mark.parametrize("hold_first", [False, True])
+def test_historical_negative_snapshot_does_not_imply_refusal(
+    hold_first, setup, django_assert_num_queries
+):
+    operation = ledger.create(setup)
+    approval = ledger.decision(operation, operation.owner, "approve")
+    claim = services.claim_dispatch(operation.pk)
+    assert ledger.begin_reviewed_dispatch(claim)
+    services.complete_attempt(operation.pk, claim.token, ledger.rejected())
+    ledger.reconciled(operation, ledger.rejected())
+    if hold_first:
+        assert ledger.decision(operation, operation.owner, "hold").result == "held"
+    # Restore the combination written by older workers before the fix.
+    operation.attempts.filter(pk=claim.attempt_id).update(transport_outcome="unknown")
+    owner = operation.owner
+    with django_assert_num_queries(1):
+        listed = api.review_operations_for(owner).get(pk=operation.pk)
+        row = api.operation_row(listed, can_review=True)
+    assert row["provider_outcome"] == "unknown"
+    expected = "held" if hold_first else "review_required"
+    assert row["state_label"] == api.STATE_PRESENTATION[expected][0]
+    assert not any(o["enabled"] and o["value"] == "retry" for o in api.review_options(listed))
+    services.request_revocation(operation.pk, approval.pk, owner.pk, "changed_mind")
+    operation.refresh_from_db()
+    assert operation.last_finding == "unknown" and operation.unknown_since is not None
+    assert operation.state == expected
+    assert (operation.next_reconcile_at is None) == hold_first

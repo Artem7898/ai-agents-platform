@@ -108,6 +108,7 @@ def review_operations_for(user):
         .annotate(
             has_revocations=Exists(ApprovalRevocation.objects.filter(operation_id=OuterRef("pk"))),
             possible_dispatch=Exists(services.possible_dispatches(OuterRef("pk"))),
+            late_dispatch=Exists(services.late_dispatches(OuterRef("pk"))),
         )
     )
 
@@ -203,7 +204,7 @@ def review_options(operation):
         and not first
         and not pending
         and (operation.attempt_count > 0 or access_held)
-        and (operation.last_finding == "not_accepted_proven" or has_window)
+        and (provider_outcome(operation) == "not_accepted_proven" or has_window)
         and not withdrawal_blocks
     )
     if first:
@@ -283,7 +284,12 @@ def provider_outcome(operation):
     if operation.state in {"dispatching", "outcome_unknown"}:
         return "unknown"
     if operation.state == "not_accepted_proven" or operation.last_finding == "not_accepted_proven":
-        return "not_accepted_proven"
+        # A snapshot stored by an earlier worker can outlive a hold or
+        # withdrawal. Keep its raw evidence but do not present it as final.
+        late = getattr(operation, "late_dispatch", None)
+        if late is None:
+            late = services.late_dispatches(operation.pk).exists()
+        return "unknown" if late else "not_accepted_proven"
     if operation.unknown_since or services.has_possible_dispatch(operation):
         return "unknown"
     return "not_sent"
@@ -299,6 +305,8 @@ def operation_row(operation, *, can_review=False):
     if has_revocations is None:
         has_revocations = operation.revocations.exists()
     outcome = provider_outcome(operation)
+    if operation.state == "not_accepted_proven" and outcome == "unknown":
+        label, next_step = STATE_PRESENTATION["review_required"]
     first = services.can_approve(operation)
     if first:
         label = "Ожидается одобрение"

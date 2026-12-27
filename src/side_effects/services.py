@@ -638,8 +638,15 @@ def request_revocation(operation_id, approval_id, actor_id: int, reason_code: st
         # A lookup completed before withdrawal may have observed an empty
         # intent while a sender was still paused after its commit. Preserve
         # the raw observation but do not advertise it as a final refusal.
-        if phase == OperationState.NOT_ACCEPTED_PROVEN and _late_effect_possible(operation):
-            _rest_after_stop(operation, now)
+        if operation.last_finding == Finding.NOT_ACCEPTED_PROVEN and _late_effect_possible(
+            operation
+        ):
+            operation.last_finding = Finding.UNKNOWN
+            operation.unknown_since = operation.unknown_since or now
+            # Preserve a local hold or live lookup. Only a stale terminal
+            # refusal needs to re-enter the bounded observation queue.
+            if phase == OperationState.NOT_ACCEPTED_PROVEN:
+                _rest_after_stop(operation, now)
 
         # Never clear a live observation lease, or overwrite a provider receipt.
         operation.retry_ready = False
