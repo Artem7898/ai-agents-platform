@@ -6,6 +6,12 @@ The optional external-operation ledger preserves unknown provider outcomes acros
 
 The ledger tracks workflow command execution separately from the outcome in the external system. If the provider accepts a request and the worker exits before recording the result, acceptance can remain possible even when the checkpoint is missing. The operation retains its unknown outcome and goes through reconciliation before a permitted retry.
 
+## Reading recovery results
+
+- Under `strict`, an empty lookup cannot settle an earlier authorized send that could still arrive. This applies with and without withdrawal, including a local hold. Keep the outcome unknown until reliable evidence arrives. A definitive refusal from the send itself still allows the normal review and fresh lookup.
+- Replaying an identical provider notification preserves a more recent lookup. If a worker stops after the last automatic lookup, a pending retry decision still receives its own bounded review. A review does not itself permit another send.
+- For a custom PostgreSQL LiteSVM batch, `blocked` with `blocked_reason=insufficient_fee_balance` identifies the next transfer when the committed balance cannot cover its fee. The report reconstructs this from the ledger after restart. There is no receipt for the blocked step. The worker stops without resubmitting.
+
 ## Solana transfer prototype
 
 With Python 3.12 or later, run this optional demo from the repository root. The `solana` extra installs `solders==0.29.0` for the in-memory LiteSVM simulator. Installing dependencies may require internet access.
