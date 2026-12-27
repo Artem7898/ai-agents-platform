@@ -1018,7 +1018,7 @@ def _fenced(operation: ExternalOperation, token, state: OperationState) -> None:
 
 def _evidence(
     operation: ExternalOperation, finding: ReconciliationFinding, source: str
-) -> ProviderEvidence:
+) -> tuple[ProviderEvidence, bool]:
     if source not in {"dispatch", "reconciliation", "provider", "webhook"}:
         raise SideEffectError("Evidence source is invalid")
     data = {
@@ -1062,19 +1062,19 @@ def _evidence(
             evidence.evidence_hash != digest,
             evidence.finding != finding.finding.value,
             evidence.provider_reference != finding.provider_reference,
+            evidence.provider_occurred_at != finding.provider_occurred_at,
             evidence.is_authoritative != finding.authoritative,
             evidence.completeness_scope != finding.completeness_scope,
             evidence.event_type != finding.event_type,
         )
     ):
         raise IntentConflict("A provider event identifier has conflicting evidence")
-    return evidence
+    return evidence, created
 
 
 def _apply(
-    operation: ExternalOperation, finding: ReconciliationFinding, *, source: str
-) -> ProviderEvidence:
-    evidence = _evidence(operation, finding, source)
+    operation: ExternalOperation, finding: ReconciliationFinding, evidence: ProviderEvidence
+) -> None:
     operation.last_evidence_at = max(
         filter(None, [operation.last_evidence_at, evidence.observed_at])
     )
@@ -1087,7 +1087,7 @@ def _apply(
     )
     # Once positive acceptance is proven, later absence/rejection cannot erase it.
     if operation.state == OperationState.ACCEPTED:
-        return evidence
+        return
     operation.last_finding = proven
     operation.state = state_for_finding(proven)
     operation.retry_ready = False
@@ -1114,7 +1114,6 @@ def _apply(
             else None
         )
     _clear_lease(operation)
-    return evidence
 
 
 def complete_attempt(operation_id, token, finding: ReconciliationFinding) -> ExternalOperation:
@@ -1130,7 +1129,8 @@ def complete_attempt(operation_id, token, finding: ReconciliationFinding) -> Ext
         attempt.save(
             update_fields=["response_at", "transport_outcome", "provider_reference", "error_kind"]
         )
-        evidence = _apply(operation, finding, source="dispatch")
+        evidence, _ = _evidence(operation, finding, "dispatch")
+        _apply(operation, finding, evidence)
         _save(
             operation,
             reason_code=TransitionReason.DISPATCH_OBSERVED,
@@ -1146,6 +1146,12 @@ def record_evidence(
     _enabled()
     with transaction.atomic():
         operation = ExternalOperation.objects.select_for_update().get(pk=operation_id)
+        evidence, created = _evidence(operation, finding, source)
+        if not created:
+            # A replayed notification cannot invalidate a later fenced lookup.
+            # Live dispatch/reconciliation completions still settle their leases
+            # even if the provider returns a previously recorded event ID.
+            return operation
         if proven_finding(finding) == Finding.ACCEPTED:
             if operation.state == OperationState.CLAIMED:
                 # Evidence settles the intent, but this particular claim
@@ -1157,7 +1163,7 @@ def record_evidence(
                     transport_outcome="pending",
                 )
                 _stop_claim(operation, attempt, "late_acceptance", timezone.now())
-            evidence = _apply(operation, finding, source=source)
+            _apply(operation, finding, evidence)
             # This proves acceptance but does not prove whether a concurrent
             # claim had already reached the network. Retain that distinction.
             ExternalAttempt.objects.filter(operation=operation, transport_outcome="pending").update(
@@ -1166,7 +1172,6 @@ def record_evidence(
                 error_kind="late_acceptance",
             )
         else:
-            evidence = _evidence(operation, finding, source)
             operation.last_evidence_at = max(
                 filter(None, [operation.last_evidence_at, evidence.observed_at])
             )
@@ -1233,7 +1238,8 @@ def apply_reconciliation(operation_id, token, finding: ReconciliationFinding) ->
     with transaction.atomic():
         operation = ExternalOperation.objects.select_for_update().get(pk=operation_id)
         _fenced(operation, token, OperationState.RECONCILING)
-        evidence = _apply(operation, finding, source="reconciliation")
+        evidence, _ = _evidence(operation, finding, "reconciliation")
+        _apply(operation, finding, evidence)
         operation.last_reconciled_at = timezone.now()
         if operation.pending_decision_id and operation.pending_decision.decision == "reconcile":
             _outcome(operation, "applied")

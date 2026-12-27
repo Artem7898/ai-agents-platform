@@ -1,5 +1,6 @@
 """Review and retry boundaries between dispatch, observation and recovery."""
 
+from dataclasses import replace
 from time import monotonic, sleep
 
 import pytest
@@ -151,3 +152,55 @@ def test_reviewed_retry_resolves_after_last_automatic_lookup(
         assert observed["reconcile_requests"] == operation.reconciliation_count
         assert observed["send_requests"] == (2 if result == "applied" else 1)
         assert observed["simulated_delivery_count"] == 1
+
+
+@pytest.mark.parametrize("event", ["none", "replay", "conflict", "new"])
+def test_only_new_evidence_can_invalidate_a_fresh_retry_lookup(event, setup):
+    operation = ledger.create(setup)
+    ledger.decision(operation, operation.owner, "approve")
+    first = services.claim_dispatch(operation.pk)
+    assert ledger.begin_reviewed_dispatch(first)
+    original = ledger.rejected()
+    services.complete_attempt(operation.pk, first.token, original)
+    approval = ledger.decision(operation, operation.owner)
+    ledger.reconciled(operation, ledger.rejected())
+    assert services.prepare_authorized_retry(operation.pk).retry_ready
+    retry = services.claim_dispatch(operation.pk)
+    operation.refresh_from_db()
+    version = operation.state_version
+    freshness = operation.last_reconciled_at
+    if event == "replay":
+        services.record_evidence(operation.pk, original, source="webhook")
+    elif event == "conflict":
+        with pytest.raises(services.IntentConflict):
+            services.record_evidence(
+                operation.pk, replace(original, authoritative=False), source="webhook"
+            )
+    elif event == "new":
+        services.record_evidence(operation.pk, ledger.rejected(), source="webhook")
+    operation.refresh_from_db()
+    assert operation.evidence.count() == 2 + int(event == "new")
+    assert operation.state_version == version + int(event == "new")
+    assert operation.last_reconciled_at == (None if event == "new" else freshness)
+    assert ledger.begin_reviewed_dispatch(retry) == (event != "new")
+    attempt = operation.attempts.get(authorization=approval)
+    if event == "new":
+        assert attempt.error_kind == "provider_evidence_changed"
+        assert attempt.transport_outcome == "not_sent"
+    else:
+        assert attempt.dispatch_authorized_at is not None
+
+
+def test_live_lookup_can_report_a_previously_recorded_event(setup):
+    operation = ledger.create(setup)
+    ledger.decision(operation, operation.owner, "approve")
+    first = services.claim_dispatch(operation.pk)
+    assert ledger.begin_reviewed_dispatch(first)
+    refusal = ledger.rejected()
+    services.complete_attempt(operation.pk, first.token, refusal)
+    ledger.decision(operation, operation.owner)
+    observed = ledger.reconciled(operation, refusal)
+    assert observed.evidence.count() == 1
+    assert observed.lease_token is None and observed.reconciliation_count == 1
+    assert services.prepare_authorized_retry(operation.pk).retry_ready
+    assert ledger.begin_reviewed_dispatch(services.claim_dispatch(operation.pk))
