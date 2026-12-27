@@ -349,7 +349,6 @@ def reserve(
             .exists()
         ):
             raise ValueError("llm_dispatch_unresolved")
-        now = timezone.now()
         checkpoint_usage = run.checkpoint.get("usage", {})
         existing_calls = (
             LLMInvocation.objects.filter(run=run).exclude(status="quota_denied").exists()
@@ -372,23 +371,8 @@ def reserve(
             raise ValueError("The run has an invalid token budget")
         run_denied = baseline + budget_tokens_for_run(run.pk) + estimated_tokens > run_limit
         owner_id = run.billing_owner_id
-        from src.trials.services import assert_run_entitlement
-
-        access = assert_run_entitlement(run)
-        trial = access.trial
-        if trial is not None:
-            period, billing_denied = None, None
-        elif access.workspace is not None:
-            period, billing_denied = access.period, None
-        else:
-            period, billing_denied = lock_current_period(owner_id)
+        trial, period, billing_denied, quota, window, now = _lock_admission(run)
         billing_denied = billing_denied or period_denial(period, estimated_tokens)
-        quota = (
-            OwnerQuota.objects.select_for_update().filter(owner_id=owner_id).first()
-            if owner_id
-            else None
-        )
-        window = _window(quota, now) if quota and quota.enabled else None
         denied = run_denied or billing_denied is not None
         if window:
             assert quota is not None
@@ -422,12 +406,8 @@ def reserve(
                 .first()
             )
         trial_denied, trial_cost = _trial_reservation(trial, funding, rate, estimated_tokens)
-        if trial is not None:
-            # The owner quota lock can wait beyond the deadline. Re-read after
-            # every admission lock and do not accept work on an earlier clock.
-            now = timezone.now()
-            if not trial.starts_at <= now < trial.ends_at:
-                trial_denied = "trial_expired"
+        if trial is not None and not trial.starts_at <= now < trial.ends_at:
+            trial_denied = "trial_expired"
         denied = denied or trial_denied is not None
         runtime_revision = None
         if runtime_id:
@@ -501,6 +481,36 @@ def reserve(
             invocation.pk, scope="run" if run_denied else "billing" if billing_denied else "owner"
         )
     return Reservation(invocation.pk, estimated_tokens, attempt)
+
+
+def _lock_admission(run):
+    """Return current buckets and a single admission time after the last lock."""
+    from src.trials.services import assert_run_entitlement
+
+    owner_id = run.billing_owner_id
+    for _ in range(3):
+        # Retry only bucket selection. Rolling back this savepoint releases
+        # stale locks so the next selection follows the same global lock order.
+        with transaction.atomic():
+            access = assert_run_entitlement(run)
+            if access.workspace is not None:
+                period, billing_denied = access.period, None
+            else:
+                period, billing_denied = lock_current_period(owner_id)
+            quota = (
+                OwnerQuota.objects.select_for_update().filter(owner_id=owner_id).first()
+                if owner_id
+                else None
+            )
+            window = _window(quota, timezone.now()) if quota and quota.enabled else None
+            now = timezone.now()
+            if all(
+                bucket is None or bucket.starts_at <= now < bucket.ends_at
+                for bucket in (period, window)
+            ):
+                return access.trial, period, billing_denied, quota, window, now
+            transaction.set_rollback(True)
+    raise RunStateConflict("Could not acquire current LLM accounting periods")
 
 
 @sync_to_async(thread_sensitive=True)

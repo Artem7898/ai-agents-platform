@@ -501,3 +501,28 @@ async def test_u06_u07_recovery_unlocks_only_settled_period(billing, monkeypatch
     assert counts(previous) == ((0, 1, 0, 12) if dispatched else (0, 0, 0, 0))
     assert counts(following) == (0, 0, 0, 0)
     assert (await LLMInvocation.objects.aget(pk=reservation.id)).billing_period_id == previous.pk
+
+
+async def test_paid_period_rollover_while_waiting_for_window_reselects_entitlement(
+    billing, monkeypatch
+):
+    following = await new_period_after_boundary(billing, monkeypatch)
+    now = billing.period.ends_at - timedelta(seconds=1)
+    monkeypatch.setattr(timezone, "now", lambda: now)
+    original = services._window
+
+    def lock_window(quota, at):
+        nonlocal now
+        window = original(quota, at)
+        now = following.starts_at
+        return window
+
+    monkeypatch.setattr(services, "_window", lock_window)
+    reservation = await admit(billing.run)
+    invocation = await LLMInvocation.objects.aget(pk=reservation.id)
+    assert invocation.started_at == following.starts_at
+    assert invocation.billing_period_id == following.pk
+    await billing.period.arefresh_from_db()
+    await following.arefresh_from_db()
+    assert (billing.period.reserved_tokens, billing.period.reserved_calls) == (0, 0)
+    assert (following.reserved_tokens, following.reserved_calls) == (20, 1)
