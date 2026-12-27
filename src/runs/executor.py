@@ -228,9 +228,7 @@ class WorkflowExecutor:
                 self.context[f"hitl_input_{node_id}"] = copy.deepcopy(command.input)
                 self._set_result(node_id, command.input)
                 self.checkpoint.completed.append(node_id)
-                await self._persist(RunStatus.RUNNING)
-                await self._event(EventType.HITL_RESUMED, {"node_id": node_id})
-                await self._event(EventType.NODE_EXIT, {"node_id": node_id}, snapshot=True)
+                await self._persist_approval(node_id)
             await self._run_with_deadline()
         except (RunCancelled, CancellationRequested):
             await self._finish(RunStatus.CANCELLED)
@@ -238,6 +236,25 @@ class WorkflowExecutor:
             await self._hold_access(error)
         except (WorkflowExecutionError, ValueError, KeyError, TypeError) as error:
             await self._fail_run(error)
+
+    async def _persist_approval(self, node_id: str) -> None:
+        from src.runs import persistence
+
+        if self.persistence is persistence:
+            await self._refresh_usage()
+            await persistence.save_progress(
+                self.run_id,
+                status=RunStatus.RUNNING.value,
+                checkpoint=self._checkpoint_data(),
+                execution_token=self.execution_token,
+                resumed_node_id=node_id,
+            )
+            self.run.status = RunStatus.RUNNING.value
+            return
+        # Preserve support for custom, in-memory RunPersistence adapters.
+        await self._persist(RunStatus.RUNNING)
+        await self._event(EventType.HITL_RESUMED, {"node_id": node_id})
+        await self._event(EventType.NODE_EXIT, {"node_id": node_id}, snapshot=True)
 
     def _restore(self) -> None:
         snapshot = self.run.workflow_snapshot

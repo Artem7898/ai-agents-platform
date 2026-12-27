@@ -7,6 +7,7 @@ from django.db import DatabaseError, transaction
 
 from src.agents.tool_registry import ToolRegistry
 from src.runs import persistence
+from src.runs.services import enqueue_resume
 from tests.integration import test_outbox_transport_retry as transport
 from tests.integration.test_outbox_transport_retry import MODEL, calls, completion, query, work
 
@@ -115,3 +116,58 @@ async def test_unknown_tool_outcome_is_never_redispatched_after_diagnosis(
     )
     assert run.status == "failed" and attempted == ["synthetic"]
     assert len(await calls(run)) == int(via_model)
+
+
+@pytest.mark.parametrize("interruption", ["none", "after_commit", "before_commit"])
+async def test_approval_and_history_commit_together(
+    start, owner, http, settings, monkeypatch, interruption
+):
+    run = await start(approval=True)
+    model = http.post(MODEL).mock(return_value=completion())
+    await work(run)
+    assert run.status == "waiting_human"
+    decision = {"node_id": "review", "input": {"approved": True}}
+    await enqueue_resume(run.pk, decision, owner)
+    with monkeypatch.context() as fault:
+        if interruption == "after_commit":
+            expire_after_commit(
+                fault,
+                http,
+                settings,
+                lambda kind, data: kind == "status_changed" and data["status"] == "running",
+            )
+        elif interruption == "before_commit":
+            append = persistence._append_locked
+
+            def fail_on_exit(run, event_type, payload, context_snapshot):
+                if event_type == "node_exit" and payload["node_id"] == "review":
+                    raise DatabaseError("synthetic unavailable journal")
+                return append(run, event_type, payload, context_snapshot)
+
+            fault.setattr(persistence, "_append_locked", fail_on_exit)
+        await work(run)
+    command = await run.commands.aget(topic="resume_workflow")
+    if interruption == "after_commit":
+        assert command.status == "processing"
+        assert run.status == "running" and "review" in run.checkpoint["completed"]
+        assert model.call_count == 0
+        await work(run)
+    elif interruption == "before_commit":
+        assert command.status == "pending"
+        assert run.status == "waiting_human"
+        assert not run.checkpoint["human_inputs"]
+        assert not await run.event_records.filter(event_type="hitl_resumed").aexists()
+        http.advance(2)
+        await work(run)
+    assert run.status == "completed" and model.call_count == 1
+    assert run.checkpoint["human_inputs"] == {"review": {"approved": True}}
+    history = [e async for e in run.event_records.filter(payload__node_id="review")]
+    assert [e.event_type for e in history] == [
+        "node_enter",
+        "hitl_waiting",
+        "hitl_resumed",
+        "node_exit",
+    ]
+    assert history[-2].context_snapshot is None
+    assert history[-1].context_snapshot["hitl_input_review"] == {"approved": True}
+    assert "ask" not in history[-1].context_snapshot["nodes"]
