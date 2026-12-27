@@ -12,7 +12,7 @@ import math
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from django.conf import settings
@@ -756,6 +756,12 @@ def _spent_attempts(operation: ExternalOperation) -> int:
     return operation.attempt_count - operation.attempts.filter(transport_outcome="not_sent").count()
 
 
+def dispatch_budget_exhausted(operation: ExternalOperation) -> bool:
+    """Use the same budget for review advice and the locked claim decision."""
+    limit = int(getattr(settings, "SIDE_EFFECTS_MAX_ATTEMPTS", 3))
+    return operation.attempt_count >= limit and _spent_attempts(operation) >= limit
+
+
 def claim_dispatch(
     operation_id, *, expected_version: int | None = None, if_available: ClaimGuard | None = None
 ) -> DispatchClaim | None:
@@ -807,7 +813,7 @@ def claim_dispatch(
             _outcome(operation, "denied")
             _save(operation, reason_code=TransitionReason.OWNER_AUTHORIZATION_CHANGED)
             return None
-        if _spent_attempts(operation) >= int(getattr(settings, "SIDE_EFFECTS_MAX_ATTEMPTS", 3)):
+        if dispatch_budget_exhausted(operation):
             operation.state = OperationState.HELD
             operation.retry_ready = False
             _outcome(operation, "denied")
@@ -1040,23 +1046,19 @@ def _evidence(
         "is_authoritative": finding.authoritative,
         "completeness_scope": finding.completeness_scope,
     }
-    fingerprint = {key: value for key, value in data.items() if key != "source"}
-    digest = (
-        finding.evidence_hash
-        or hashlib.sha256(
-            json.dumps(
-                {
-                    **fingerprint,
-                    "operation": str(operation.id),
-                    "provider_occurred_at": finding.provider_occurred_at.isoformat()
-                    if finding.provider_occurred_at
-                    else None,
-                },
-                sort_keys=True,
-                separators=(",", ":"),
-            ).encode()
-        ).hexdigest()
-    )
+
+    def internal_digest(occurred: datetime | None) -> str:
+        fields = {key: value for key, value in data.items() if key != "source"}
+        fields["operation"] = str(operation.id)
+        fields["provider_occurred_at"] = occurred.isoformat() if occurred else None
+        encoded = json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()
+        return hashlib.sha256(encoded).hexdigest()
+
+    # Provider-supplied byte commitments stay strict. For internally generated
+    # digests, the same instant must not depend on the sender's UTC offset.
+    occurred = finding.provider_occurred_at
+    canonical = occurred.astimezone(UTC) if occurred else None
+    digest = finding.evidence_hash or internal_digest(canonical)
     evidence, created = ProviderEvidence.objects.get_or_create(
         provider=operation.provider,
         provider_binding_hash=operation.provider_binding_hash,
@@ -1066,10 +1068,14 @@ def _evidence(
     if not created and any(
         (
             evidence.operation_id != operation.id,
-            evidence.evidence_hash != digest,
+            # A replay of the original pre-UTC observation remains valid.
+            evidence.evidence_hash != digest
+            and (
+                bool(finding.evidence_hash) or evidence.evidence_hash != internal_digest(occurred)
+            ),
             evidence.finding != finding.finding.value,
             evidence.provider_reference != finding.provider_reference,
-            evidence.provider_occurred_at != finding.provider_occurred_at,
+            evidence.provider_occurred_at != canonical,
             evidence.is_authoritative != finding.authoritative,
             evidence.completeness_scope != finding.completeness_scope,
             evidence.event_type != finding.event_type,
@@ -1123,12 +1129,49 @@ def _apply(
     _clear_lease(operation)
 
 
+def _require_evidence_review(
+    operation: ExternalOperation, attempt: ExternalAttempt | None = None
+) -> ExternalOperation:
+    """Isolate a conflicting event while holding the fenced operation lock.
+
+    No new evidence is trusted or attached. Even an idempotent provider must
+    not inherit a retry grant from a lookup with a conflicting event ID.
+    """
+    now = timezone.now()
+    reason = TransitionReason.PROVIDER_EVIDENCE_CONFLICT
+    if attempt is not None:
+        attempt.transport_outcome = Finding.UNKNOWN
+        attempt.response_at = now
+        attempt.error_kind = reason
+        attempt.save(update_fields=["transport_outcome", "response_at", "error_kind"])
+    decision_id = operation.pending_decision_id
+    operation.state = OperationState.REVIEW_REQUIRED
+    operation.last_finding = Finding.UNKNOWN
+    operation.unknown_since = operation.unknown_since or now
+    operation.retry_ready = False
+    operation.next_reconcile_at = None
+    operation.last_reconciled_at = None
+    _clear_lease(operation)
+    _outcome(operation, "denied")
+    _save(
+        operation,
+        reason_code=reason,
+        attempt_id=attempt.pk if attempt else None,
+        decision_id=decision_id,
+    )
+    return operation
+
+
 def complete_attempt(operation_id, token, finding: ReconciliationFinding) -> ExternalOperation:
     _enabled()
     with transaction.atomic():
         operation = ExternalOperation.objects.select_for_update().get(pk=operation_id)
         _fenced(operation, token, OperationState.DISPATCHING)
         attempt = ExternalAttempt.objects.get(operation=operation, worker_token=token)
+        try:
+            evidence, _ = _evidence(operation, finding, "dispatch")
+        except IntentConflict:
+            return _require_evidence_review(operation, attempt)
         attempt.response_at = timezone.now()
         attempt.transport_outcome = proven_finding(finding).value
         attempt.provider_reference = finding.provider_reference
@@ -1136,7 +1179,6 @@ def complete_attempt(operation_id, token, finding: ReconciliationFinding) -> Ext
         attempt.save(
             update_fields=["response_at", "transport_outcome", "provider_reference", "error_kind"]
         )
-        evidence, _ = _evidence(operation, finding, "dispatch")
         _apply(operation, finding, evidence)
         _save(
             operation,
@@ -1245,7 +1287,10 @@ def apply_reconciliation(operation_id, token, finding: ReconciliationFinding) ->
     with transaction.atomic():
         operation = ExternalOperation.objects.select_for_update().get(pk=operation_id)
         _fenced(operation, token, OperationState.RECONCILING)
-        evidence, _ = _evidence(operation, finding, "reconciliation")
+        try:
+            evidence, _ = _evidence(operation, finding, "reconciliation")
+        except IntentConflict:
+            return _require_evidence_review(operation)
         _apply(operation, finding, evidence)
         operation.last_reconciled_at = timezone.now()
         if operation.pending_decision_id and operation.pending_decision.decision == "reconcile":

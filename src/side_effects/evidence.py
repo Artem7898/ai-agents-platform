@@ -60,6 +60,7 @@ _REASONS = {
     "dispatch_guard_denied",
     "dispatch_observed",
     "provider_evidence_observed",
+    "provider_evidence_conflict",
     "reconciliation_budget_exhausted",
     "reconciliation_claimed",
     "reconciliation_observed",
