@@ -205,3 +205,71 @@ def test_corrupted_evidence_blocks_recovery_before_the_next_dispatch(monkeypatch
     assert solana_worker.report(adapter)["ending_balance_lamports"] == 998_995_000
     solana_worker.process_batch(adapter)
     assert solana_worker.report(adapter)["ending_balance_lamports"] == 989_980_000
+
+
+@pytest.mark.parametrize("position", [1, 2, 3, 4])
+def test_same_recipient_second_interruption(position):
+    payload = transfer(1_000_000)
+    adapter = provider.PostgresSolanaAdapter.prepare([(f"payment-{j}", payload) for j in range(4)])
+    adapter.authorize()
+    assert solana_worker.process_batch(adapter, interrupt_after=position)
+    interrupted = solana_worker.report(adapter)
+    assert interrupted["accepted_count"] == position - 1
+    assert interrupted["debit_count"] == position
+    assert interrupted["total_fee_lamports"] == 5_000 * position
+    second = provider.PostgresSolanaAdapter(adapter.ledger_id)
+    assert not solana_worker.process_batch(second, interrupt_after=position)
+    completed = solana_worker.report(second)
+    assert completed["accepted_count"] == completed["debit_count"] == 4
+    assert completed["ending_balance_lamports"] == 995_980_000
+    assert sum(row["recovered"] for row in completed["transactions"]) == 1
+    assert not solana_worker.process_batch(second)
+    assert completed == solana_worker.report(second)
+
+
+@pytest.mark.parametrize("drained", [True, False])
+def test_recover_distinguishes_unfunded_fee_from_declined_transfer(drained, monkeypatch):
+    adapter = provider.PostgresSolanaAdapter.prepare(
+        [
+            ("first", transfer(999_995_000 if drained else 1_000_000)),
+            ("next", transfer(1_000_000_000)),
+            ("later", transfer()),
+        ]
+    )
+    adapter.authorize()
+    assert solana_worker.process_batch(adapter, interrupt_after=1)
+    apply = provider._apply
+    calls = []
+
+    def count(ledger, row):
+        calls.append(row.position)
+        return apply(ledger, row)
+
+    monkeypatch.setattr(provider, "_apply", count)
+    snapshots = []
+    for _ in range(2):
+        reopened = provider.PostgresSolanaAdapter(adapter.ledger_id)
+        reason = "Transfer 2 blocked: .*0 lamports available" if drained else "declined"
+        with pytest.raises(provider.LedgerError, match=reason):
+            solana_worker.process_batch(reopened)
+        snapshots.append(solana_worker.report(reopened))
+    current, repeated = snapshots
+    assert current == repeated
+    assert current["accepted_count"] == current["debit_count"] == 1
+    first, next_row, later = current["transactions"]
+    assert first["recovered"] and first["status"] == "accepted"
+    assert later["status"] == "prepared"
+    assert not SolanaReceipt.objects.filter(transfer__position=3).exists()
+    if drained:
+        assert calls == []
+        assert next_row["status"] == "blocked"
+        assert next_row["blocked_reason"] == "insufficient_fee_balance"
+        assert next_row["committed_at"] is None and next_row["signature"] == ""
+        assert not SolanaReceipt.objects.filter(transfer__position=2).exists()
+        assert current["ending_balance_lamports"] == 0
+        assert current["total_fee_lamports"] == 5_000
+    else:
+        assert calls == [2]
+        assert next_row["status"] == "not_accepted_proven"
+        assert not SolanaReceipt.objects.get(transfer__position=2).successful
+        assert current["total_fee_lamports"] == 10_000
