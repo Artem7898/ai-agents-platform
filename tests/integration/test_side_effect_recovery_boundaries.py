@@ -91,7 +91,8 @@ def test_negative_lookup_does_not_settle_unreviewed_or_historical_post(setup, se
     assert retry.outcome.result == "denied"
 
 
-def test_older_prepared_retry_cannot_use_snapshot_to_authorize_delayed_post(setup):
+@pytest.mark.parametrize("withdraw", [False, True])
+def test_older_prepared_retry_cannot_use_snapshot_to_authorize_delayed_post(setup, withdraw):
     operation = ledger.create(setup)
     ledger.decision(operation, operation.owner, "approve")
     first = services.claim_dispatch(operation.pk)
@@ -103,8 +104,15 @@ def test_older_prepared_retry_cannot_use_snapshot_to_authorize_delayed_post(setu
     # Simulate a pre-upgrade retry prepared from a negative lookup even
     # though the original authorized POST never returned a terminal refusal.
     operation.attempts.filter(pk=first.attempt_id).update(transport_outcome="unknown")
-    assert services.claim_dispatch(operation.pk) is None
-    assert retry.outcome.result == "denied"
+    if withdraw:
+        services.request_revocation(operation.pk, retry.pk, operation.owner_id, "changed_mind")
+        operation.refresh_from_db()
+        assert retry.outcome.result == "revoked"
+        assert operation.state == "review_required" and operation.last_finding == "unknown"
+        assert operation.unknown_since is not None and operation.next_reconcile_at is not None
+    else:
+        assert services.claim_dispatch(operation.pk) is None
+        assert retry.outcome.result == "denied"
     assert operation.attempts.count() == 1
 
 
