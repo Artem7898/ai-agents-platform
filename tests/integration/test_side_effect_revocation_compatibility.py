@@ -567,3 +567,16 @@ def test_negative_lookup_cannot_settle_an_authorized_but_delayed_post(
     operation = services.record_evidence(operation.pk, effects.accepted(), source="webhook")
     assert operation.state == "accepted" and operation.revocations.count() == 1
     assert operation.attempt_count == operation.reconciliation_count == 1
+
+
+def test_audit_fields_reference_claim_before_stop(operation_factory, settings):
+    settings.SIDE_EFFECTS_REQUIRE_INITIAL_APPROVAL = True
+    op = operation_factory()
+    decision = effects.decision(op, op.owner, "approve")
+    claim = services.claim_dispatch(op.pk)
+    event, _ = services.request_revocation(op.pk, decision.pk, op.owner_id, "changed_mind")
+    op.refresh_from_db()
+    transition = op.transitions.get(state_version=event.state_version)
+    assert op.state == "held"
+    assert event.phase_at_request == "claimed"
+    assert transition.attempt_id == claim.attempt_id == event.attempt_id

@@ -200,3 +200,40 @@ def test_report_rejects_other_owners_duplicates_and_unreviewed_runs(cohort, tmp_
     runs[1].save(update_fields=["status"])
     with pytest.raises(CommandError, match="completed or manually handed-off"):
         report(path, owner, staff, data)
+
+
+@pytest.mark.parametrize("case", ["partial", "absent", "two-attempts", "manual"])
+def test_missing_costs_and_denominators(cohort, tmp_path, case):
+    owner, staff, runs = cohort
+    data = measurements(runs)
+    data["economics"]["monthly_fixed_cost"] = "5000"
+    for row in data["tickets"]:
+        row["baseline_decision"] = row["expected_decision"]
+    attempt(runs[1], 1, cost=Decimal("0.25"))
+    if case == "partial":
+        attempt(runs[0], 1, cost=None)
+    if case == "two-attempts":
+        attempt(runs[0], 1, cost=Decimal("0.10"))
+        attempt(runs[0], 2, cost=Decimal("0.20"))
+    if case == "manual":
+        runs[0].status = "failed"
+        runs[0].checkpoint = {}
+        runs[0].save(update_fields=["checkpoint", "status"])
+        RunEvent.objects.create(
+            run=runs[0],
+            sequence=1,
+            event_type=MANUAL_HANDOFF_EVENT,
+            payload={"action": "handoff"},
+        )
+    result = report(tmp_path / "sample.json", owner, staff, data)
+    assert result["routing_errors"]["baseline"] == 0
+    assert result["financial_projection"]["projected_payback_months"] is None
+    costs = result["model_cost_estimates"]
+    if case == "two-attempts":
+        assert costs["dispatched_attempts"] == 3
+    else:
+        assert costs["complete_estimate_per_ticket"] is None
+    if case == "manual":
+        assert result["recommendations"]["accepted_unchanged_percent"] == "100.00"
+    else:
+        assert result["recommendations"]["accepted_unchanged_percent"] == "50.00"

@@ -194,3 +194,9 @@ async def test_history_limit_preserves_previously_issued_receipts():
     for index, receipt in enumerate(receipts):
         assert receipt.finding == Finding.ACCEPTED
         assert receipt == await adapter.send(intent_key=str(index), payload=payload)
+
+
+def test_one_lamport_is_a_positive_integer():
+    from src.side_effects.providers.solana import _transfer_fields
+
+    assert _transfer_fields(transfer(Pubkey.new_unique(), 1))[1] == 1

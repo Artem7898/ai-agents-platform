@@ -334,3 +334,9 @@ def test_out_of_band_journal_hole_does_not_invent_a_measured_duration(operation_
     assert result["resolution_duration_seconds"]["count"] == 0
     assert result["resolution_duration_seconds"]["accepted_without_measured_history"] == 1
     assert result["authoritative_resolution_count"] == 1
+
+
+def test_review_age_begins_at_zero(operation_factory):
+    op = operation_factory()
+    assert op.unknown_since
+    assert operation_review_status(op, op.unknown_since)["review_age_seconds"] == 0

@@ -53,6 +53,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -186,4 +187,113 @@ it("renders equal invoice instants identically and distinguishes different times
     ),
   ).toEqual([same, same, later]);
   expect(same).not.toBe(later);
+});
+
+async function renderFundedPeriod(offset = -1000) {
+  const end = "2026-12-15T22:20:00Z";
+  const rows: Record<string, unknown[]> = {
+    "billing-plans": [
+      {
+        id: "p",
+        version: "1",
+        code: "p",
+        name: "Synthetic",
+        currency: "USD",
+        price_minor: 1000,
+        overage_per_million_tokens_minor: 1,
+        overage_per_request_minor: 1,
+        included_tokens: 100,
+        included_requests: 10,
+        enabled: true,
+      },
+    ],
+    "billing-subscriptions": [
+      {
+        id: "s",
+        mode: "test",
+        owner: 1,
+        status: "active",
+        plan: "p",
+        cancel_at_period_end: false,
+        next_overage_limit_minor: 200,
+      },
+    ],
+    "billing-periods": [
+      {
+        id: "1",
+        subscription: "s",
+        plan: "p",
+        starts_at: "2026-11-15T22:20:00Z",
+        ends_at: end,
+        paid_at: "2026-11-15T22:20:00Z",
+        closed_at: null,
+        overage_limit_minor: 500,
+        used_tokens: 1,
+        reserved_tokens: 0,
+        used_calls: 1,
+        reserved_calls: 0,
+        invoices: [],
+      },
+    ],
+  };
+  vi.mocked(api)
+    .mockReset()
+    .mockImplementation(async (path) => {
+      const results = rows[path.split("/")[0]] ?? [];
+      return { count: results.length, results };
+    });
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse(end) + offset);
+  await render();
+}
+
+it("uses the UTC day, even near midnight", async () => {
+  await renderFundedPeriod();
+  expect(container.textContent).toContain("Funded through Dec 15, 2026 (UTC)");
+});
+it("excludes a period at the exact end instant", async () => {
+  await renderFundedPeriod(0);
+  expect(container.textContent).toContain(
+    "No funded period is currently available",
+  );
+});
+it("keeps the hundredths correctly aligned for a single fractional digit", async () => {
+  await renderFundedPeriod();
+  const button = Array.from(container.querySelectorAll("button")).find((b) =>
+    b.textContent?.includes("Set future limit"),
+  )!;
+  await act(async () => button.click());
+  const input = document.querySelector<HTMLInputElement>(
+    'input[type="number"]',
+  )!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!.call(input, "12.5");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => {
+    input
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+  const req = vi
+    .mocked(api)
+    .mock.calls.find(([path]) => path.includes("set-overage-limit"));
+  expect(req?.[1]?.body).toEqual({ overage_limit_minor: 1250 });
+});
+it("marks localized content with the correct language", async () => {
+  const previous = document.documentElement.lang;
+  try {
+    await act(async () =>
+      root.render(
+        <I18nProvider initialLocale="ru">
+          <span>Тест</span>
+        </I18nProvider>,
+      ),
+    );
+    expect(document.documentElement.lang).toEqual("ru");
+  } finally {
+    document.documentElement.lang = previous;
+  }
 });
