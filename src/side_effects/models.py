@@ -27,6 +27,7 @@ class TransitionReason(models.TextChoices):
     DISPATCH_GUARD_DENIED = "dispatch_guard_denied", "Final dispatch guard denied request"
     DISPATCH_OBSERVED = "dispatch_observed", "Dispatch result observed"
     PROVIDER_EVIDENCE_OBSERVED = "provider_evidence_observed", "Provider evidence observed"
+    PROVIDER_EVIDENCE_CONFLICT = "provider_evidence_conflict", "Conflicting provider evidence"
     RECONCILIATION_BUDGET_EXHAUSTED = (
         "reconciliation_budget_exhausted",
         "Reconciliation budget exhausted",

@@ -23,7 +23,7 @@ from src.runs.exceptions import CancellationRequested, ExecutionLeaseLost, RunSt
 from src.runs.models import WorkflowRun
 from src.runs.persistence import _append_locked, _assert_lease
 
-from .contracts import InvocationContext, QuotaExceeded, Reservation
+from .contracts import InvocationContext, QuotaExceeded, Reservation, retryable_provider_code
 from .models import LLMInvocation, LLMRate, OwnerQuota, QuotaWindow
 
 _FINAL_STATUSES = {"succeeded", "failed", "cancelled", "unknown"}
@@ -236,9 +236,11 @@ def _assert_invocation_token(invocation, token):
 def _release(invocation, period, window, total=None, *, trial=None, not_sent=False):
     if not invocation.reservation_active:
         return
-    for bucket in (period, window, trial):
-        if bucket is None:
-            continue
+    buckets = [bucket for bucket in (period, window, trial) if bucket is not None]
+    # A valid individual provider total can still overflow an existing bigint ledger.
+    if total is not None and any(bucket.used_tokens + total >= 2**63 for bucket in buckets):
+        raise ValueError("Usage exceeds the accounting counter range")
+    for bucket in buckets:
         bucket.reserved_tokens -= invocation.reserved_tokens
         if invocation.dispatched_at is None:
             bucket.reserved_calls -= 1
@@ -339,16 +341,29 @@ def reserve(
         logical = LLMInvocation.objects.filter(
             run=run, node_id=context.node_id, logical_call=context.logical_call
         )
-        if (
-            context.execution_token is not None
-            and logical.filter(
-                Q(finished_at__isnull=True) | Q(status="cancelled", reservation_active=True),
-                dispatched_at__isnull=False,
+        if context.execution_token is not None:
+            previous = logical.filter(dispatched_at__isnull=False).exclude(
+                execution_token=context.execution_token
             )
-            .exclude(execution_token=context.execution_token)
-            .exists()
-        ):
-            raise ValueError("llm_dispatch_unresolved")
+            if previous.filter(
+                Q(finished_at__isnull=True) | Q(status="cancelled", reservation_active=True)
+            ).exists():
+                raise ValueError("llm_dispatch_unresolved")
+            # A successor can see a committed HTTP result before the graph checkpoint.
+            # Reuse the transport's retry policy under the same run lock as admission.
+            # The accounting ledger deliberately stores no model response to replay.
+            settled = (
+                previous.filter(status__in=("failed", "succeeded"))
+                .order_by("-attempt")
+                .values_list("status", "error_code")
+                .first()
+            )
+            if settled is not None:
+                status, code = settled
+                if status == "succeeded":
+                    raise ValueError("llm_response_not_checkpointed")
+                if not retryable_provider_code(code or ""):
+                    raise ValueError("llm_permanent_provider_failure")
         checkpoint_usage = run.checkpoint.get("usage", {})
         existing_calls = (
             LLMInvocation.objects.filter(run=run).exclude(status="quota_denied").exists()
@@ -415,6 +430,8 @@ def reserve(
             snapshot = run.runtime_snapshots.get(str(runtime_id), {})
             if isinstance(snapshot, dict):
                 runtime_revision = snapshot.get("revision")
+        # The original lease may have expired while waiting for any admission lock.
+        _assert_lease(run, context.execution_token)
         invocation = LLMInvocation.objects.create(
             run=run,
             owner_id=owner_id,
@@ -567,6 +584,25 @@ def mark_dispatched(
         _event(run, invocation, "llm.dispatched")
 
 
+def _usage_additions(invocation, supplied):
+    """Return only new evidence. Omitting a previously supplied field is a no-op."""
+    additions = {}
+    for field, value in supplied.items():
+        if value is None:
+            continue
+        existing = getattr(invocation, field)
+        if existing is None:
+            additions[field] = value
+        elif existing != value:
+            raise ValueError("Usage evidence conflicts with known values and cannot be overwritten")
+    total = additions.get("total_tokens", invocation.total_tokens)
+    prompt = additions.get("prompt_tokens", invocation.prompt_tokens) or 0
+    completion = additions.get("completion_tokens", invocation.completion_tokens) or 0
+    if total is not None and total < prompt + completion:
+        raise ValueError("Reported usage conflicts with known token components")
+    return additions
+
+
 @sync_to_async(thread_sensitive=True)
 def finalize(
     invocation_id: UUID,
@@ -585,29 +621,33 @@ def finalize(
         _assert_invocation_token(invocation, execution_token)
         if invocation.status == "quota_denied":
             raise ValueError("A denied invocation cannot be settled")
-        existing = {field: getattr(invocation, field) for field in _METRICS}
-        if invocation.finished_at is not None:
-            if invocation.status != status:
-                raise ValueError("An invocation settlement cannot change its outcome")
-            for field, value in metrics.items():
-                if existing[field] is not None and value is not None and existing[field] != value:
-                    raise ValueError("Reported usage cannot be overwritten")
-            if not any(
-                value is not None and existing[field] is None for field, value in metrics.items()
+        reviewed = invocation.usage_status == "reconciled"
+        if invocation.finished_at is not None and invocation.status != status:
+            # Recovery followed by a manual total can precede the original response.
+            # Only accept its matching cost detail, never rewrite the reviewed outcome.
+            if not (
+                reviewed
+                and invocation.status == "unknown"
+                and status == "succeeded"
+                and invocation.trial_funding == "platform"
+                and execution_token is not None
+                and invocation.dispatched_at is not None
+                and invocation.total_tokens is not None
+                and invocation.total_tokens == metrics["total_tokens"]
             ):
-                return
+                raise ValueError("An invocation settlement cannot change its outcome")
+        additions = _usage_additions(invocation, metrics)
+        if invocation.finished_at is not None and not additions:
+            return
         if invocation.dispatched_at is None and (
             status not in {"failed", "cancelled"}
             or any(value is not None for value in metrics.values())
         ):
             raise ValueError("An undispatched invocation cannot report provider usage")
-        for field, value in metrics.items():
-            if value is not None:
-                setattr(invocation, field, value)
-        known_parts = (invocation.prompt_tokens or 0) + (invocation.completion_tokens or 0)
-        if invocation.total_tokens is not None and invocation.total_tokens < known_parts:
-            raise ValueError("Reported usage conflicts with known token components")
-        invocation.status = status
+        for field, value in additions.items():
+            setattr(invocation, field, value)
+        if not reviewed:
+            invocation.status = status
         invocation.finished_at = invocation.finished_at or timezone.now()
         invocation.provider_request_id = (
             _safe_identifier(provider_request_id, 128) or invocation.provider_request_id
@@ -619,8 +659,11 @@ def finalize(
             _release(invocation, period, window, trial=trial, not_sent=True)
         elif invocation.total_tokens is not None:
             _release(invocation, period, window, invocation.total_tokens, trial=trial)
-        known = sum(getattr(invocation, field) is not None for field in _METRICS)
-        invocation.usage_status = "reported" if known == 3 else "partial" if known else "unknown"
+        if not reviewed:
+            known = sum(getattr(invocation, field) is not None for field in _METRICS)
+            invocation.usage_status = (
+                "reported" if known == 3 else "partial" if known else "unknown"
+            )
         _price(invocation)
         _settle_trial_cost(invocation, trial, not_sent=invocation.dispatched_at is None)
         invocation.save()
@@ -646,28 +689,14 @@ def reconcile(
         raise ValueError("Reconciliation requires valid usage including a total")
     with transaction.atomic():
         run, period, window, trial, invocation = _locked(invocation_id)
+        additions = _usage_additions(invocation, supplied)
         if invocation.usage_status == "reconciled":
             if not_sent:
                 if invocation.error_code == "reconciled_not_sent":
                     return invocation
-            elif all(getattr(invocation, field) == value for field, value in supplied.items()):
+            elif not additions:
                 return invocation
-            elif (
-                invocation.trial_cost_reservation_active
-                and all(
-                    getattr(invocation, field) is None or getattr(invocation, field) == value
-                    for field, value in supplied.items()
-                )
-                and any(
-                    getattr(invocation, field) is None and value is not None
-                    for field, value in supplied.items()
-                )
-            ):
-                # A prior total-only reconciliation could settle tokens while
-                # leaving the trial's input/output price split unknown. Permit
-                # compatible additional evidence to release that separate hold.
-                pass
-            else:
+            elif not invocation.trial_cost_reservation_active:
                 raise ValueError("Reconciliation evidence conflicts with the existing settlement")
         if invocation.usage_status == "reported" or invocation.status == "quota_denied":
             raise ValueError("Known reported usage cannot be reconciled")
@@ -696,10 +725,7 @@ def reconcile(
             # Dispatched attempts may still need their cost split completed.
             if invocation.dispatched_at is None and not invocation.reservation_active:
                 raise ValueError("A released undispatched invocation cannot report usage")
-            for field, value in supplied.items():
-                existing = getattr(invocation, field)
-                if existing is not None and value != existing:
-                    raise ValueError("Reconciliation cannot overwrite reported usage")
+            for field, value in additions.items():
                 setattr(invocation, field, value)
             _release(invocation, period, window, total_tokens, trial=trial)
             if invocation.finished_at is None:

@@ -98,6 +98,12 @@ The optional [external-operation ledger](docs/side-effects.md) records logical i
 
 [Recovery Safety + Independent Evidence + Human-Centered UX audit](docs/audits/recovery-evidence-ux.md) separates existing functionality, completed gaps and deferred real-provider work. The optional path adds a versioned transition journal, fresh-proof collector/offline verifier, clearer operator review and read-only overdue monitoring. [Reproduce the local proof](docs/recovery-evidence-demo.md); it checks a separate synthetic receiver and does not certify real email delivery.
 
+## Recovery and operator review
+
+A worker can recover a completed approval without spending a sibling branch’s attempts. It checks the recorded LLM outcome before sending again. A conflicting receipt puts only the affected operation into review so the rest of the batch can continue.
+
+Before restarting workers, apply migrations with `uv run --frozen --all-extras python manage.py migrate`. Migration `side_effects.0006` adds the conflict reason to Django’s choices. It adds no database columns. See [worker recovery](docs/operations.md), [usage reconciliation](docs/llm-usage.md), [receipt review](docs/side-effects.md) and [workflow editing](docs/console.md).
+
 ## Independent Evidence Review
 
 AI Agents Platform has a publicly available, limited

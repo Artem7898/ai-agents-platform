@@ -342,8 +342,7 @@ class WorkflowExecutor:
                 if predecessors and not any(self._edge_enabled(edge) for edge in predecessors):
                     self.checkpoint.skipped.append(node.id)
                     terminal.add(node.id)
-                    await self._persist(RunStatus.RUNNING)
-                    await self._event(EventType.NODE_SKIPPED, {"node_id": node.id})
+                    await self._persist_node(node, EventType.NODE_SKIPPED)
                     progressed = True
                     continue
                 await self._execute_node(node)
@@ -376,13 +375,11 @@ class WorkflowExecutor:
                 raise WorkflowExecutionError("Run node budget exceeded")
             self.checkpoint.executed_steps += 1
             state["entered"] = True
-            await self._persist(RunStatus.RUNNING)
-            await self._event(EventType.NODE_ENTER, {"node_id": node.id, "kind": node.kind.value})
+            await self._persist_node(node, EventType.NODE_ENTER)
         try:
             if node.kind == NodeKind.HITL_APPROVAL:
                 self.checkpoint.waiting.append(node.id)
-                await self._persist(RunStatus.RUNNING)
-                await self._event(EventType.HITL_WAITING, {"node_id": node.id})
+                await self._persist_node(node, EventType.HITL_WAITING)
                 return
             if node.kind == NodeKind.LLM_CALL:
                 result = await self._handle_llm_call(node)
@@ -395,8 +392,7 @@ class WorkflowExecutor:
                 result = evaluate_condition(predicate, self.context)
             self._set_result(node.id, result)
             self.checkpoint.completed.append(node.id)
-            await self._persist(RunStatus.RUNNING)
-            await self._event(EventType.NODE_EXIT, {"node_id": node.id}, snapshot=True)
+            await self._persist_node(node, EventType.NODE_EXIT)
         except RetryableExecutionError as error:
             # Preserve pending tool work, granted repairs, elapsed execution
             # time and all physical attempts before releasing this lease.
@@ -418,8 +414,9 @@ class WorkflowExecutor:
         ):
             raise
         except Exception as error:
-            await self._event(EventType.NODE_FAILED, {"node_id": node.id, "error": str(error)})
-            raise WorkflowExecutionError(f"Node {node.id} failed: {error}") from error
+            # A committed diagnosis must never leave a running checkpoint
+            # from which recovery can dispatch the same failed call again.
+            raise WorkflowNodeFailure(node.id, str(error)) from error
 
     def _defer_provider_failure(self, error: ProviderTransportError) -> None:
         if self._metered and self.execution_token is not None and error.retryable:
@@ -846,7 +843,7 @@ class WorkflowExecutor:
                     idempotency_key=context.idempotency_key,
                     execution_context=context,
                 )
-            except DatabaseError:
+            except (DatabaseError, ConnectionError):
                 # A tool may already have sent a write before losing its own
                 # receipt. Keep checkpoint/authorization errors outside this
                 # boundary so worker persistence failures still propagate.
@@ -1004,6 +1001,27 @@ class WorkflowExecutor:
             execution_token=self.execution_token,
         )
         self.run.status = status.value
+
+    async def _persist_node(self, node: WorkflowNodeSpec, kind: EventType) -> None:
+        from src.runs import persistence
+
+        payload = {"node_id": node.id}
+        if kind == EventType.NODE_ENTER:
+            payload["kind"] = node.kind.value
+        if self.persistence is persistence:
+            await self._refresh_usage()
+            await persistence.save_progress(
+                self.run_id,
+                status=RunStatus.RUNNING.value,
+                checkpoint=self._checkpoint_data(),
+                execution_token=self.execution_token,
+                node_event=(kind, payload),
+            )
+            self.run.status = RunStatus.RUNNING.value
+            return
+        # Custom persistence adapters still use the original protocol.
+        await self._persist(RunStatus.RUNNING)
+        await self._event(kind, payload, snapshot=kind == EventType.NODE_EXIT)
 
     async def _event(
         self, event_type: EventType, payload: dict[str, Any], *, snapshot: bool = False

@@ -271,6 +271,18 @@ uv run --frozen --all-extras pytest -ra \
   tests/integration/test_side_effects_browser.py
 ```
 
+## Handling conflicting receipts and holds
+
+When dispatch or reconciliation encounters a reused provider event ID with different evidence, the worker preserves the original evidence, records `provider_evidence_conflict`, and moves only that operation to `review_required`. A pending retry is denied. The worker continues with unrelated operations. Compare the operation, event ID and provider record before requesting another reconciliation. Never infer rejection from the conflict.
+
+Internally generated evidence uses UTC for the event instant. For example, `2026-12-15T09:00:00+09:00` and `2026-12-15T00:00:00Z` match. Older internal records can still be replayed with the original offset. For provider-supplied digests the exact bytes still matter. Do not rewrite stored evidence to resolve a difference.
+
+- If an earlier sender may still complete, the console, API and review metrics count the outcome as unknown, even for older records. Taking a reconciliation lease does not reset the age of the case.
+- For a voluntary hold before the first send in a workflow without initial approval, reconcile first. After definitive non-acceptance, request an explicit `retry`. The worker checks again before sending. Existing approval and withdrawal rules still apply.
+- Once the dispatch budget is spent, retry is unavailable. Only attempts proven `not_sent` are free. A timeout consumes an attempt.
+
+Before rollout, stop old senders and apply `side_effects.0006_provider_evidence_conflict`. To roll back, drain workers, inspect unresolved operations, then run `python manage.py migrate side_effects 0005` with the newer code before restoring the previous version. This changes Django’s allowed reason codes and leaves the journal intact. Older workers may not recognize the new reason. Keep disputed operations under review.
+
 ## Metrics and operations
 
 Metrics cover the number of operations by state, unknown outcomes, the review backlog, the age of the oldest unknown outcome, reconciliation counts and overdue outcomes based on `SIDE_EFFECTS_REVIEW_SLA_SECONDS`. This local threshold tells the operator when to review a case. It provides no service-level or provider-availability guarantee. Expiry itself gives no authorization to retry and makes no request.

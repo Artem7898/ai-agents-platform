@@ -30,12 +30,16 @@ from src.workflows.schemas import NodeKind, WorkflowSpec
 
 from . import services
 from .models import ApprovalRevocation, ExternalOperation, HumanDecision
-from .monitoring import operation_review_status, review_scope_metrics
+from .monitoring import (
+    has_late_sender,
+    operation_review_status,
+    review_scope_metrics,
+    unknown_operations,
+)
 from .providers.fake_email import REQUEST_TIMEOUT_SECONDS, configured_provider_profile
 from .schemas import OperationState, SyntheticEmailPayload
 
 STATES = frozenset(OperationState)
-UNRESOLVED = ("outcome_unknown", "reconciling", "retry_authorized", "review_required", "held")
 REVIEW_PERMISSION = "side_effects.review_externaloperation"
 DEMO_TOOL_NAME = "record_demo_email_intent"
 DEMO_TOOL_ID = uuid5(UUID("9f2b24fe-fbe1-4ef9-8d8a-196eb378a659"), DEMO_TOOL_NAME)
@@ -161,7 +165,7 @@ STATE_PRESENTATION = {
     "reconciling": ("Идёт сверка", "Дождитесь нового наблюдения и обновите состояние."),
     "not_accepted_proven": (
         "Непринятие подтверждено",
-        "Можно запросить повтор; worker ещё раз проверит доказательства.",
+        "Проверьте доступность повтора. Перед отправкой worker снова сверит результат.",
     ),
     "review_required": (
         "Нужна проверка",
@@ -190,6 +194,15 @@ def review_options(operation):
     access_held = bool(operation.access_hold_reason)
     first = services.can_approve(operation)
     withdrawal_blocks = services.revocation_blocks_retry(operation)
+    exhausted = services.dispatch_budget_exhausted(operation)
+    # A hold before the first unreviewed send can be followed by a definitive
+    # negative lookup. Require a new decision and another worker lookup.
+    resume_initial = (
+        state == "not_accepted_proven"
+        and operation.attempt_count == 0
+        and not operation.requires_initial_approval
+        and not withdrawal_blocks
+    )
     can_reconcile = not first and not busy and state != "intent_recorded" and not pending
     can_hold = not busy and state != "held"
     has_window = bool(
@@ -203,7 +216,8 @@ def review_options(operation):
         not busy
         and not first
         and not pending
-        and (operation.attempt_count > 0 or access_held)
+        and not exhausted
+        and (operation.attempt_count > 0 or access_held or resume_initial)
         and (provider_outcome(operation) == "not_accepted_proven" or has_window)
         and not withdrawal_blocks
     )
@@ -213,6 +227,8 @@ def review_options(operation):
         blocked = "Текущее состояние не разрешает новый запрос решения."
     elif pending:
         blocked = "Решение уже ожидает обработки. Обновите состояние или установите удержание."
+    elif exhausted:
+        blocked = "Исчерпан предел попыток"
     elif withdrawal_blocks:
         blocked = "После отзыва повтор требует доказанного непринятия и нового решения."
     elif operation.attempt_count == 0 and not access_held:
@@ -221,6 +237,11 @@ def review_options(operation):
         blocked = "Сначала запросите сверку: непринятие пока не подтверждено."
     else:
         blocked = "Действующее окно идемпотентности не подтверждено. Сначала запросите сверку."
+    retry_label = "Запросить повтор с новой проверкой"
+    if access_held and operation.attempt_count == 0:
+        retry_label = "Запросить выполнение после восстановления доступа"
+    elif resume_initial:
+        retry_label = "Возобновить отправку после новой сверки"
     options = [
         {
             "value": "reconcile",
@@ -240,9 +261,7 @@ def review_options(operation):
         },
         {
             "value": "retry",
-            "label": "Запросить выполнение после восстановления доступа"
-            if access_held and operation.attempt_count == 0
-            else "Запросить повтор с новой проверкой",
+            "label": retry_label,
             "enabled": can_retry,
             "explanation": "Worker заново проверит доказательства, права и окно повтора перед действием."
             if can_retry
@@ -286,10 +305,7 @@ def provider_outcome(operation):
     if operation.state == "not_accepted_proven" or operation.last_finding == "not_accepted_proven":
         # A snapshot stored by an earlier worker can outlive a hold or
         # withdrawal. Keep its raw evidence but do not present it as final.
-        late = getattr(operation, "late_dispatch", None)
-        if late is None:
-            late = services.late_dispatches(operation.pk).exists()
-        return "unknown" if late else "not_accepted_proven"
+        return "unknown" if has_late_sender(operation) else "not_accepted_proven"
     if operation.unknown_since or services.has_possible_dispatch(operation):
         return "unknown"
     return "not_sent"
@@ -408,6 +424,7 @@ TRANSITION_PRESENTATION = {
     "access_policy_held": "Отправка удерживается политикой доступа рабочего пространства",
     "dispatch_observed": "Получен результат попытки",
     "provider_evidence_observed": "Получено наблюдение провайдера",
+    "provider_evidence_conflict": "Противоречивые данные провайдера требуют проверки",
     "reconciliation_budget_exhausted": "Исчерпан бюджет сверки",
     "reconciliation_claimed": "Начата сверка",
     "reconciliation_observed": "Получен результат сверки",
@@ -518,8 +535,8 @@ def metrics_for(user):
     counts = {
         row["state"]: row["count"] for row in query.values("state").annotate(count=Count("pk"))
     }
-    unresolved = query.filter(state__in=UNRESOLVED, unknown_since__isnull=False)
-    oldest = unresolved.aggregate(oldest=Min("unknown_since"))["oldest"]
+    unresolved = unknown_operations(query)
+    oldest = unresolved.aggregate(oldest=Min("review_started_at"))["oldest"]
     return {
         "total": sum(counts.values()),
         "counts_by_state": counts,

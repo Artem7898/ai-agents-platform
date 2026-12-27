@@ -126,6 +126,15 @@ def minimize_ticket_input(payload: dict) -> dict[str, str]:
     return result
 
 
+def unsettled_llm_reservations():
+    """Token settlement alone may leave a separate trial cost hold outstanding."""
+    from src.usage.models import LLMInvocation
+
+    return LLMInvocation.objects.filter(
+        Q(reservation_active=True) | Q(trial_cost_reservation_active=True)
+    )
+
+
 def _safe_to_erase(run, cutoff) -> bool:
     if (
         run.status not in _TERMINAL
@@ -143,7 +152,7 @@ def _safe_to_erase(run, cutoff) -> bool:
         pending_decision__isnull=True,
     ).exists():
         return False
-    if run.llm_invocations.filter(reservation_active=True).exists():
+    if unsettled_llm_reservations().filter(run_id=run.pk).exists():
         return False
     return True
 
@@ -180,7 +189,6 @@ def eligible_run_content(runs, cutoff):
     """Return terminal candidates that still require a lock-time recheck."""
     from src.runs.models import OutboxMessage
     from src.side_effects.models import ExternalOperation
-    from src.usage.models import LLMInvocation
 
     query = runs.filter(
         status__in=_TERMINAL,
@@ -207,9 +215,7 @@ def eligible_run_content(runs, cutoff):
                 )
             )
         )
-        .exclude(
-            Exists(LLMInvocation.objects.filter(run_id=OuterRef("pk"), reservation_active=True))
-        )
+        .exclude(Exists(unsettled_llm_reservations().filter(run_id=OuterRef("pk"))))
     )
     return query
 

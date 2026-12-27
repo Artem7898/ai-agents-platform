@@ -131,6 +131,12 @@ Configure a shared cache such as Redis for login rate limiting across multiple w
 
 Unknown token usage and costs remain unknown. Mixed currencies are not added into one invented amount. Request counts refer to dispatched transport attempts, including retries and repairs; they are not a count of successful workflows. Chart timestamps and period boundaries follow the labels shown in the interface.
 
+## Workflow values and durations
+
+Workflow names and condition paths use Unicode code points for the 256-character limit. A path can contain combining marks. The editor blocks saving a JSON integer outside the safe JavaScript range (±9,007,199,254,740,991), including when editing a loaded definition. Use a quoted string for an identifier if its schema allows strings. For an exact numeric value, use a client with integer precision and the workflow API. Changing the type can change a comparison.
+
+The console rounds duration once before splitting it into units. For example, 119.8 seconds displays as two minutes, and 3,599.9 seconds as one hour. The stored duration stays unchanged.
+
 ## Checks
 
 Run the frontend type check, unit tests and production build:

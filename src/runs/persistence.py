@@ -110,6 +110,7 @@ def save_progress(
     node_failure: dict[str, Any] | None = None,
     tool_validation_failure: dict[str, Any] | None = None,
     resumed_node_id: str | None = None,
+    node_event: tuple[EventType, dict[str, Any]] | None = None,
 ) -> None:
     with transaction.atomic():
         run = WorkflowRun.objects.select_for_update().get(id=run_id)
@@ -159,6 +160,12 @@ def save_progress(
             if status == RunStatus.FAILED.value and checkpoint.get("error"):
                 payload["error"] = checkpoint["error"]
             _append_locked(run, EventType.STATUS_CHANGED.value, payload, None)
+        # Recovery skips work already present in the checkpoint. Its timeline
+        # must therefore be durable before another worker can read that state.
+        if node_event is not None:
+            kind, details = node_event
+            snapshot = checkpoint["context"] if kind == EventType.NODE_EXIT else None
+            _append_locked(run, kind.value, details, snapshot)
         # A redelivered command skips a recorded decision. Its journal must
         # already exist, even when the run was running before this approval.
         if resumed_node_id is not None:

@@ -523,10 +523,10 @@ _OPERATION_LABELS = {
         "Falta de aceptación confirmada",
         "Непринятие подтверждено",
     ),
-    "Можно запросить повтор; worker ещё раз проверит доказательства.": (
-        "You can request a retry. The worker will recheck the evidence.",
-        "Puedes solicitar un reintento. El proceso de trabajo volverá a verificar las pruebas.",
-        "Можно запросить повтор; worker ещё раз проверит доказательства.",
+    "Проверьте доступность повтора. Перед отправкой worker снова сверит результат.": (
+        "Check retry availability. The worker will recheck the evidence before sending.",
+        "Consulta si es posible reintentar. El proceso verificará las pruebas antes del envío.",
+        "Проверьте доступность повтора. Перед отправкой worker снова сверит результат.",
     ),
     "Нужна проверка": ("Review required", "Revisión necesaria", "Нужна проверка"),
     "Изучите наблюдения и запросите сверку либо установите удержание.": (
@@ -615,6 +615,11 @@ _OPERATION_LABELS = {
         "Solicitar la ejecución tras recuperar el acceso",
         "Запросить выполнение после восстановления доступа",
     ),
+    "Возобновить отправку после новой сверки": (
+        "Resume sending after a fresh check",
+        "Reanudar el envío tras una nueva conciliación",
+        "Возобновить отправку после новой сверки",
+    ),
     "Запросить повтор с новой проверкой": (
         "Request retry with a fresh check",
         "Solicitar reintento con una nueva verificación",
@@ -683,6 +688,11 @@ _OPERATION_LABELS = {
         "Provider observation received",
         "Se recibió una observación del proveedor",
         "Получено наблюдение провайдера",
+    ),
+    "Противоречивые данные провайдера требуют проверки": (
+        "Conflicting provider evidence requires review",
+        "Los datos contradictorios del proveedor requieren revisión",
+        "Противоречивые данные провайдера требуют проверки",
     ),
     "Исчерпан бюджет сверки": (
         "Reconciliation budget exhausted",

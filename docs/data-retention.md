@@ -84,7 +84,7 @@ The command excludes:
 - pending, running or waiting-human runs;
 - any run with an execution token or lease, even an expired one;
 - pending/processing outbox commands;
-- active LLM reservations with unresolved usage;
+- active LLM token or trial cost reservations, including a missing price breakdown after a token total was reconciled,
 - external operations whose outcome is not accepted.
 
 With `--owner-id`, the workflow must belong to that owner and the run's frozen

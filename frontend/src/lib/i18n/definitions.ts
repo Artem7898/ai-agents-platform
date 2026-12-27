@@ -65,6 +65,11 @@ export default {
     "El JSON tiene demasiados niveles o es demasiado complejo para el editor.",
     "В JSON слишком много уровней вложенности или элементов для редактора.",
   ],
+  "This integer cannot be saved reliably. Use a quoted string for large identifiers.":
+    [
+      "No se puede guardar este entero con precisión. Usa una cadena entre comillas para los identificadores grandes.",
+      "Целое число нельзя сохранить без потери точности. Для больших идентификаторов используйте строку в кавычках.",
+    ],
   "JSON numbers must be finite.": [
     "Los números de JSON deben ser finitos.",
     "Числа в JSON должны быть конечными.",

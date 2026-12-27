@@ -169,6 +169,27 @@ def _claim(
                 continue
             if run.execution_token and run.lease_expires_at and run.lease_expires_at > claimed_at:
                 continue
+            if (
+                run.status == "waiting_human"
+                and not run.cancel_requested
+                and run.execution_token is not None
+                and run.execution_token != message.execution_token
+            ):
+                # Backoff can put the expired delivery *behind* another approval.
+                # Retire it before a sibling changes the checkpoint that proves
+                # it finished. Never wait on a command lock while holding the
+                # run, or acknowledge an input the worker did not apply.
+                previous = _locked(
+                    OutboxMessage.objects.filter(
+                        run=run,
+                        execution_token=run.execution_token,
+                        status="processing",
+                        lease_expires_at__lte=claimed_at,
+                    )
+                ).first()
+                if previous is None or not _reached_human_wait(run, previous):
+                    continue
+                _resolve_terminal(run, previous, expired=True)
             if _other_delivery_owns_retry(run, message):
                 continue
             if _resolve_terminal(run, message, expired=True):

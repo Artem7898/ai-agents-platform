@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from django.conf import settings
 from django.db.models import (
     Avg,
+    Case,
     Count,
     DurationField,
     Exists,
@@ -15,6 +16,7 @@ from django.db.models import (
     OuterRef,
     Q,
     Sum,
+    When,
 )
 from django.db.models.functions import Coalesce
 from django.utils import timezone
@@ -22,6 +24,7 @@ from django.utils import timezone
 from .models import ExternalOperation, OperationTransition, ProviderEvidence
 from .providers.base import Finding
 from .schemas import OperationPolicy, OperationState
+from .services import late_dispatches
 
 UNRESOLVED = ("outcome_unknown", "reconciling", "retry_authorized", "review_required", "held")
 LEASED = ("claimed", "dispatching", "reconciling")
@@ -34,11 +37,30 @@ def review_sla_seconds() -> int:
     return seconds
 
 
-def _reviewable(scope, now):
-    return scope.filter(
-        Q(state__in=UNRESOLVED, unknown_since__isnull=False)
-        | Q(state__in=LEASED, lease_expires_at__lte=now)
-    ).annotate(review_started_at=Coalesce("unknown_since", "lease_expires_at"))
+def has_late_sender(operation: ExternalOperation) -> bool:
+    """Advisory only. Operation lists annotate the same predicate in one query."""
+    late = getattr(operation, "late_dispatch", None)
+    return late if late is not None else late_dispatches(operation.pk).exists()
+
+
+def unknown_operations(scope, *, expired_by: datetime | None = None):
+    # An older worker could clear unknown_since after a negative lookup
+    # despite a committed sender. Use the observation time as the SLA anchor
+    # for those rows without rewriting their historical state or evidence.
+    negative = Q(state=OperationState.NOT_ACCEPTED_PROVEN) | Q(
+        state__in=UNRESOLVED, last_finding=Finding.NOT_ACCEPTED_PROVEN
+    )
+    legacy = negative & Exists(late_dispatches(OuterRef("pk")))
+    uncertain = Q(state__in=UNRESOLVED, unknown_since__isnull=False) | legacy
+    if expired_by is not None:
+        uncertain |= Q(state__in=LEASED, lease_expires_at__lte=expired_by)
+    return scope.filter(uncertain).annotate(
+        review_started_at=Coalesce(
+            "unknown_since",
+            Case(When(legacy, then="last_evidence_at"), default="lease_expires_at"),
+            "updated_at",
+        )
+    )
 
 
 def _age(value, now):
@@ -116,7 +138,17 @@ def operation_review_status(operation: ExternalOperation, now: datetime | None =
         and operation.lease_expires_at is not None
         and operation.lease_expires_at <= now
     )
-    if expired:
+    if (
+        start is None
+        and (
+            operation.state == OperationState.NOT_ACCEPTED_PROVEN
+            or operation.state in UNRESOLVED
+            and operation.last_finding == Finding.NOT_ACCEPTED_PROVEN
+        )
+        and has_late_sender(operation)
+    ):
+        start = operation.last_evidence_at or operation.updated_at
+    elif expired:
         start = operation.unknown_since or operation.lease_expires_at
     age = _age(start, now)
     sla = review_sla_seconds()
@@ -133,7 +165,7 @@ def review_scope_metrics(scope, now: datetime | None = None) -> dict:
     """Preserve the caller's owner scope; expose counts without message content."""
     now = now or timezone.now()
     sla = review_sla_seconds()
-    reviewable = _reviewable(scope, now)
+    reviewable = unknown_operations(scope, expired_by=now)
     oldest = reviewable.aggregate(oldest=Min("review_started_at"))["oldest"]
     policies: dict[str, int] = {}
     for row in scope.values("policy").annotate(count=Count("pk")):
@@ -152,6 +184,7 @@ def review_scope_metrics(scope, now: datetime | None = None) -> dict:
         pk__in=authoritative.filter(finding=Finding.ACCEPTED).values("operation_id"),
     ).count()
     rejected = scope.filter(
+        ~Exists(late_dispatches(OuterRef("pk"))),
         state="not_accepted_proven",
         pk__in=authoritative.filter(finding=Finding.NOT_ACCEPTED_PROVEN).values("operation_id"),
     ).count()
@@ -211,7 +244,7 @@ def monitor_snapshot(scope=None, *, now: datetime | None = None, limit: int = 10
         label = row["state"] if row["state"] in set(OperationState) else "other"
         metrics["counts_by_state"][label] = metrics["counts_by_state"].get(label, 0) + row["count"]
     result["metrics"] = metrics
-    overdue = _reviewable(scope, now).filter(
+    overdue = unknown_operations(scope, expired_by=now).filter(
         review_started_at__lte=now - timedelta(seconds=metrics["review_sla_seconds"])
     )
     for operation in overdue.order_by("review_started_at", "pk")[:limit]:

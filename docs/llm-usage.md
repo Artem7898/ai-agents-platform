@@ -67,6 +67,10 @@ curl --fail-with-body http://127.0.0.1:8000/api/v1/llm-calls/INVOCATION_UUID/rec
 
 When the operator has established that the request was never sent, use `{"not_sent":true}` instead of token counts. Reconciliation refuses a still-active execution lease and does not overwrite known provider usage. Repeating the same completed reconciliation is idempotent; a conflicting result is rejected. There is no blanket reset endpoint. Keep an external audit record of the evidence used for an operator reconciliation.
 
+The worker checks its lease again after waiting for quota locks. Stream usage counters are cumulative. Empty updates preserve known values, compatible fields fill gaps, and a changed counter starts a fresh snapshot. Never add stream totals together.
+
+A total alone can settle tokens while the trial cost remains reserved. Matching input and output counts from the original attempt can settle that cost without counting tokens twice. Repeating a previously reconciled total is safe even after details arrive. Conflicting evidence or a cumulative token total beyond the signed 64-bit limit returns HTTP 409 during reconciliation. Inspect the ledger before resubmitting. Both token and cost holds block [cleanup and account deletion](data-retention.md).
+
 ## Optional price estimates
 
 Staff can create an immutable rate version with `POST /api/v1/llm-rates/`. A rate applies to a runtime and model; a null runtime is the global legacy configuration. Prices are Decimal values per million input and output tokens with an effective timestamp and currency. A later price requires a new version rather than editing history. For example:
