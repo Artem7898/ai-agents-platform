@@ -11,6 +11,11 @@
     .locale-form{display:flex;flex-wrap:wrap;align-items:center;gap:8px;max-width:100%}
     .locale-form label,.locale-form button{margin:0}
     .locale-form select,.locale-form button{width:auto;max-width:100%}
+    .revoke-form{margin-top:18px;border-top:1px solid #ded9e9;padding-top:8px}
+    .revoke-form button{background:#943043}.revoke-form button:hover{background:#762133}
+    .item small{display:block;margin-top:5px}
+    .item .badge{margin-top:4px}
+    #revocations{scroll-margin-top:16px}
   </style>
 </head>
 <body>
@@ -50,16 +55,53 @@
   </div>
   <div class="grid">
     <aside class="card"><h2>{{ copy.mine }}</h2>
-      {% for row in rows %}<a class="item" href="?operation_id={{ row.id }}"><strong>{{ row.recipient_hint }}</strong><br><span class="badge">{{ row.state_label }}</span>{% if row.review_overdue %} <span class="badge">{{ copy.due_review }}</span>{% endif %}<br><small>{{ row.created_at }} · v{{ row.state_version }}</small></a>{% empty %}<p class="muted">{{ copy.empty_list }}</p>{% endfor %}
+      {% for row in rows %}
+        <a class="item" href="?operation_id={{ row.id }}">
+          <strong>{{ row.recipient_hint }}</strong><br><span class="badge">{{ row.state_label }}</span>
+          {% if row.review_overdue %}<span class="badge">{{ copy.due_review }}</span>{% endif %}
+          {% if row.requires_initial_approval %}<small>{{ copy.initial_approval }}</small>{% endif %}
+          {% if row.approval_id %}<small>{{ copy.approval }} <code>{{ row.approval_id }}</code></small>{% endif %}
+          {% if row.can_revoke %}<span class="badge">{{ copy.revoke_available }}</span>{% endif %}
+          {% if row.revocation %}<span class="badge warning">{{ copy.revoked }}</span>
+          {% elif row.has_revocations %}<span class="badge warning">{{ copy.revocations }}</span>{% endif %}
+          <small>{{ row.created_at }} · v{{ row.state_version }}</small>
+        </a>
+      {% empty %}<p class="muted">{{ copy.empty_list }}</p>{% endfor %}
       {% if list_truncated %}<p class="muted">{{ copy.list_truncated }}</p>{% endif %}
     </aside>
     <section>
     {% if operation %}
       <div class="card"><h2>{{ operation.state_label }}</h2><p><code>{{ operation.state }}</code> · {{ copy.version }} {{ operation.state_version }}</p><p>{{ operation.next_step }}</p>
+        {% if revocation_notice %}
+          <div id="revocation-notice" class="notice warning" role="note">
+            <strong>{{ revocation_notice }}</strong> <a href="#revocations">{{ copy.revocations }}</a>
+          </div>
+        {% endif %}
         {% if operation.expired_lease %}<p class="notice warning">{{ copy.expired_lease }}</p>{% endif %}
         {% if operation.review_overdue %}<div class="notice warning" role="note">{{ copy.overdue_prefix }} {{ operation.review_sla_seconds }} {{ copy.seconds }}. {{ copy.overdue_help }}</div>{% endif %}
         <dl><dt>{{ copy.operation }}</dt><dd><code>{{ operation.id }}</code></dd><dt>{{ copy.run_node }}</dt><dd><code>{{ operation.run_id }} / {{ operation.node_id }}</code></dd><dt>{{ copy.key }}</dt><dd><code>{{ operation.intent_key }}</code></dd><dt>{{ copy.recipient }}</dt><dd>{{ operation.recipient_hint }}</dd><dt>{{ copy.policy_version }}</dt><dd>{{ operation.policy }} / {{ operation.state_version }}</dd><dt>{{ copy.idempotency }}</dt><dd>{{ operation.supports_idempotent_dispatch|yesno:copy.declared }}{% if operation.supports_idempotent_dispatch %} · {{ operation.idempotency_window_seconds }} {{ copy.seconds }}{% endif %}</dd><dt>{{ copy.window_expiry }}</dt><dd>{{ operation.idempotency_expires_at|default_if_none:copy.window_closed }}</dd><dt>{{ copy.payload_hash }}</dt><dd><code>{{ operation.payload_hash }}</code></dd><dt>{{ copy.provider_confirmation }}</dt><dd>{{ operation.provider_reference|default_if_none:copy.none_yet }}</dd><dt>{{ copy.last_observation }}</dt><dd>{{ operation.last_observation_at|default_if_none:copy.none_yet }}{% if operation.evidence_age_seconds != None %} · {{ copy.age }} {{ operation.evidence_age_seconds }} {{ copy.seconds }}{% endif %}</dd><dt>{{ copy.last_authoritative }}</dt><dd>{{ operation.last_authoritative_evidence_at|default_if_none:copy.none_yet }}{% if operation.authoritative_evidence_age_seconds != None %} · {{ copy.age }} {{ operation.authoritative_evidence_age_seconds }} {{ copy.seconds }}{% endif %}</dd></dl>
-        <p class="muted">{{ copy.strict_help }}</p>
+        <dl>
+          <dt>{{ copy.initial_approval }}</dt><dd>{{ operation.requires_initial_approval|yesno:copy.yesno }}</dd>
+          <dt>{{ copy.approval }}</dt><dd><code>{{ operation.approval_id|default_if_none:copy.none_yet }}</code>
+            {% if operation.revocation %}<span class="badge warning">{{ copy.revoked }}</span>{% endif %}</dd>
+          <dt>{{ copy.reconciliations }}</dt><dd>{{ operation.reconciliation_count }}</dd>
+        </dl>
+        {% if operation.state != "accepted" %}<p class="muted">{{ copy.strict_help }}</p>{% endif %}
+        {% if operation.can_revoke and not revocation_conflict %}
+          <form class="revoke-form" method="post" action="{% url 'external-operation-review-console' %}">
+            {% csrf_token %}
+            <input type="hidden" name="ui_action" value="revoke">
+            <input type="hidden" name="operation_id" value="{{ operation.id }}">
+            <input type="hidden" name="approval_id" value="{{ operation.approval_id }}">
+            <p class="muted" id="revoke-help">{{ copy.revoke_help }}</p>
+            <label for="reason_code">{{ copy.reason_code }}</label>
+            <select id="reason_code" name="reason_code" required aria-describedby="revoke-help">
+              <option value="" disabled selected>{{ copy.choose_reason }}</option>
+              {% for code, label in revocation_reasons %}<option value="{{ code }}">{{ label }}</option>{% endfor %}
+            </select>
+            <button type="submit">{{ copy.revoke }}</button>
+          </form>
+        {% endif %}
       </div>
       <div class="card"><h2>{{ copy.operator }}</h2>
       {% if can_review and reviewable %}
@@ -73,7 +115,45 @@
         </form>
       {% elif not can_review %}<p>{{ copy.permissions }}</p>{% else %}<p>{{ operation.next_step }} <a href="{{ refresh_url }}">{{ copy.refresh }}</a>.</p>{% endif %}
       </div>
-      <div class="card"><h2>{{ copy.attempts }}</h2><div class="scroll" tabindex="0" role="region" aria-label="{{ copy.attempts_region }}"><table><thead><tr><th>{{ copy.attempt_number }}</th><th>{{ copy.attempt_start }}</th><th>{{ copy.response }}</th><th>{{ copy.transport }}</th><th>{{ copy.provider_reference }}</th></tr></thead><tbody>{% for attempt in operation.attempts %}<tr><td>{{ attempt.attempt_no }}</td><td>{{ attempt.sent_at|default_if_none:"—" }}</td><td>{{ attempt.response_at|default_if_none:"—" }}</td><td>{{ attempt.transport_outcome }}{% if attempt.error_kind %}<br>{{ attempt.error_kind }}{% endif %}</td><td><code>{{ attempt.provider_reference|default_if_none:"—" }}</code></td></tr>{% empty %}<tr><td colspan="5">{{ copy.no_attempts }}</td></tr>{% endfor %}</tbody></table></div>{% if operation.timeline_has_more.attempts %}<p class="muted">{{ copy.attempts_truncated }}</p>{% endif %}</div>
+      {% if operation.revocations %}
+        <div class="card" id="revocations"><h2>{{ copy.revocations }}</h2>
+          {% for event in operation.revocations %}
+            <div class="row">
+              <strong>{{ copy.version_title }} {{ event.state_version }} · {{ event.reason_label }}</strong>
+              <p><time datetime="{{ event.requested_at }}">{{ event.requested_at }}</time> · <code>{{ event.id }}</code></p>
+              <dl>
+                <dt>{{ copy.approval }}</dt><dd><code>{{ event.approval_id }}</code></dd>
+                <dt>{{ copy.reviewer }}</dt><dd>{{ event.actor_id }}</dd>
+                <dt>{{ copy.attempt_id }}</dt><dd><code>{{ event.attempt_id|default_if_none:"—" }}</code></dd>
+                <dt>{{ copy.phase }}</dt><dd><code>{{ event.phase_at_request }}</code></dd>
+                <dt>{{ copy.local_effect }}</dt><dd>{{ event.effect_label }} · <code>{{ event.local_effect }}</code></dd>
+              </dl>
+            </div>
+          {% endfor %}
+          {% if operation.timeline_has_more.revocations %}<a href="/console/api/external-operations/{{ operation.id }}/timeline/revocations/">{{ copy.revocation_pages }}</a>{% endif %}
+        </div>
+      {% endif %}
+      <div class="card"><h2>{{ copy.attempts }}</h2>
+        <p class="muted">{{ copy.timing_help }}</p>
+        <div class="scroll" tabindex="0" role="region" aria-label="{{ copy.attempts_region }}">
+          <table>
+            <thead><tr>
+              <th>{{ copy.attempt_number }}</th><th>{{ copy.attempt_start }}</th><th>{{ copy.dispatch_authorized }}</th>
+              <th>{{ copy.response }}</th><th>{{ copy.transport }}</th><th>{{ copy.provider_reference }}</th>
+              <th>{{ copy.attempt_id }}</th><th>{{ copy.approval }}</th>
+            </tr></thead>
+            <tbody>{% for attempt in operation.attempts %}
+              <tr><td>{{ attempt.attempt_no }}</td><td>{{ attempt.claimed_at|default_if_none:"—" }}</td>
+                <td>{{ attempt.dispatch_authorized_at|default_if_none:"—" }}</td><td>{{ attempt.response_at|default_if_none:"—" }}</td>
+                <td>{{ attempt.transport_outcome }}{% if attempt.error_kind %}<br>{{ attempt.error_kind }}{% endif %}</td>
+                <td><code>{{ attempt.provider_reference|default_if_none:"—" }}</code></td>
+                <td><code>{{ attempt.id }}</code></td><td><code>{{ attempt.authorization_id|default_if_none:"—" }}</code></td>
+              </tr>
+            {% empty %}<tr><td colspan="8">{{ copy.no_attempts }}</td></tr>{% endfor %}</tbody>
+          </table>
+        </div>
+        {% if operation.timeline_has_more.attempts %}<p class="muted">{{ copy.attempts_truncated }}</p>{% endif %}
+      </div>
       <div class="card"><h2>{{ copy.evidence }}</h2>{% for evidence in operation.evidence %}<div class="row"><strong>{{ evidence.event_type }}</strong> · {{ evidence.finding }} · {{ evidence.source }}<p class="muted">{{ copy.received }} {{ evidence.observed_at }} · {{ copy.provider_time }} {{ evidence.provider_occurred_at|default_if_none:copy.unspecified }}</p><p>{{ copy.authoritative }}: {{ evidence.is_authoritative|yesno:copy.yesno }} · {{ copy.completeness_scope }}: {{ evidence.completeness_scope }}</p><p><code>{{ evidence.provider_reference|default_if_none:"—" }} · {{ evidence.evidence_hash }}</code></p></div>{% empty %}<p class="muted">{{ copy.no_evidence }}</p>{% endfor %}{% if operation.timeline_has_more.evidence %}<p class="muted">{{ copy.evidence_truncated }}</p>{% endif %}</div>
       <div class="card"><h2>{{ copy.transitions }}</h2>
         {% if not operation.transition_provenance.history_complete %}<p class="muted">{{ copy.history_incomplete }}</p>{% endif %}

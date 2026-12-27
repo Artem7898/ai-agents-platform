@@ -29,6 +29,87 @@ try {
       sameSite: "Lax",
     },
   ]);
+  if (config.revocation) {
+    await verifyRevocation(context);
+  } else {
+    await verifyReview(context);
+  }
+} finally {
+  await browser.close();
+}
+
+async function verifyRevocation(context) {
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  const url = (id) => `${config.base_url}/console/side-effects/?operation_id=${id}`;
+  const notice = page.locator("#revocation-notice");
+  const history = page.locator("#revocations");
+  const revokeForm = page.locator(".revoke-form");
+  let submissions = 0;
+  page.on("request", (request) => {
+    if (request.method() === "POST") submissions++;
+  });
+  const language = async (code) => {
+    await page.locator("#locale").selectOption(code);
+    await page.locator(".locale-form button").click();
+    await page.locator(`html[lang="${code}"]`).waitFor();
+  };
+  const checkReload = async (id, approval) => {
+    assert.equal(page.url(), url(id));
+    const before = submissions;
+    await page.reload();
+    assert.equal(submissions, before);
+    assert.equal(await history.locator(".row").count(), 1);
+    assert.ok((await history.innerText()).includes(approval));
+    assert.equal(await revokeForm.count(), 0);
+    assert.ok(!(await page.locator("body").innerText()).includes(config.full_recipient));
+  };
+  const revoke = async (id, approval, button) => {
+    assert.equal(await revokeForm.locator('[name="approval_id"]').inputValue(), approval);
+    assert.ok(!(await page.locator("#decision").count()));
+    await page.locator("#reason_code").selectOption("changed_mind");
+    await page.getByRole("button", { name: button, exact: true }).click();
+    await notice.waitFor();
+    await checkReload(id, approval);
+  };
+  assert.equal((await page.goto(url(config.operation_id))).status(), 200);
+  if (config.revocation === "accepted") {
+    await checkReload(config.operation_id, config.late_approval);
+    assert.match(await notice.innerText(), /confirmed acceptance.*Delivery is unconfirmed/);
+    assert.ok((await page.locator("section").innerText()).includes("local-receipt-42"));
+    assert.equal(await page.locator("#decision").count(), 0);
+    await language("es");
+    assert.match(await notice.innerText(), /confirmó la aceptación.*entrega no está confirmada/);
+    await language("ru");
+    assert.match(await notice.innerText(), /подтвердил приём запроса.*Доставка не подтверждена/);
+    assert.doesNotMatch(await notice.innerText(), /неизвестен|сверк/);
+    assert.match(await history.innerText(), /Отозвано после локального разрешения/);
+    return;
+  }
+
+  assert.match(await page.locator("section").innerText(), /Attempt claimed/);
+  await revoke(config.operation_id, config.early_approval, "Revoke approval");
+  assert.match(await notice.innerText(), /Dispatch under this approval was prevented/);
+  assert.ok(await page.locator('option[value="retry"]').isDisabled());
+  await page.locator("#decision").selectOption("approve");
+  await page.locator("#reason").fill("Approve a new synthetic attempt.");
+  await page.getByRole("button", { name: "Record decision" }).click();
+  await page.getByRole("status").waitFor();
+  assert.ok((await history.innerText()).includes(config.early_approval));
+  assert.notEqual(await revokeForm.locator('[name="approval_id"]').inputValue(), config.early_approval);
+
+  await page.goto(url(config.late_operation));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await language("es");
+  await revoke(config.late_operation, config.late_approval, "Revocar aprobación");
+  assert.match(await notice.innerText(), /pudo llegar al proveedor.*resultado se desconoce/);
+  await language("ru");
+  assert.match(await notice.innerText(), /Запрос мог уйти провайдеру.*пока неизвестен/);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.equal(await page.locator('option[value="retry"]:enabled').count(), 0);
+}
+
+async function verifyReview(context) {
   const first = await context.newPage();
   const stale = await context.newPage();
   const url = `${config.base_url}/console/side-effects/?operation_id=${config.operation_id}`;
@@ -150,6 +231,4 @@ try {
       preferred_language_persisted: true,
     }),
   );
-} finally {
-  await browser.close();
 }

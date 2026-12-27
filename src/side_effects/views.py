@@ -20,14 +20,16 @@ from .api import (
     REVIEW_PERMISSION,
     CommandError,
     DecisionCommand,
+    RevocationCommand,
     metrics_for,
     operation_detail,
     operation_row,
-    operations_for,
     queue_review,
     require_personal_workspace,
+    review_operations_for,
+    revoke_review,
 )
-from .models import HumanDecision
+from .models import ApprovalRevocation, HumanDecision
 from .review_copy import (
     DEFAULT_LOCALE,
     LANGUAGE_OPTIONS,
@@ -118,6 +120,43 @@ def _localized_row(locale, row):
     return row
 
 
+def _revoke_form(request, selected):
+    fields = {"csrfmiddlewaretoken", "ui_action", "operation_id", "approval_id", "reason_code"}
+    if (
+        request.FILES
+        or set(request.POST) - fields
+        or any(len(request.POST.getlist(key)) != 1 for key in request.POST)
+    ):
+        raise ValueError
+    command = RevocationCommand.model_validate(
+        {
+            "approval_id": request.POST.get("approval_id"),
+            "reason_code": request.POST.get("reason_code"),
+        }
+    )
+    revoke_review(request.user, selected, command)
+
+
+def _revocation_notice(operation, copy):
+    # Provider outcome and local withdrawal may arrive in either order.
+    if not operation or not operation["has_revocations"]:
+        return None
+    if operation["provider_outcome"] == "accepted":
+        return copy["notice_accepted"]
+    event = operation["revocation"]
+    if not event:
+        return copy["notice_previous"]
+    if event["local_effect"] == "blocked_before_dispatch":
+        if operation["provider_outcome"] == "unknown":
+            return copy["notice_blocked"] + " " + copy["notice_prior_unknown"]
+        if operation["provider_outcome"] == "not_accepted_proven":
+            return copy["notice_blocked"] + " " + copy["notice_rejected"]
+        return copy["notice_blocked"]
+    if operation["provider_outcome"] == "not_accepted_proven":
+        return copy["notice_rejected"]
+    return copy["notice_unknown"]
+
+
 @never_cache
 @csrf_protect
 @require_http_methods(["GET", "POST"])
@@ -155,13 +194,20 @@ def review_console(request):
     status = 200
     form_reason = ""
     form_decision = ""
+    revoking = bounded_post and request.POST.get("ui_action") == "revoke"
     if request.method == "POST":
         try:
             if not bounded_post:
                 raise ValueError
+            selected = UUID(request.POST.get("operation_id", ""))
+            if revoking:
+                _revoke_form(request, selected)
+                return _headers(
+                    HttpResponseRedirect(f"/console/side-effects/?operation_id={selected}"),
+                    locale,
+                )
             form_reason = request.POST.get("reason", "")[:512]
             form_decision = request.POST.get("decision", "")
-            selected = UUID(request.POST.get("operation_id", ""))
             version = request.POST.get("expected_state_version", "")
             if not version.isascii() or not version.isdigit() or len(version) > 10:
                 raise ValueError
@@ -182,7 +228,7 @@ def review_console(request):
                 )
             error, status = copy["error_denied"], 409
         except (ValidationError, ValueError):
-            error, status = copy["error_invalid"], 422
+            error, status = copy["error_revocation" if revoking else "error_invalid"], 422
         except PermissionDenied:
             error, status = copy["error_permission"], 403
         except (NotFound, Http404):
@@ -190,14 +236,17 @@ def review_console(request):
         except CommandError as exc:
             status = exc.status_code
             error = copy["error_stale" if status == 409 else "error_rejected"]
+            if revoking:
+                error = copy["error_revocation"]
     elif request.GET.get("operation_id"):
         try:
             selected = UUID(request.GET["operation_id"])
         except ValueError:
             raise Http404 from None
-    query = operations_for(request.user)
+    can_review = request.user.has_perm(REVIEW_PERMISSION)
+    query = review_operations_for(request.user)
     rows = [
-        _localized_row(locale, operation_row(row))
+        _localized_row(locale, operation_row(row, can_review=can_review))
         for row in query.order_by("-created_at", "-pk")[:100]
     ]
     model = None
@@ -207,7 +256,10 @@ def review_console(request):
     elif rows:
         model = query.get(pk=rows[0]["id"])
     if model is not None:
-        operation = _localized_row(locale, operation_detail(model))
+        operation = _localized_row(locale, operation_detail(model, can_review=can_review))
+        for event in operation["revocations"]:
+            event["reason_label"] = copy[event["reason_code"]]
+            event["effect_label"] = copy[event["local_effect"]]
         for event in operation["transitions"]:
             event["reason_label"] = operation_label(locale, event["reason_label"])
         for option in operation["review_options"]:
@@ -215,13 +267,15 @@ def review_console(request):
             option["explanation"] = operation_label(locale, option["explanation"])
     if request.method == "POST" and selected:
         context["locale_query"] = {"operation_id": str(selected)}
-    can_review = request.user.has_perm(REVIEW_PERMISSION)
     options = operation["review_options"] if operation else []
     # A stale submission never silently changes the requested action. Keep its
     # name visible and ask for a fresh explicit choice against the new version.
     previous_decision = next((o["label"] for o in options if o["value"] == form_decision), None)
     if request.method == "GET":
-        form_decision = next((o["value"] for o in options if o["enabled"]), "")
+        # A first dispatch needs an explicit choice, including after a prior withdrawal.
+        form_decision = next(
+            (o["value"] for o in options if o["enabled"] and o["value"] != "approve"), ""
+        )
     elif status == 409 or not any(o["value"] == form_decision and o["enabled"] for o in options):
         form_decision = ""
     for option in options:
@@ -236,6 +290,9 @@ def review_console(request):
             "operation": operation,
             "metrics": metrics_for(request.user),
             "can_review": can_review,
+            "revocation_notice": _revocation_notice(operation, copy),
+            "revocation_reasons": [(key, copy[key]) for key in ApprovalRevocation.Reason.values],
+            "revocation_conflict": revoking and status == 409,
             "reviewable": any(option["enabled"] for option in options),
             "error": error,
             "notice": _decision_notice(request, model, copy) if request.method == "GET" else None,

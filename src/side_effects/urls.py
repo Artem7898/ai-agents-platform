@@ -11,6 +11,11 @@ api_urlpatterns = [
         "<uuid:operation_id>/", api.OperationDetailView.as_view(), name="external-operation-detail"
     ),
     path(
+        "<uuid:operation_id>/revocations/",
+        api.OperationRevocationView.as_view(),
+        name="external-operation-revocations",
+    ),
+    path(
         "<uuid:operation_id>/decisions/",
         api.OperationDecisionView.as_view(),
         name="external-operation-decisions",
@@ -38,6 +43,11 @@ session_api_urlpatterns = [
         "<uuid:operation_id>/",
         api.SessionOperationDetailView.as_view(),
         name="console-external-operation-detail",
+    ),
+    path(
+        "<uuid:operation_id>/revocations/",
+        api.SessionOperationRevocationView.as_view(),
+        name="console-external-operation-revocations",
     ),
     path(
         "<uuid:operation_id>/decisions/",

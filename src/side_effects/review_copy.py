@@ -88,6 +88,107 @@ _PAGE_COPY = {
         "Требуется проверка; срок ожидания сам по себе не разрешает повтор.",
     ),
     "operation": ("Operation", "Operación", "Операция"),
+    "approval": ("Approval ID", "ID de aprobación", "ID одобрения"),
+    "initial_approval": (
+        "First dispatch requires approval",
+        "El primer envío requiere aprobación",
+        "Для первой отправки требуется одобрение",
+    ),
+    "revoke": ("Revoke approval", "Revocar aprobación", "Отозвать одобрение"),
+    "revoke_available": ("Can revoke", "Revocación disponible", "Можно отозвать"),
+    "revoked": ("Approval revoked", "Aprobación revocada", "Одобрение отозвано"),
+    "revoke_help": (
+        "This applies only to the approval shown here. The worker can still receive a "
+        "response if dispatch was already authorized. Revoking does not recall a request.",
+        "Solo se revoca la aprobación indicada. El proceso aún puede recibir una respuesta "
+        "si el envío ya se autorizó. La revocación no anula una solicitud enviada.",
+        "Отзыв относится только к указанному одобрению. Если отправка уже разрешена, "
+        "воркер может получить ответ. Отзыв не отменяет отправленный запрос.",
+    ),
+    "reason_code": ("Reason for revoking", "Motivo de revocación", "Причина отзыва"),
+    "choose_reason": ("Choose a reason", "Elige un motivo", "Выберите причину"),
+    "changed_mind": ("Changed my mind", "Cambié de opinión", "Изменил решение"),
+    "incorrect_content": ("Incorrect content", "Contenido incorrecto", "Ошибка в содержимом"),
+    "incorrect_recipient": ("Wrong recipient", "Destinatario incorrecto", "Неверный получатель"),
+    "other": ("Other", "Otro", "Другое"),
+    "notice_blocked": (
+        "Approval revoked. Dispatch under this approval was prevented.",
+        "Aprobación revocada. Se impidió el envío con esta aprobación.",
+        "Одобрение отозвано. Отправка по этому одобрению остановлена.",
+    ),
+    "notice_prior_unknown": (
+        "The outcome of a previous attempt is still unknown.",
+        "El resultado de un intento anterior aún se desconoce.",
+        "Результат предыдущей попытки остаётся неизвестным.",
+    ),
+    "notice_unknown": (
+        "Revocation recorded. The request may have reached the provider. The outcome is unknown.",
+        "Revocación registrada. La solicitud pudo llegar al proveedor. El resultado se desconoce.",
+        "Отзыв зарегистрирован. Запрос мог уйти провайдеру. Результат пока неизвестен.",
+    ),
+    "notice_rejected": (
+        "The provider confirmed non-acceptance. A retry requires fresh approval.",
+        "El proveedor confirmó que no aceptó la solicitud. El reintento requiere otra aprobación.",
+        "Провайдер подтвердил, что запрос не принят. Для повтора нужно новое одобрение.",
+    ),
+    "notice_accepted": (
+        "Revocation recorded. The provider confirmed acceptance. Delivery is unconfirmed.",
+        "Revocación registrada. El proveedor confirmó la aceptación. La entrega no está confirmada.",
+        "Отзыв зарегистрирован. Провайдер подтвердил приём запроса. Доставка не подтверждена.",
+    ),
+    "notice_previous": (
+        "A previous approval was revoked. See the history for details.",
+        "Se revocó una aprobación anterior. Consulta el historial para ver los detalles.",
+        "Предыдущее одобрение отозвано. Подробности доступны в истории.",
+    ),
+    "error_revocation": (
+        "Could not revoke this approval. Refresh the page and explicitly choose the action again.",
+        "No se pudo revocar esta aprobación. Actualiza la página y vuelve a elegir la acción.",
+        "Не удалось отозвать это одобрение. Обновите страницу и выберите действие заново.",
+    ),
+    "revocations": ("Revocation history", "Historial de revocaciones", "История отзывов"),
+    "revocation_pages": (
+        "View all revocations in the API",
+        "Consultar todas las revocaciones en la API",
+        "Все отзывы с постраничной загрузкой в API",
+    ),
+    "reviewer": ("Reviewer ID", "ID del revisor", "ID проверяющего"),
+    "attempt_id": ("Attempt ID", "ID del intento", "ID попытки"),
+    "phase": ("Phase at revocation", "Fase al revocar", "Фаза при отзыве"),
+    "local_effect": ("Local effect", "Efecto local", "Локальный результат"),
+    "blocked_before_dispatch": (
+        "Blocked before dispatch",
+        "Bloqueado antes del envío",
+        "Заблокировано до отправки",
+    ),
+    "revoked_after_dispatch": (
+        "Revoked after local authorization",
+        "Revocada después de la autorización local",
+        "Отозвано после локального разрешения отправки",
+    ),
+    "already_accepted": (
+        "Acceptance already confirmed",
+        "Aceptación ya confirmada",
+        "Приём уже был подтверждён",
+    ),
+    "prior_outcome_uncertain": (
+        "Prior outcome uncertain",
+        "Resultado anterior incierto",
+        "Предыдущий исход неизвестен",
+    ),
+    "dispatch_authorized": (
+        "Dispatch authorized locally",
+        "Envío autorizado localmente",
+        "Отправка разрешена локально",
+    ),
+    "timing_help": (
+        "Local timestamps do not establish when the provider received a request. "
+        "Earlier attempts may lack timestamps for these phases.",
+        "Las horas locales no indican cuándo recibió el proveedor la solicitud. "
+        "Los intentos anteriores pueden carecer de estas marcas de tiempo.",
+        "Локальное время не устанавливает момент приёма запроса провайдером. "
+        "Для старых попыток время этих фаз может быть неизвестно.",
+    ),
     "run_node": ("Run / node", "Ejecución / nodo", "Запуск / узел"),
     "key": ("Key", "Clave", "Ключ"),
     "recipient": ("Recipient", "Destinatario", "Получатель"),
@@ -189,7 +290,7 @@ _PAGE_COPY = {
         "Таблица попыток с горизонтальной прокруткой",
     ),
     "attempt_number": ("No.", "N.º", "№"),
-    "attempt_start": ("Attempt started", "Inicio del intento", "Начало попытки"),
+    "attempt_start": ("Attempt claimed", "Intento reservado", "Захват попытки"),
     "response": ("Response", "Respuesta", "Ответ"),
     "transport": ("Transport outcome", "Resultado del transporte", "Результат транспорта"),
     "provider_reference": ("Provider reference", "Referencia del proveedor", "Ссылка провайдера"),
@@ -333,6 +434,43 @@ _PAGE_COPY = {
 # The API retains its existing copy. Translate only display labels from its
 # serialized rows when rendering the native console.
 _OPERATION_LABELS = {
+    "Ожидается одобрение": ("Awaiting approval", "En espera de aprobación", "Ожидается одобрение"),
+    "Для первой отправки требуется одобрение.": (
+        "First dispatch requires approval.",
+        "El primer envío requiere aprobación.",
+        "Для первой отправки требуется одобрение.",
+    ),
+    "Одобрить первую отправку": (
+        "Approve first dispatch",
+        "Aprobar primer envío",
+        "Одобрить первую отправку",
+    ),
+    "Воркер повторно проверит разрешение перед отправкой.": (
+        "The worker will verify your approval again before dispatch.",
+        "El proceso volverá a comprobar la aprobación antes de enviar.",
+        "Воркер повторно проверит разрешение перед отправкой.",
+    ),
+    "После отзыва повтор требует доказанного непринятия и нового решения.": (
+        "After revocation, a retry needs proof of non-acceptance and a new decision.",
+        "Tras revocar, el reintento requiere una prueba de no aceptación y una nueva decisión.",
+        "После отзыва повтор требует доказанного непринятия и нового решения.",
+    ),
+    "Попытка подготовлена": ("Attempt claimed", "Intento reservado", "Попытка подготовлена"),
+    "Воркер получил задачу. Пока отправка не разрешена, отзыв может остановить попытку.": (
+        "The worker claimed this attempt. Revoking before dispatch authorization can stop it.",
+        "El proceso reservó el intento. Revocar antes de autorizar el envío puede detenerlo.",
+        "Воркер получил задачу. Пока отправка не разрешена, отзыв может остановить попытку.",
+    ),
+    "Локальное разрешение на отправку записано": (
+        "Local dispatch authorization recorded",
+        "Autorización de envío local registrada",
+        "Локальное разрешение на отправку записано",
+    ),
+    "Отзыв одобрения зарегистрирован": (
+        "Approval revocation recorded",
+        "Revocación de la aprobación registrada",
+        "Отзыв одобрения зарегистрирован",
+    ),
     "Намерение записано": ("Intent recorded", "Intención registrada", "Намерение записано"),
     "Дождитесь обработки отдельным worker или установите удержание.": (
         "Wait for a worker to process the intent or place it on hold.",
