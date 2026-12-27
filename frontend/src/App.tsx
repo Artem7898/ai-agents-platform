@@ -58,7 +58,7 @@ import {
   WorkspaceSelector,
   useWorkspace,
 } from "./lib/workspace";
-import { TrialProvider, useTrial } from "./lib/trial";
+import { TrialProvider } from "./lib/trial";
 import { RecoveryReviewLink } from "./components/RecoveryReviewLink";
 import { LanguageSelector } from "./components/LanguageSelector";
 import { useAlertCopy } from "./lib/alert-copy";
@@ -403,10 +403,9 @@ function Layout() {
   const alertCopy = useAlertCopy();
   const { session, logout } = useSession();
   const { enabled: localSaas, workspace, can } = useWorkspace();
-  const { status: trial, loading: trialLoading } = useTrial();
   const menu = visibleNavigation(localSaas, can);
   const { data, error: dashboardError } = useDashboard();
-  const { open } = useNewRun();
+  const { open, canStart, limitMessage } = useNewRun();
   const location = useLocation();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -671,12 +670,8 @@ function Layout() {
               onClick={() => open()}
               className="new-run-button"
               aria-label={t("New run")}
-              disabled={
-                workspace?.active === false ||
-                !can("runs_execute") ||
-                (workspace?.enrollment_mode === "managed" &&
-                  (trialLoading || !trial?.can_execute))
-              }
+              disabled={!canStart}
+              title={limitMessage}
             >
               <Plus size={19} />
               <span>{t("New run")}</span>

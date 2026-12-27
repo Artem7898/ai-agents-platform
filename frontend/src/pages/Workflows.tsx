@@ -1125,12 +1125,13 @@ export default function Workflows() {
                   </Button>
                   <Button
                     variant="secondary"
-                    disabled={busy || dirty || !loaded || !can("runs_execute")}
+                    disabled={busy || dirty || !loaded || !newRun.canStart}
                     onClick={() => loaded && newRun.open(loaded.id)}
                     title={
                       dirty
                         ? t("Save changes before starting a run")
-                        : t("Start a run from the saved definition")
+                        : (newRun.limitMessage ??
+                          t("Start a run from the saved definition"))
                     }
                   >
                     <Play size={16} /> {t("Run workflow")}

@@ -55,7 +55,7 @@ export default function Dashboard() {
   const { t, locale } = useI18n();
   const count = (value: number) => number(value, locale);
   const { data, loading, error, refresh } = useDashboard();
-  const { open } = useNewRun();
+  const { open, canStart, limitMessage } = useNewRun();
   const [lines, setLines] = useState({ completed: true, failed: true });
   if (loading && !data)
     return (
@@ -425,7 +425,12 @@ export default function Dashboard() {
                   "No runs yet. Start a saved workflow to see its progress here.",
                 )}
               </span>
-              <Button variant="ghost" onClick={() => open()}>
+              <Button
+                variant="ghost"
+                disabled={!canStart}
+                title={limitMessage}
+                onClick={() => open()}
+              >
                 {t("New run")}
               </Button>
             </div>

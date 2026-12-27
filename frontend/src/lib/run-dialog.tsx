@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { useWorkspace } from "./workspace";
+import { trialRunLimitReached } from "./local-saas";
 import { useTrial } from "./trial";
 import { useNavigate } from "react-router-dom";
 import { ArrowUpRight, Play } from "lucide-react";
@@ -24,13 +25,25 @@ import {
 } from "../components/ui";
 
 const RunDialogContext = createContext<{
+  canStart: boolean;
+  limitMessage?: string;
   open: (workflowId?: string) => void;
 } | null>(null);
 export function NewRunProvider({ children }: { children: ReactNode }) {
   const { t } = useI18n();
   const navigate = useNavigate();
   const { workspace, can } = useWorkspace();
-  const { status: trial } = useTrial();
+  const { status: trial, loading: trialLoading, refresh } = useTrial();
+  const managed = workspace?.enrollment_mode === "managed";
+  const canExecute =
+    workspace?.active !== false &&
+    can("runs_execute") &&
+    (!managed || (!trialLoading && trial?.can_execute === true));
+  const atLimit = managed && trialRunLimitReached(trial);
+  const canStart = canExecute && !atLimit;
+  const limitMessage = atLimit
+    ? t("The trial run limit has been reached.")
+    : undefined;
   const [visible, setVisible] = useState(false);
   const [selected, setSelected] = useState("");
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
@@ -44,13 +57,11 @@ export function NewRunProvider({ children }: { children: ReactNode }) {
     workflow_id: string;
     input_data: Record<string, unknown>;
   } | null>(null);
+  // A lost response can be the last accepted run. Retrying reuses its frozen
+  // payload and key so the server can return it without consuming another run.
+  const canSubmit = unknown ? canExecute : canStart;
   const open = (id?: string) => {
-    if (
-      workspace?.active === false ||
-      !can("runs_execute") ||
-      (workspace?.enrollment_mode === "managed" && !trial?.can_execute)
-    )
-      return;
+    if (!canStart) return;
     key.current = crypto.randomUUID();
     payload.current = null;
     setSelected(id ?? "");
@@ -86,6 +97,7 @@ export function NewRunProvider({ children }: { children: ReactNode }) {
   }, [visible]);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (busy || !canSubmit) return;
     setError("");
     if (!unknown) {
       let parsed: unknown;
@@ -114,8 +126,11 @@ export function NewRunProvider({ children }: { children: ReactNode }) {
         headers: { "Idempotency-Key": key.current },
       });
       setVisible(false);
+      if (managed) void refresh();
       navigate(`/runs/${result.run_id}`);
     } catch (error) {
+      if (managed && error instanceof ApiError && error.status === 409)
+        void refresh();
       setError(
         error instanceof Error ? error.message : "Unable to queue this run.",
       );
@@ -133,7 +148,7 @@ export function NewRunProvider({ children }: { children: ReactNode }) {
     }
   };
   return (
-    <RunDialogContext.Provider value={{ open }}>
+    <RunDialogContext.Provider value={{ open, canStart, limitMessage }}>
       {children}
       {visible && (
         <Modal
@@ -172,7 +187,7 @@ export function NewRunProvider({ children }: { children: ReactNode }) {
             />
           ) : (
             <form onSubmit={submit}>
-              <ErrorNotice message={error} />
+              <ErrorNotice message={(!unknown && limitMessage) || error} />
               {unknown && (
                 <div className="notice">
                   {t(
@@ -214,7 +229,11 @@ export function NewRunProvider({ children }: { children: ReactNode }) {
                 <Button disabled={busy} onClick={() => setVisible(false)}>
                   {t("Cancel")}
                 </Button>
-                <Button variant="primary" type="submit" disabled={busy}>
+                <Button
+                  variant="primary"
+                  type="submit"
+                  disabled={busy || !canSubmit}
+                >
                   {busy ? <Spinner /> : <Play size={16} />}
                   {t(unknown ? "Retry request" : "Start run")}
                 </Button>
