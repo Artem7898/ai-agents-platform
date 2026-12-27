@@ -493,12 +493,20 @@ def can_approve(operation: ExternalOperation) -> bool:
     )
 
 
-def _late_effect_possible(operation: ExternalOperation) -> bool:
-    # A negative lookup cannot fence a delayed POST. A completed terminal
-    # refusal on /send can. Never count a pre-commit claim as an in-flight POST.
+def late_dispatches(operation_id):
+    # A final refusal from /send closes this attempt. A snapshot of absence
+    # cannot fence a sender that already committed permission to send.
+    # Only current-format claims prove the final guard has not been crossed.
+    # Older attempts have neither timestamp and must remain uncertain.
     return (
-        possible_dispatches(operation.pk).exclude(transport_outcome="not_accepted_proven").exists()
+        ExternalAttempt.objects.filter(operation_id=operation_id)
+        .exclude(transport_outcome__in=("not_sent", "not_accepted_proven"))
+        .exclude(claimed_at__isnull=False, dispatch_authorized_at=None)
     )
+
+
+def _late_effect_possible(operation: ExternalOperation) -> bool:
+    return late_dispatches(operation.pk).exists()
 
 
 def revocation_blocks_retry(operation: ExternalOperation) -> bool:
@@ -1074,9 +1082,7 @@ def _apply(
     proven = proven_finding(
         finding,
         late_effect_possible=(
-            finding.finding == Finding.NOT_ACCEPTED_PROVEN
-            and operation.revocations.exists()
-            and _late_effect_possible(operation)
+            finding.finding == Finding.NOT_ACCEPTED_PROVEN and _late_effect_possible(operation)
         ),
     )
     # Once positive acceptance is proven, later absence/rejection cannot erase it.
@@ -1276,6 +1282,12 @@ def _retry_safe(operation: ExternalOperation, request: HumanDecision) -> bool:
         or operation.current_approval_id != request.pk
         or ApprovalRevocation.objects.filter(approval=request).exists()
         or revocation_blocks_retry(operation)
+        # A retry may have been prepared from an unsafe negative lookup
+        # before this worker was upgraded. Recheck under the operation lock.
+        or (
+            operation.last_finding == Finding.NOT_ACCEPTED_PROVEN
+            and _late_effect_possible(operation)
+        )
     ):
         return False
     if not _reviewer_current(operation, request):
