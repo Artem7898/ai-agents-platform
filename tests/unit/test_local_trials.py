@@ -580,3 +580,21 @@ def test_access_resume_does_not_guess_missing_held_command(trial_case, old_marke
     with pytest.raises(TrialPolicyHold, match="run_hold_command_required"):
         resume_access_sync(run.pk, case.user)
     assert run.commands.count() == 1
+
+
+def test_trial_last_run_remains_executable_when_new_runs_are_blocked(trial_case):
+    case = trial_case
+    limit = case.trial.run_limit
+    TrialGrant.objects.filter(pk=case.trial.pk).update(accepted_runs=limit - 1)
+    before = trial_status(case.workspace, case.user)
+    assert before["usage"]["runs"] == limit - 1
+    run = create_run_sync(case.workflow.pk, {"enabled": True}, case.user, idempotency_key="last")
+    status = trial_status(case.workspace, case.user)
+    assert status["usage"]["runs"] == status["limits"]["runs"] == limit
+    assert status["state"] == "active" and status["can_execute"]
+    with pytest.raises(TrialPolicyHold, match="trial_run_limit"):
+        create_run_sync(case.workflow.pk, {}, case.user, idempotency_key="extra")
+    assert async_to_sync(OutboxWorker.process_next_batch)(executor_handler, 1) == 1
+    run.refresh_from_db()
+    assert run.status == "completed"
+    assert WorkflowRun.objects.count() == 1
