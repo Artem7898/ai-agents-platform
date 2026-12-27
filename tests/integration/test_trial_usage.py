@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from decimal import Decimal
 from threading import Event
+from time import monotonic, sleep
 from types import SimpleNamespace
 
 import pytest
@@ -28,7 +29,7 @@ from src.trials.contracts import TrialPolicyHold
 from src.trials.models import TrialGrant
 from src.usage import services
 from src.usage.contracts import InvocationContext
-from src.usage.models import LLMInvocation, LLMRate, OwnerQuota
+from src.usage.models import LLMInvocation, LLMRate, OwnerQuota, QuotaWindow
 from src.workflows.models import Workflow
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -519,3 +520,138 @@ def test_u06_recovery_keeps_original_trial_and_rate(trial_account, monkeypatch, 
         period.reserved_tokens,
         period.used_tokens,
     ) == (0, 0, 0, 0)
+
+
+def _admit_across_lock(account, locked_row, monkeypatch, before, after):
+    """Advance time only once PostgreSQL confirms admission is waiting on our lock."""
+    clock = before
+    ready = Event()
+    worker_pid = None
+
+    def worker():
+        nonlocal worker_pid
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_backend_pid()")
+                worker_pid = cursor.fetchone()[0]
+            ready.set()
+            return admit(account)
+        finally:
+            connections.close_all()
+
+    monkeypatch.setattr(timezone, "now", lambda: clock)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic():
+            type(locked_row).objects.select_for_update().get(pk=locked_row.pk)
+            pending = pool.submit(worker)
+            assert ready.wait(15)
+            with connection.cursor() as cursor:
+                deadline = monotonic() + 10
+                while monotonic() < deadline:
+                    cursor.execute(
+                        "SELECT pg_backend_pid() = ANY(pg_blocking_pids(%s))", [worker_pid]
+                    )
+                    if cursor.fetchone()[0]:
+                        break
+                    sleep(0.01)
+                else:
+                    pytest.fail("Worker did not block on the held admission row")
+            clock = after
+        return pending.result(timeout=15)
+
+
+@pytest.mark.postgresql
+@pytest.mark.parametrize(
+    "lock, start, end",
+    [
+        ("quota", -1, 1),
+        ("quota", 0, 1),
+        ("window", -1, 0),
+        ("window", -1, 121),
+    ],
+)
+def test_rate_and_window_are_frozen_together_after_admission_locks(
+    trial_account, monkeypatch, lock, start, end
+):
+    if connection.vendor != "postgresql":
+        pytest.skip("Requires independent PostgreSQL row locks")
+    rate(input_price="10000", output_price="20000")
+    quota = OwnerQuota.objects.create(owner=trial_account.owner, token_limit=20, period_seconds=60)
+    boundary = quota.created_at + timedelta(seconds=quota.period_seconds)
+    previous = QuotaWindow.objects.create(
+        quota=quota, starts_at=quota.created_at, ends_at=boundary, used_tokens=20
+    )
+    current = LLMRate.objects.create(
+        model_name="test-model",
+        version="effective-on-rollover",
+        currency="USD",
+        input_per_million=Decimal(100000),
+        output_per_million=Decimal(200000),
+        effective_from=boundary,
+    )
+    reservation = _admit_across_lock(
+        trial_account,
+        quota if lock == "quota" else previous,
+        monkeypatch,
+        boundary + timedelta(seconds=start),
+        boundary + timedelta(seconds=end),
+    )
+    row = LLMInvocation.objects.select_related("quota_window").get(pk=reservation.id)
+    assert row.started_at == boundary + timedelta(seconds=end)
+    assert row.quota_window.starts_at <= row.started_at < row.quota_window.ends_at
+    assert row.quota_window.reserved_tokens == 20
+    previous.refresh_from_db()
+    assert (previous.used_tokens, previous.reserved_tokens) == (20, 0)
+    assert row.rate_id == current.pk and row.input_per_million == current.input_per_million
+    assert row.trial_reserved_platform_cost == Decimal("4")
+    trial_account.grant.refresh_from_db()
+    assert trial_account.grant.reserved_platform_cost == Decimal("4")
+
+
+@pytest.mark.postgresql
+@pytest.mark.parametrize("trial_account", [{"platform_cost_limit_minor": 300}], indirect=True)
+def test_rate_rollover_enforces_trial_cost_cap_before_reserving(trial_account, monkeypatch):
+    if connection.vendor != "postgresql":
+        pytest.skip("Requires independent PostgreSQL row locks")
+    rate(input_price="10000", output_price="20000")
+    quota = OwnerQuota.objects.create(owner=trial_account.owner, token_limit=1000)
+    boundary = quota.created_at + timedelta(seconds=60)
+    current = LLMRate.objects.create(
+        model_name="test-model",
+        version="effective-on-rollover",
+        currency="USD",
+        input_per_million=Decimal(100000),
+        output_per_million=Decimal(200000),
+        effective_from=boundary,
+    )
+    with pytest.raises(TrialPolicyHold, match="trial_cost_limit"):
+        _admit_across_lock(
+            trial_account, quota, monkeypatch, boundary - timedelta(seconds=1), boundary
+        )
+    row = LLMInvocation.objects.get(run=trial_account.run)
+    assert row.status == "quota_denied" and row.error_code == "trial_cost_limit"
+    assert row.rate_id == current.pk
+    assert not row.reservation_active and not row.trial_cost_reservation_active
+    trial_account.grant.refresh_from_db()
+    assert trial_account.grant.reserved_platform_cost == 0
+    assert row.quota_window.reserved_tokens == trial_account.grant.reserved_tokens == 0
+
+
+def test_usage_evidence_cannot_reopen_a_released_trial_hold(trial_account):
+    rate()
+    reservation = admit(trial_account)
+    settle(trial_account, reservation, status="failed")
+    WorkflowRun.objects.filter(pk=trial_account.run.pk).update(execution_token=None)
+    for usage in (USAGE, {"total_tokens": 10}):
+        with pytest.raises(ValueError, match="undispatched"):
+            async_to_sync(services.reconcile)(reservation.id, **usage)
+    row = LLMInvocation.objects.get(pk=reservation.id)
+    assert row.status == "failed" and row.usage_status == "unknown"
+    assert row.total_tokens is None and row.cost is None
+    assert not row.trial_cost_reservation_active
+    assert row.trial_settled_platform_cost == 0
+    grant = trial_account.grant
+    grant.refresh_from_db()
+    assert grant.reserved_tokens == grant.used_tokens == 0
+    assert grant.reserved_calls == grant.used_calls == 0
+    assert grant.reserved_platform_cost == grant.used_platform_cost == 0

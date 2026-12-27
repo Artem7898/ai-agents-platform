@@ -78,17 +78,23 @@ class WorkflowExecutionError(Exception):
     """A deterministic workflow/configuration/budget error."""
 
 
-class WorkflowToolTimeout(WorkflowExecutionError):
-    def __init__(self, node_id: str, tool_name: str, duration_ms: int):
-        message = "Tool execution timed out"
+class WorkflowNodeFailure(WorkflowExecutionError):
+    """Terminal diagnosis that must commit together with the failed checkpoint."""
+
+    def __init__(
+        self, node_id: str, message: str, *, tool_validation_failure: dict[str, Any] | None = None
+    ):
         super().__init__(f"Node {node_id} failed: {message}")
-        self.node_failure = {
-            "node_id": node_id,
-            "error": message,
-            "error_code": "tool_timeout",
-            "tool_name": tool_name,
-            "duration_ms": duration_ms,
-        }
+        self.node_failure: dict[str, Any] = {"node_id": node_id, "error": message}
+        self.tool_validation_failure = tool_validation_failure
+
+
+class WorkflowToolTimeout(WorkflowNodeFailure):
+    def __init__(self, node_id: str, tool_name: str, duration_ms: int):
+        super().__init__(node_id, "Tool execution timed out")
+        self.node_failure.update(
+            error_code="tool_timeout", tool_name=tool_name, duration_ms=duration_ms
+        )
 
 
 class RunCancelled(Exception):
@@ -222,9 +228,7 @@ class WorkflowExecutor:
                 self.context[f"hitl_input_{node_id}"] = copy.deepcopy(command.input)
                 self._set_result(node_id, command.input)
                 self.checkpoint.completed.append(node_id)
-                await self._persist(RunStatus.RUNNING)
-                await self._event(EventType.HITL_RESUMED, {"node_id": node_id})
-                await self._event(EventType.NODE_EXIT, {"node_id": node_id}, snapshot=True)
+                await self._persist_approval(node_id)
             await self._run_with_deadline()
         except (RunCancelled, CancellationRequested):
             await self._finish(RunStatus.CANCELLED)
@@ -232,6 +236,25 @@ class WorkflowExecutor:
             await self._hold_access(error)
         except (WorkflowExecutionError, ValueError, KeyError, TypeError) as error:
             await self._fail_run(error)
+
+    async def _persist_approval(self, node_id: str) -> None:
+        from src.runs import persistence
+
+        if self.persistence is persistence:
+            await self._refresh_usage()
+            await persistence.save_progress(
+                self.run_id,
+                status=RunStatus.RUNNING.value,
+                checkpoint=self._checkpoint_data(),
+                execution_token=self.execution_token,
+                resumed_node_id=node_id,
+            )
+            self.run.status = RunStatus.RUNNING.value
+            return
+        # Preserve support for custom, in-memory RunPersistence adapters.
+        await self._persist(RunStatus.RUNNING)
+        await self._event(EventType.HITL_RESUMED, {"node_id": node_id})
+        await self._event(EventType.NODE_EXIT, {"node_id": node_id}, snapshot=True)
 
     def _restore(self) -> None:
         snapshot = self.run.workflow_snapshot
@@ -391,7 +414,7 @@ class WorkflowExecutor:
             ExecutionLeaseLost,
             DatabaseError,
             TrialPolicyHold,
-            WorkflowToolTimeout,
+            WorkflowNodeFailure,
         ):
             raise
         except Exception as error:
@@ -743,19 +766,21 @@ class WorkflowExecutor:
                     ),
                 ).model_dump(mode="json")
             )
+        validation = {
+            "node_id": node.id,
+            "repair_count": state.get("repairs", 0),
+            "will_retry": can_retry,
+            "issues": list(issues),
+        }
+        if not can_retry:
+            # A running checkpoint would let recovery spend unused tool
+            # rounds on another model request despite the final refusal.
+            raise WorkflowNodeFailure(
+                node.id, "Tool argument repair budget exhausted", tool_validation_failure=validation
+            )
         # Save the correction and its counter before another billable request.
         await self._persist(RunStatus.RUNNING)
-        await self._event(
-            EventType.TOOL_VALIDATION_FAILED,
-            {
-                "node_id": node.id,
-                "repair_count": state.get("repairs", 0),
-                "will_retry": can_retry,
-                "issues": list(issues),
-            },
-        )
-        if not can_retry:
-            raise WorkflowExecutionError("Tool argument repair budget exhausted")
+        await self._event(EventType.TOOL_VALIDATION_FAILED, validation)
 
     def _tool_context(self, node_id: str, call_id: str) -> ToolExecutionContext:
         return ToolExecutionContext(
@@ -827,7 +852,7 @@ class WorkflowExecutor:
                 # boundary so worker persistence failures still propagate.
                 if self.execution_token is None:
                     raise
-                raise WorkflowExecutionError("tool_outcome_unknown") from None
+                raise WorkflowNodeFailure(node_id, "tool_outcome_unknown") from None
             except TimeoutError:
                 duration_ms = math.ceil((time.monotonic() - started) * 1000)
                 raise WorkflowToolTimeout(node_id, tool_name, duration_ms) from None
@@ -999,7 +1024,7 @@ class WorkflowExecutor:
         self.log.error("workflow_execution_failed", error=error_msg)
         self.checkpoint.error = error_msg
         try:
-            if isinstance(error, WorkflowToolTimeout):
+            if isinstance(error, WorkflowNodeFailure):
                 from src.runs import persistence
 
                 if self.persistence is persistence:
@@ -1010,9 +1035,14 @@ class WorkflowExecutor:
                         checkpoint=self._checkpoint_data(),
                         execution_token=self.execution_token,
                         node_failure=error.node_failure,
+                        tool_validation_failure=error.tool_validation_failure,
                     )
                     self.run.status = RunStatus.FAILED.value
                     return
+                if error.tool_validation_failure is not None:
+                    await self._event(
+                        EventType.TOOL_VALIDATION_FAILED, error.tool_validation_failure
+                    )
                 await self._event(EventType.NODE_FAILED, error.node_failure)
             await self._persist(RunStatus.FAILED)
         except CancellationRequested:

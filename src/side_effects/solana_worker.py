@@ -8,7 +8,7 @@ from solders.pubkey import Pubkey
 from .models import SolanaAcknowledgement, SolanaLedger, SolanaReceipt, SolanaTransfer
 from .providers.base import Finding
 from .providers.solana import _transfer_fields
-from .providers.solana_postgres import LedgerError, PostgresSolanaAdapter, _lookup
+from .providers.solana_postgres import LedgerError, PostgresSolanaAdapter, _lookup, fee_blocked
 
 
 def prepare_demo() -> PostgresSolanaAdapter:
@@ -88,6 +88,10 @@ def report(adapter: PostgresSolanaAdapter) -> dict:
                 raise LedgerError("Receipt balances do not reconcile")
             status = finding.finding.value if ack is not None else "outcome_unknown"
             accepted += int(status == "accepted")
+        # Reconstruct the same stop on every restart from the durable ledger.
+        # A preflight stop has no receipt and proves no provider refusal.
+        elif fee_blocked(ledger, row):
+            status = "blocked"
         transactions.append(
             {
                 "index": row.position,
@@ -102,6 +106,8 @@ def report(adapter: PostgresSolanaAdapter) -> dict:
                 "acknowledged_at": ack.acknowledged_at.isoformat() if ack else None,
             }
         )
+        if status == "blocked":
+            transactions[-1]["blocked_reason"] = "insufficient_fee_balance"
     if ledger.balance_lamports != ledger.starting_lamports - total - fees:
         raise LedgerError("Payer balance does not reconcile")
     return {

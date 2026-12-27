@@ -1,4 +1,4 @@
-import { saasError, saasReason } from "../lib/local-saas";
+import { saasError, saasReason, trialRunLimitReached } from "../lib/local-saas";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Clock3, RefreshCw } from "lucide-react";
@@ -153,6 +153,9 @@ export function TrialPanel() {
             </p>
           )}
           {status.reason && <p role="status">{t(saasReason(status.reason))}</p>}
+          {trialRunLimitReached(status) && (
+            <p role="status">{t(saasReason("trial_run_limit"))}</p>
+          )}
           <dl className="saas-quota-grid">
             {quotas.map((quota) => {
               const format = (value: number) =>

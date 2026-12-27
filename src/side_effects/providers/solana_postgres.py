@@ -61,6 +61,12 @@ def _lookup(row: SolanaTransfer) -> ReconciliationFinding:
         return _unknown("solana_invalid_evidence")
 
 
+def fee_blocked(ledger: SolanaLedger, row: SolanaTransfer) -> bool:
+    # All v1 batches use LiteSVM's default single-signature transfer fee.
+    # Only the next position can be assessed from the committed balance.
+    return row.position == ledger.committed_count + 1 and ledger.balance_lamports < 5_000
+
+
 def _apply(ledger: SolanaLedger, row: SolanaTransfer) -> ReconciliationFinding:
     """Called only with the payer locked and the next uncommitted position selected."""
     payer = Pubkey.from_string(ledger.payer)
@@ -175,6 +181,11 @@ class PostgresSolanaAdapter:
             return _lookup(row), False
         if row.position != ledger.committed_count + 1 or hasattr(row, "receipt"):
             raise LedgerError("The ledger must be reconciled in order")
+        if fee_blocked(ledger, row):
+            raise LedgerError(
+                f"Transfer {row.position} blocked: insufficient balance for the simulator "
+                f"fee ({ledger.balance_lamports} lamports available). No transaction submitted"
+            )
         return _apply(ledger, row), True
 
     @sync_to_async

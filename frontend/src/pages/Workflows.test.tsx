@@ -198,3 +198,49 @@ describe("advanced workflow JSON boundary", () => {
     expect(() => parseAdvanced("{", conditionFlow())).toThrow(/valid JSON/);
   });
 });
+
+function draft(count: number): Draft {
+  return {
+    name: "Synthetic",
+    version: 1,
+    nodes: Array.from({ length: count }, (_, i) => ({
+      id: "n" + i,
+      kind: "hitl_approval" as const,
+      config: {},
+    })),
+    edges: [],
+    limits: { max_tokens: 32000, max_output_tokens: 1024 },
+    output_node_id: null,
+  };
+}
+it("accepts exactly 256 characters in a workflow name", () => {
+  const flow = draft(1);
+  flow.name = "A".repeat(256);
+  expect(validateDraft(flow)).toBeNull();
+  flow.name += "A";
+  expect(validateDraft(flow)).not.toBeNull();
+});
+it("accepts exactly 1,000 workflow nodes", () => {
+  expect(validateDraft(draft(1000))).toBeNull();
+  expect(validateDraft(draft(1001))).not.toBeNull();
+});
+it("accepts exactly 10,000 different acyclic edges", () => {
+  const flow = draft(142);
+  for (let i = 0; i < 142; i++) {
+    for (let j = i + 1; j < 142; j++) {
+      if (flow.edges.length === 10000) break;
+      flow.edges.push({ source: "n" + i, target: "n" + j });
+    }
+  }
+  expect(flow.edges.length).toBe(10000);
+  expect(validateDraft(flow)).toBeNull();
+  flow.edges.push({ source: "n140", target: "n141" });
+  expect(validateDraft(flow)).not.toBeNull();
+});
+it("accepts exactly one million tokens", () => {
+  const flow = draft(1);
+  flow.limits.max_tokens = 1000000;
+  expect(validateDraft(flow)).toBeNull();
+  flow.limits.max_tokens = 1000001;
+  expect(validateDraft(flow)).not.toBeNull();
+});

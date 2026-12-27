@@ -9,10 +9,11 @@ from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
-from asgiref.sync import async_to_sync
+from asgiref.sync import async_to_sync, sync_to_async
 from django.contrib.auth import get_user_model
 from django.db import connection, connections
 from django.utils import timezone
+from rest_framework.test import APIClient
 
 from src.billing.entitlements import overage_minor
 from src.billing.models import BillingAccount, BillingPeriod, Invoice, PlanVersion, Subscription
@@ -20,6 +21,7 @@ from src.runs.models import RunEvent, WorkflowRun
 from src.usage import services
 from src.usage.contracts import InvocationContext, QuotaExceeded
 from src.usage.models import LLMInvocation, OwnerQuota, QuotaWindow
+from src.usage.reporting import run_usage
 from src.workflows.models import Workflow
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.django_db(transaction=True)]
@@ -501,3 +503,76 @@ async def test_u06_u07_recovery_unlocks_only_settled_period(billing, monkeypatch
     assert counts(previous) == ((0, 1, 0, 12) if dispatched else (0, 0, 0, 0))
     assert counts(following) == (0, 0, 0, 0)
     assert (await LLMInvocation.objects.aget(pk=reservation.id)).billing_period_id == previous.pk
+
+
+async def test_paid_period_rollover_while_waiting_for_window_reselects_entitlement(
+    billing, monkeypatch
+):
+    following = await new_period_after_boundary(billing, monkeypatch)
+    now = billing.period.ends_at - timedelta(seconds=1)
+    monkeypatch.setattr(timezone, "now", lambda: now)
+    original = services._window
+
+    def lock_window(quota, at):
+        nonlocal now
+        window = original(quota, at)
+        now = following.starts_at
+        return window
+
+    monkeypatch.setattr(services, "_window", lock_window)
+    reservation = await admit(billing.run)
+    invocation = await LLMInvocation.objects.aget(pk=reservation.id)
+    assert invocation.started_at == following.starts_at
+    assert invocation.billing_period_id == following.pk
+    await billing.period.arefresh_from_db()
+    await following.arefresh_from_db()
+    assert (billing.period.reserved_tokens, billing.period.reserved_calls) == (0, 0)
+    assert (following.reserved_tokens, following.reserved_calls) == (20, 1)
+
+
+@pytest.mark.parametrize("outcome", ["failed", "cancelled", "confirmed_non_send", "sent_unknown"])
+async def test_reconciliation_requires_consistent_usage_across_all_ledgers(billing, outcome):
+    reservation = await admit(billing.run)
+    if outcome == "sent_unknown":
+        await services.mark_dispatched(reservation.id)
+        await services.finalize(reservation.id, status="unknown")
+    else:
+        await services.finalize(
+            reservation.id, status="cancelled" if outcome == "confirmed_non_send" else outcome
+        )
+    staff = APIClient()
+    staff.force_authenticate(
+        user=await get_user_model().objects.acreate(username="metering-staff", is_staff=True)
+    )
+    url = f"/api/v1/llm-calls/{reservation.id}/reconcile/"
+
+    async def reconcile(body):
+        return await sync_to_async(staff.post)(url, body, format="json")
+
+    if outcome == "confirmed_non_send":
+        assert (await reconcile({"not_sent": True})).status_code == 200
+
+    original = await LLMInvocation.objects.values().aget(pk=reservation.id)
+    events = RunEvent.objects.filter(run=billing.run, event_type="llm.reconciled")
+    count = await events.acount()
+    for _ in range(2):
+        response = await reconcile(USAGE)
+        assert response.status_code == (200 if outcome == "sent_unknown" else 409)
+    invocation = await LLMInvocation.objects.aget(pk=reservation.id)
+    period, window = await buckets(billing)
+    budget = (await run_usage(billing.run.pk))["budget_tokens"]
+    assert not invocation.reservation_active
+    assert period.reserved_tokens == window.reserved_tokens == 0
+    assert period.reserved_calls == window.reserved_calls == 0
+    if outcome == "sent_unknown":
+        assert invocation.total_tokens == period.used_tokens == window.used_tokens == budget == 12
+        assert period.used_calls == window.used_calls == 1
+        assert await events.acount() == count + 1
+    else:
+        assert invocation.dispatched_at is None and invocation.total_tokens is None
+        assert await LLMInvocation.objects.values().aget(pk=reservation.id) == original
+        assert period.used_tokens == window.used_tokens == budget == 0
+        assert period.used_calls == window.used_calls == 0
+        assert await events.acount() == count
+        assert (await reconcile({"not_sent": True})).status_code == 200
+        assert await events.acount() == 1

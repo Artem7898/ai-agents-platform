@@ -140,3 +140,10 @@ class OutboxMessage(models.Model):
 
     def __str__(self) -> str:
         return f"{self.topic} {self.run_id} ({self.status})"
+
+
+class ResumeKey(models.Model):
+    """All caller-supplied, actor-scoped key digests accepted for a resume."""
+
+    digest = models.CharField(max_length=128, primary_key=True)
+    command = models.ForeignKey(OutboxMessage, on_delete=models.CASCADE, related_name="resume_keys")

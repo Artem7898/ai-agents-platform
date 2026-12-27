@@ -301,7 +301,7 @@ function RunList() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
-  const { open } = useNewRun();
+  const { open, canStart, limitMessage } = useNewRun();
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -369,7 +369,12 @@ function RunList() {
         title={t("Runs / Traces")}
         description={t("Follow every workflow from queue to result.")}
         actions={
-          <Button variant="primary" onClick={() => open()}>
+          <Button
+            variant="primary"
+            disabled={!canStart}
+            title={limitMessage}
+            onClick={() => open()}
+          >
             <Play size={16} /> {t("New run")}
           </Button>
         }
@@ -531,7 +536,12 @@ function RunList() {
                     )
               }
               action={
-                <Button variant="primary" onClick={() => open()}>
+                <Button
+                  variant="primary"
+                  disabled={!canStart}
+                  title={limitMessage}
+                  onClick={() => open()}
+                >
                   {t("Start a run")}
                 </Button>
               }
@@ -576,7 +586,7 @@ function RunDetail({ id }: { id: string }) {
   const resumePayload = useRef<Record<string, unknown> | null>(null);
   const controllers = useRef(new Set<AbortController>());
   const generation = useRef(0);
-  const { open } = useNewRun();
+  const { open, canStart, limitMessage } = useNewRun();
 
   useEffect(() => {
     generation.current += 1;
@@ -777,7 +787,12 @@ function RunDetail({ id }: { id: string }) {
               <RefreshCw size={15} /> {t("Refresh")}
             </Button>
             {run && (
-              <Button variant="primary" onClick={() => open(run.workflow)}>
+              <Button
+                variant="primary"
+                disabled={!canStart}
+                title={limitMessage}
+                onClick={() => open(run.workflow)}
+              >
                 <Play size={15} /> {t("Run again")}
               </Button>
             )}

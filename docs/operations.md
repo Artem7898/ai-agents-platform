@@ -15,6 +15,14 @@ Use the same pinned release, `uv.lock`, settings and database for web and worker
 
 For an existing installation with domain tables created outside migrations, inspect the actual schema before applying initial migrations. Test the upgrade on a restored copy. Use `--fake-initial` only after confirming that existing tables match the initial migration; it does not reconcile incompatible columns. Do not reset a live database to get past migration errors.
 
+### Upgrading approval and recovery handling
+
+Pause resume requests, drain old workers and apply `runs.0010_bind_resume_keys` with the normal migration command above. Update all API processes and workers together. Keep the new table when rolling back code. Dropping it loses the extra keys associated with previously accepted decisions. A previous release cannot enforce those bindings, so pause resumes while it is in use.
+
+Supply an explicit `node_id` and one stable `Idempotency-Key` per human decision. Even if two keys receive HTTP 202 for the same queued decision, replaying either key must leave the next approval waiting. Only keys recorded by the previous release can be recognized for historical commands. Check outstanding approvals against the run history before replaying any older request with an uncertain response.
+
+A committed approval includes `hitl_resumed` and `node_exit`. A committed `tool_outcome_unknown` or exhausted argument repair ends the run. Investigate the tool's actual outcome before starting new work. A crash before a local commit can still require provider reconciliation.
+
 ## Queue and worker
 
 Start the consumer with `python manage.py runworker`. For a bounded operational check use `python manage.py runworker --once`; `--batch-size` and `--poll-interval` tune polling. All worker processes must share the database and configuration.

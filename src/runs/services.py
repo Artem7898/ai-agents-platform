@@ -21,7 +21,7 @@ from src.workflows.models import Workflow
 from src.workflows.output_schemas import OutputSchemaRegistry
 from src.workflows.schemas import NodeKind, WorkflowSpec
 
-from .models import OutboxMessage, RunEvent, WorkflowRun
+from .models import OutboxMessage, ResumeKey, RunEvent, WorkflowRun
 from .schemas import EventType, OutboxStatus, ResumeRequest, RunCheckpoint, RunStatus
 
 
@@ -211,6 +211,14 @@ def create_run_sync(
 create_run = sync_to_async(create_run_sync, thread_sensitive=True)
 
 
+def _resume_command(key: str) -> OutboxMessage | None:
+    binding = ResumeKey.objects.select_related("command__run__workflow").filter(pk=key).first()
+    if binding is not None:
+        return binding.command
+    # Older commands and implicit keys are indexed by the outbox itself.
+    return OutboxMessage.objects.select_related("run__workflow").filter(dedupe_key=key).first()
+
+
 def _existing_resume(
     command: OutboxMessage, run_id: uuid.UUID, human_input: dict[str, Any], user: Any
 ) -> WorkflowRun:
@@ -259,11 +267,7 @@ def enqueue_resume(
         if is_triage_run(run):
             require_review_access(run, user, lock=True)
         if supplied_key:
-            existing = (
-                OutboxMessage.objects.select_related("run__workflow")
-                .filter(dedupe_key=supplied_key)
-                .first()
-            )
+            existing = _resume_command(supplied_key)
             if existing:
                 return _existing_resume(existing, run_id, envelope, user)
         if run.status != RunStatus.WAITING_HUMAN.value or run.cancel_requested:
@@ -291,40 +295,45 @@ def enqueue_resume(
         auto_key = (
             "resume-auto:" + hashlib.sha256(_json([str(run.pk), envelope]).encode()).hexdigest()
         )
-        for command in OutboxMessage.objects.filter(
+        pending = OutboxMessage.objects.filter(
             run=run,
             topic="resume_workflow",
             status__in=[OutboxStatus.PENDING.value, OutboxStatus.PROCESSING.value],
-        ):
-            stored_input = command.payload.get("human_input", {})
-            if stored_input.get("node_id") == envelope["node_id"]:
-                if _json(stored_input) == _json(envelope):
-                    return run
-                raise ValueError("A different resume is already queued for this waiting state")
+        )
         try:
             with transaction.atomic():
-                command = OutboxMessage.objects.create(
-                    run=run,
-                    authorized_by=user,
-                    topic="resume_workflow",
-                    authorization_issued_at=issued_at,
-                    dedupe_key=supplied_key or auto_key,
-                    payload={
-                        "run_id": str(run.pk),
-                        "human_input": envelope,
-                        "checkpoint_hash": checkpoint_hash,
-                    },
-                )
-                record_command_authorization(command, user, action="runs_resume")
-                from src.triage.access import record_decision
+                for command in pending:
+                    stored_input = command.payload.get("human_input", {})
+                    if stored_input.get("node_id") != envelope["node_id"]:
+                        continue
+                    if _json(stored_input) != _json(envelope):
+                        raise ValueError(
+                            "A different resume is already queued for this waiting state"
+                        )
+                    break
+                else:
+                    command = OutboxMessage.objects.create(
+                        run=run,
+                        authorized_by=user,
+                        topic="resume_workflow",
+                        authorization_issued_at=issued_at,
+                        dedupe_key=supplied_key or auto_key,
+                        payload={
+                            "run_id": str(run.pk),
+                            "human_input": envelope,
+                            "checkpoint_hash": checkpoint_hash,
+                        },
+                    )
+                    record_command_authorization(command, user, action="runs_resume")
+                    from src.triage.access import record_decision
 
-                record_decision(run, user, command, envelope)
+                    record_decision(run, user, command, envelope)
+                # Even a coalesced request received a 202. Bind its key before
+                # returning, using one unique namespace across nodes and runs.
+                if supplied_key:
+                    ResumeKey.objects.create(digest=supplied_key, command=command)
         except IntegrityError:
-            existing = (
-                OutboxMessage.objects.select_related("run__workflow")
-                .filter(dedupe_key=supplied_key or auto_key)
-                .first()
-            )
+            existing = _resume_command(supplied_key or auto_key)
             if existing:
                 return _existing_resume(existing, run_id, envelope, user)
             raise

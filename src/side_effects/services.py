@@ -493,12 +493,20 @@ def can_approve(operation: ExternalOperation) -> bool:
     )
 
 
-def _late_effect_possible(operation: ExternalOperation) -> bool:
-    # A negative lookup cannot fence a delayed POST. A completed terminal
-    # refusal on /send can. Never count a pre-commit claim as an in-flight POST.
+def late_dispatches(operation_id):
+    # A final refusal from /send closes this attempt. A snapshot of absence
+    # cannot fence a sender that already committed permission to send.
+    # Only current-format claims prove the final guard has not been crossed.
+    # Older attempts have neither timestamp and must remain uncertain.
     return (
-        possible_dispatches(operation.pk).exclude(transport_outcome="not_accepted_proven").exists()
+        ExternalAttempt.objects.filter(operation_id=operation_id)
+        .exclude(transport_outcome__in=("not_sent", "not_accepted_proven"))
+        .exclude(claimed_at__isnull=False, dispatch_authorized_at=None)
     )
+
+
+def _late_effect_possible(operation: ExternalOperation) -> bool:
+    return late_dispatches(operation.pk).exists()
 
 
 def revocation_blocks_retry(operation: ExternalOperation) -> bool:
@@ -630,8 +638,15 @@ def request_revocation(operation_id, approval_id, actor_id: int, reason_code: st
         # A lookup completed before withdrawal may have observed an empty
         # intent while a sender was still paused after its commit. Preserve
         # the raw observation but do not advertise it as a final refusal.
-        if phase == OperationState.NOT_ACCEPTED_PROVEN and _late_effect_possible(operation):
-            _rest_after_stop(operation, now)
+        if operation.last_finding == Finding.NOT_ACCEPTED_PROVEN and _late_effect_possible(
+            operation
+        ):
+            operation.last_finding = Finding.UNKNOWN
+            operation.unknown_since = operation.unknown_since or now
+            # Preserve a local hold or live lookup. Only a stale terminal
+            # refusal needs to re-enter the bounded observation queue.
+            if phase == OperationState.NOT_ACCEPTED_PROVEN:
+                _rest_after_stop(operation, now)
 
         # Never clear a live observation lease, or overwrite a provider receipt.
         operation.retry_ready = False
@@ -1010,7 +1025,7 @@ def _fenced(operation: ExternalOperation, token, state: OperationState) -> None:
 
 def _evidence(
     operation: ExternalOperation, finding: ReconciliationFinding, source: str
-) -> ProviderEvidence:
+) -> tuple[ProviderEvidence, bool]:
     if source not in {"dispatch", "reconciliation", "provider", "webhook"}:
         raise SideEffectError("Evidence source is invalid")
     data = {
@@ -1054,19 +1069,19 @@ def _evidence(
             evidence.evidence_hash != digest,
             evidence.finding != finding.finding.value,
             evidence.provider_reference != finding.provider_reference,
+            evidence.provider_occurred_at != finding.provider_occurred_at,
             evidence.is_authoritative != finding.authoritative,
             evidence.completeness_scope != finding.completeness_scope,
             evidence.event_type != finding.event_type,
         )
     ):
         raise IntentConflict("A provider event identifier has conflicting evidence")
-    return evidence
+    return evidence, created
 
 
 def _apply(
-    operation: ExternalOperation, finding: ReconciliationFinding, *, source: str
-) -> ProviderEvidence:
-    evidence = _evidence(operation, finding, source)
+    operation: ExternalOperation, finding: ReconciliationFinding, evidence: ProviderEvidence
+) -> None:
     operation.last_evidence_at = max(
         filter(None, [operation.last_evidence_at, evidence.observed_at])
     )
@@ -1074,14 +1089,12 @@ def _apply(
     proven = proven_finding(
         finding,
         late_effect_possible=(
-            finding.finding == Finding.NOT_ACCEPTED_PROVEN
-            and operation.revocations.exists()
-            and _late_effect_possible(operation)
+            finding.finding == Finding.NOT_ACCEPTED_PROVEN and _late_effect_possible(operation)
         ),
     )
     # Once positive acceptance is proven, later absence/rejection cannot erase it.
     if operation.state == OperationState.ACCEPTED:
-        return evidence
+        return
     operation.last_finding = proven
     operation.state = state_for_finding(proven)
     operation.retry_ready = False
@@ -1108,7 +1121,6 @@ def _apply(
             else None
         )
     _clear_lease(operation)
-    return evidence
 
 
 def complete_attempt(operation_id, token, finding: ReconciliationFinding) -> ExternalOperation:
@@ -1124,7 +1136,8 @@ def complete_attempt(operation_id, token, finding: ReconciliationFinding) -> Ext
         attempt.save(
             update_fields=["response_at", "transport_outcome", "provider_reference", "error_kind"]
         )
-        evidence = _apply(operation, finding, source="dispatch")
+        evidence, _ = _evidence(operation, finding, "dispatch")
+        _apply(operation, finding, evidence)
         _save(
             operation,
             reason_code=TransitionReason.DISPATCH_OBSERVED,
@@ -1140,6 +1153,12 @@ def record_evidence(
     _enabled()
     with transaction.atomic():
         operation = ExternalOperation.objects.select_for_update().get(pk=operation_id)
+        evidence, created = _evidence(operation, finding, source)
+        if not created:
+            # A replayed notification cannot invalidate a later fenced lookup.
+            # Live dispatch/reconciliation completions still settle their leases
+            # even if the provider returns a previously recorded event ID.
+            return operation
         if proven_finding(finding) == Finding.ACCEPTED:
             if operation.state == OperationState.CLAIMED:
                 # Evidence settles the intent, but this particular claim
@@ -1151,7 +1170,7 @@ def record_evidence(
                     transport_outcome="pending",
                 )
                 _stop_claim(operation, attempt, "late_acceptance", timezone.now())
-            evidence = _apply(operation, finding, source=source)
+            _apply(operation, finding, evidence)
             # This proves acceptance but does not prove whether a concurrent
             # claim had already reached the network. Retain that distinction.
             ExternalAttempt.objects.filter(operation=operation, transport_outcome="pending").update(
@@ -1160,7 +1179,6 @@ def record_evidence(
                 error_kind="late_acceptance",
             )
         else:
-            evidence = _evidence(operation, finding, source)
             operation.last_evidence_at = max(
                 filter(None, [operation.last_evidence_at, evidence.observed_at])
             )
@@ -1227,7 +1245,8 @@ def apply_reconciliation(operation_id, token, finding: ReconciliationFinding) ->
     with transaction.atomic():
         operation = ExternalOperation.objects.select_for_update().get(pk=operation_id)
         _fenced(operation, token, OperationState.RECONCILING)
-        evidence = _apply(operation, finding, source="reconciliation")
+        evidence, _ = _evidence(operation, finding, "reconciliation")
+        _apply(operation, finding, evidence)
         operation.last_reconciled_at = timezone.now()
         if operation.pending_decision_id and operation.pending_decision.decision == "reconcile":
             _outcome(operation, "applied")
@@ -1276,6 +1295,12 @@ def _retry_safe(operation: ExternalOperation, request: HumanDecision) -> bool:
         or operation.current_approval_id != request.pk
         or ApprovalRevocation.objects.filter(approval=request).exists()
         or revocation_blocks_retry(operation)
+        # A retry may have been prepared from an unsafe negative lookup
+        # before this worker was upgraded. Recheck under the operation lock.
+        or (
+            operation.last_finding == Finding.NOT_ACCEPTED_PROVEN
+            and _late_effect_possible(operation)
+        )
     ):
         return False
     if not _reviewer_current(operation, request):

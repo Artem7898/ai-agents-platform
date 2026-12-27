@@ -1,3 +1,4 @@
+import type { TrialStatus } from "./trial";
 import { ApiError } from "./api";
 
 const messages: Record<string, string> = {
@@ -53,4 +54,9 @@ export function saasError(cause: unknown) {
       return "The action is unavailable in the current state. Refresh access and limits.";
   }
   return "The request could not be completed. Refresh the page and try again.";
+}
+
+// The server keeps can_execute true for work already admitted at the run limit.
+export function trialRunLimitReached(trial: TrialStatus | null) {
+  return trial?.state === "active" && trial.usage.runs >= trial.limits.runs;
 }

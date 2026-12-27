@@ -4,6 +4,12 @@ English · [Русский](llm-usage-ru.md)
 
 Workflow execution records each outbound LLM attempt, including transport retries, in an invocation ledger. The ledger contains identifiers, status, token counters and optional estimated cost. It does not contain prompts, completions, tool arguments, API keys or raw provider error bodies. Standalone `LLMService` calls without a workflow invocation context keep their existing behavior and are not metered.
 
+## Admission and corrections
+
+Usage windows, the applicable rate and `started_at` use the time after the admission locks are obtained. If a window or paid period expires during the wait, the service selects current records again. Existing reservations stay in their original periods. After a pre-dispatch cancellation or failure has released the reservation, a correction claiming token use returns HTTP 409. A dispatched attempt with unknown usage remains eligible for reconciliation.
+
+At the trial run limit the console disables new runs. Operators can still continue existing work subject to current access and other limits. After a lost response, use the same command and key to retrieve the last accepted run.
+
 ## Access and inspection
 
 Use `Authorization: Token <key>`, as for the other APIs. Owners can read their invocation records, quota policies and quota windows; staff can inspect all records. Invocation ownership is frozen from the run's billing owner, so editing the workflow owner does not transfer its historical accounting records.

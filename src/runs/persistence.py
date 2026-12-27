@@ -108,6 +108,8 @@ def save_progress(
     execution_token: uuid.UUID | None = None,
     hold_reason: str | None = None,
     node_failure: dict[str, Any] | None = None,
+    tool_validation_failure: dict[str, Any] | None = None,
+    resumed_node_id: str | None = None,
 ) -> None:
     with transaction.atomic():
         run = WorkflowRun.objects.select_for_update().get(id=run_id)
@@ -116,6 +118,13 @@ def save_progress(
             raise RunStateConflict(f"Cannot transition run from {run.status} to {status}")
         if run.cancel_requested and status != RunStatus.CANCELLED.value:
             raise CancellationRequested("The run owner requested cancellation")
+        if resumed_node_id is not None and (
+            status != RunStatus.RUNNING.value
+            or resumed_node_id in run.checkpoint.get("human_inputs", {})
+            or resumed_node_id not in checkpoint.get("human_inputs", {})
+            or resumed_node_id not in checkpoint.get("completed", [])
+        ):
+            raise RunStateConflict("Expected a newly completed human approval")
         previous = run.status
         run.status = status
         run.checkpoint = copy.deepcopy(checkpoint)
@@ -127,6 +136,10 @@ def save_progress(
         if status != previous:
             if status == RunStatus.FAILED.value and node_failure is not None:
                 # Keep the diagnosis and terminal checkpoint under the same lease and commit.
+                if tool_validation_failure is not None:
+                    _append_locked(
+                        run, EventType.TOOL_VALIDATION_FAILED.value, tool_validation_failure, None
+                    )
                 _append_locked(run, EventType.NODE_FAILED.value, node_failure, None)
             payload: dict[str, Any] = {"status": status}
             if status == RunStatus.WAITING_ACCESS.value and hold_reason is not None:
@@ -146,3 +159,9 @@ def save_progress(
             if status == RunStatus.FAILED.value and checkpoint.get("error"):
                 payload["error"] = checkpoint["error"]
             _append_locked(run, EventType.STATUS_CHANGED.value, payload, None)
+        # A redelivered command skips a recorded decision. Its journal must
+        # already exist, even when the run was running before this approval.
+        if resumed_node_id is not None:
+            node = {"node_id": resumed_node_id}
+            _append_locked(run, EventType.HITL_RESUMED.value, node, None)
+            _append_locked(run, EventType.NODE_EXIT.value, node, checkpoint["context"])

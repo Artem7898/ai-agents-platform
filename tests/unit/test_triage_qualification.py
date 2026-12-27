@@ -27,9 +27,11 @@ from src.triage.evaluation import DECISIONS, read_json, score_evaluation
 from src.triage.models import TriageReceipt
 from src.triage.prompts import get_pilot_prompt, pilot_prompt_by_digest
 from src.triage.qualification import (
+    DEFAULT_THRESHOLDS,
     PILOT_MODEL,
     PILOT_REPORT_PAYLOAD_FIELD,
     PilotQualificationError,
+    assess_pilot_report,
     require_qualified_pilot_run,
     verify_pilot_dispatch,
 )
@@ -713,3 +715,57 @@ def test_commercial_console_review_creates_opaque_local_receipt_with_demo_off(
         "category": "Acceso",
         "reason": "Recommendation recorded",
     }
+
+
+def test_different_handoff_and_invalid_rates():
+    inputs, labels, _ = _corpus()
+    predictions = _test_predictions(inputs, labels)
+    rejection = next(row for row in predictions if row["output"]["outcome"] == "reject")
+    rejection.update(output=None, failure="invalid_model_output")
+    overall = score_evaluation(inputs, labels, predictions, _metadata(dataset_kind="synthetic"))[
+        "model"
+    ]["overall"]
+    assert overall["invalid_output_rate"] == pytest.approx(1 / 360)
+    assert overall["rejection_rate"] == pytest.approx(59 / 360)
+    assert overall["handoff_rate"] == pytest.approx(60 / 360)
+
+
+@pytest.mark.parametrize("count,miss", [(30, 0), (40, 2)])
+def test_exact_illustrative_recall_cutoffs(count, miss):
+    inputs, labels, _ = _corpus()
+    inputs = [x for x in inputs if labels[x["ticket_id"]] == "Facturación"][:count]
+    labels = {x["ticket_id"]: "Facturación" for x in inputs}
+    predictions = _test_predictions(inputs, labels)
+    for pred in predictions[:miss]:
+        pred["output"].update(category="Acceso")
+    result = score_evaluation(inputs, labels, predictions, _metadata(dataset_kind="synthetic"))
+    assert result["illustrative_targets"]["critical_recall_met"]
+
+
+def test_exact_pilot_cutoffs_and_asymmetric_f1(settings):
+    settings.TRIAGE_COMMERCIAL_PILOT_THRESHOLDS = {}
+    inputs, labels, _ = _corpus()
+    # A scorer fixture only. No customer report or admission is produced.
+    chosen = []
+    for i, label in enumerate(sorted(set(labels.values()))):
+        chosen.extend(
+            [x for x in inputs if labels[x["ticket_id"]] == label][: (30 if i < 2 else 60)]
+        )
+    assert len(chosen) == 300
+    labels = {x["ticket_id"]: labels[x["ticket_id"]] for x in chosen}
+    report = score_evaluation(
+        chosen, labels, _test_predictions(chosen, labels), _metadata(dataset_kind="synthetic")
+    )
+    report["files_sha256"] = {}
+    report["schema"] = {}
+    overall = report["model"]["overall"]
+    for metric in ("macro_f1", "critical_recall", "invalid_output_rate"):
+        overall[metric] = DEFAULT_THRESHOLDS[metric]
+    for action in ("handoff", "reject"):
+        overall["per_outcome"][action]["f1"] = DEFAULT_THRESHOLDS[action + "_f1"]
+    checked = assess_pilot_report(report)
+    assert checked["checks"]["sufficient_support"]
+    assert all(checked["metric_targets_met"].values())
+    assert not checked["eligible_for_supervised_admission"]
+    overall["per_outcome"]["handoff"]["f1"] = 0.45
+    assert not assess_pilot_report(report)["metric_targets_met"]["handoff_f1"]
