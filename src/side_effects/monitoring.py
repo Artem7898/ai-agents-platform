@@ -24,7 +24,7 @@ from .providers.base import Finding
 from .schemas import OperationPolicy, OperationState
 
 UNRESOLVED = ("outcome_unknown", "reconciling", "retry_authorized", "review_required", "held")
-LEASED = ("dispatching", "reconciling")
+LEASED = ("claimed", "dispatching", "reconciling")
 
 
 def review_sla_seconds() -> int:

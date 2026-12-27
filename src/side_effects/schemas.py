@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 class OperationState(StrEnum):
     INTENT_RECORDED = "intent_recorded"
+    CLAIMED = "claimed"
     DISPATCHING = "dispatching"
     ACCEPTED = "accepted"
     OUTCOME_UNKNOWN = "outcome_unknown"

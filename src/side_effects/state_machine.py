@@ -6,13 +6,17 @@ from .providers.base import Finding, ReconciliationFinding
 from .schemas import OperationPolicy, OperationState
 
 
-def proven_finding(finding: ReconciliationFinding) -> Finding:
+def proven_finding(
+    finding: ReconciliationFinding, *, late_effect_possible: bool = False
+) -> Finding:
+    """A snapshot of absence cannot fence an already authorized, delayed POST."""
     if finding.finding == Finding.ACCEPTED and finding.authoritative and finding.provider_reference:
         return Finding.ACCEPTED
     if (
         finding.finding == Finding.NOT_ACCEPTED_PROVEN
         and finding.authoritative
         and finding.completeness_scope == "intent"
+        and not late_effect_possible
     ):
         return Finding.NOT_ACCEPTED_PROVEN
     return Finding.UNKNOWN

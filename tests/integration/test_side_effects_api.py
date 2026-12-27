@@ -4,18 +4,24 @@ import hashlib
 import importlib
 import json
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Barrier
 
 import pytest
+from asgiref.sync import async_to_sync
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
+from django.db import connections
 from django.test import Client
 from django.utils import timezone
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
 
+from src.agents.tool_context import ToolExecutionContext
 from src.agents.tool_registry import ToolRegistry
 from src.runs.models import WorkflowRun
+from src.saas.models import Membership, Workspace
 from src.side_effects.models import ExternalOperation, HumanDecision
 from src.workflows.models import Workflow
 
@@ -185,6 +191,7 @@ def test_create_derives_provider_key_and_never_dispatches(api, run, payload):
         ("intent_key", "forged-key"),
         ("policy", "provider_idempotent"),
         ("supports_idempotent_dispatch", True),
+        ("requires_initial_approval", False),
     ],
 )
 def test_create_does_not_accept_caller_safety_controls(api, run, payload, field, value):
@@ -647,7 +654,7 @@ def test_transition_pages_include_zero_and_do_not_claim_capped_history_is_comple
     assert versions == list(range(206))
 
 
-@pytest.mark.parametrize("kind", ["attempts", "evidence", "decisions"])
+@pytest.mark.parametrize("kind", ["attempts", "evidence", "decisions", "revocations"])
 def test_full_timeline_page_preserves_owner_scope(api, operation, other, kind):
     assert api.get(f"{API}{operation.pk}/timeline/{kind}/", {"limit": 1}).status_code == 200
     other.is_staff = True
@@ -675,3 +682,339 @@ def test_browser_session_capability_exposes_the_optional_entry_only_when_enabled
     assert (
         client.get("/console/api/session/").json()["capabilities"]["side_effects_enabled"] is False
     )
+
+
+def _create_intent(api, run, payload):
+    body = {"run_id": str(run.pk), "node_id": "demo_email", "payload": payload}
+    response = api.post(API, body, format="json")
+    assert response.status_code == 202
+    return response.json()
+
+
+def _approve(api, operation):
+    response = api.post(
+        f"{API}{operation.pk}/decisions/", review_body(operation, "approve"), format="json"
+    )
+    assert response.status_code == 202
+    data = response.json()
+    assert data["operation"]["approval_id"] == data["decision"]["id"]
+    assert data["operation"]["can_revoke"] is True
+    operation.refresh_from_db()
+    return {"approval_id": data["decision"]["id"], "reason_code": "changed_mind"}
+
+
+@pytest.fixture
+def approved(api, run, payload, reviewer, settings):
+    settings.SIDE_EFFECTS_REQUIRE_INITIAL_APPROVAL = True
+    operation = ExternalOperation.objects.get(pk=_create_intent(api, run, payload)["id"])
+    return operation, _approve(api, operation)
+
+
+@pytest.mark.parametrize("initial", [True, False])
+@pytest.mark.parametrize("via_tool", [True, False])
+def test_initial_approval_policy_is_frozen_across_api_and_tool(
+    api, run, payload, reviewer, settings, initial, via_tool
+):
+    from src.side_effects.tools import record_demo_email_intent
+
+    def record(tool):
+        if tool:
+            context = ToolExecutionContext(
+                run.pk,
+                run.workflow_id,
+                "demo_email",
+                "tool",
+                reviewer.pk,
+                f"{run.pk}:demo_email:tool",
+            )
+            return async_to_sync(record_demo_email_intent)(**payload, context=context)[
+                "operation_id"
+            ]
+        return _create_intent(api, run, payload)["id"]
+
+    settings.SIDE_EFFECTS_REQUIRE_INITIAL_APPROVAL = initial
+    operation_id = record(via_tool)
+    settings.SIDE_EFFECTS_REQUIRE_INITIAL_APPROVAL = not initial
+    assert record(not via_tool) == operation_id
+    detail = api.get(f"{API}{operation_id}/").json()
+    listed = api.get(API).json()["results"][0]
+    for row in (detail, listed):
+        assert row["requires_initial_approval"] is initial
+        assert row["approval_id"] is None and row["can_revoke"] is False
+        assert row["state"] == ("held" if initial else "intent_recorded")
+    assert ExternalOperation.objects.count() == 1
+    assert not HumanDecision.objects.exists()
+    assert (
+        any(o["enabled"] and o["value"] == "approve" for o in detail["review_options"]) is initial
+    )
+
+
+def test_approval_requires_a_current_explicit_decision(api, run, payload, reviewer, settings):
+    settings.SIDE_EFFECTS_REQUIRE_INITIAL_APPROVAL = True
+    operation = ExternalOperation.objects.get(pk=_create_intent(api, run, payload)["id"])
+    path = f"{API}{operation.pk}/decisions/"
+    for action in ("retry", "reconcile"):
+        assert api.post(path, review_body(operation, action), format="json").status_code == 409
+    body = review_body(operation, "approve")
+    _approve(api, operation)
+    assert api.post(path, body, format="json").status_code == 409
+    assert operation.attempt_count == 0
+    assert operation.decisions.filter(result="queued").count() == 1
+    assert operation.decisions.filter(result="stale").count() == 1
+
+
+def test_revocation_replay_returns_same_event_without_touching_new_approval(
+    api, approved, reviewer
+):
+    operation, body = approved
+    detail = f"{API}{operation.pk}/"
+    path = detail + "revocations/"
+    first = api.post(path, body, format="json")
+    assert first.status_code == 201
+    event = first.json()
+    assert event["local_effect"] == "blocked_before_dispatch"
+    assert event["boundary"] == "local_dispatch_commit"
+    assert event["approval_id"] == body["approval_id"]
+    assert event["can_dispatch_with_this_approval"] is False
+    assert event["provider_outcome"] == "not_sent"
+    operation.refresh_from_db()
+    new = _approve(api, operation)
+    assert new["approval_id"] != body["approval_id"]
+    replay = api.post(path, body, format="json")
+    assert replay.status_code == 200
+    assert replay.json()["revocation_id"] == event["revocation_id"]
+    conflict = api.post(path, {**body, "reason_code": "other"}, format="json")
+    assert conflict.status_code == 409 and conflict.json()["code"]
+    data = api.get(detail).json()
+    assert data["approval_id"] == new["approval_id"] and data["can_revoke"]
+    assert data["state_version"] == operation.state_version
+    assert data["revocation"] is None
+    (history,) = data["revocations"]
+    assert history["id"] == event["revocation_id"]
+    assert history["actor_id"] == reviewer.pk
+    assert history["reason_code"] == "changed_mind"
+    assert history["state_version"] == event["state_version"]
+    assert api.get(detail + "timeline/revocations/").json()["results"] == [history]
+    assert data["transition_history_complete"]
+    assert not operation.attempts.exists()
+
+
+@pytest.mark.postgresql
+def test_simultaneous_api_revocations_share_one_transition(api, approved):
+    operation, body = approved
+    key = Token.objects.get(user=operation.owner).key
+    gate = Barrier(2, timeout=10)
+
+    def revoke():
+        try:
+            client = APIClient()
+            client.credentials(HTTP_AUTHORIZATION="Token " + key)
+            gate.wait()
+            response = client.post(f"{API}{operation.pk}/revocations/", body, format="json")
+            return response.status_code, response.json()["revocation_id"]
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(revoke) for _ in range(2)]
+        first, second = sorted(f.result(timeout=20) for f in futures)
+    assert (first[0], second[0]) == (200, 201)
+    assert first[1] == second[1] == str(operation.revocations.get().pk)
+    assert operation.transitions.filter(reason_code="revocation_requested").count() == 1
+    assert operation.decisions.filter(request_id=body["approval_id"]).count() == 1
+
+
+@pytest.mark.parametrize(
+    "reason", ["changed_mind", "incorrect_recipient", "incorrect_content", "other"]
+)
+def test_revocation_session_csrf_token_isolation_and_disabled_module(
+    api, approved, reviewer, settings, reason
+):
+    operation, body = approved
+    body["reason_code"] = reason
+    path = f"{operation.pk}/revocations/"
+    client = Client(enforce_csrf_checks=True)
+    client.force_login(reviewer)
+    csrf = client.get(UI).cookies["csrftoken"].value
+    assert client.post(API + path, body, content_type="application/json").status_code == 401
+    assert api.post(SESSION + path, body, format="json").status_code in {401, 403}
+    assert client.post(SESSION + path, body, content_type="application/json").status_code == 403
+    settings.SIDE_EFFECTS_ENABLED = False
+    assert api.post(API + path, body, format="json").status_code == 404
+    assert not operation.revocations.exists()
+    settings.SIDE_EFFECTS_ENABLED = True
+    result = client.post(
+        SESSION + path, body, content_type="application/json", HTTP_X_CSRFTOKEN=csrf
+    )
+    assert result.status_code == 201
+    assert operation.revocations.get().reason_code == reason
+    assert api.post(API + path, body, format="json").status_code == 200
+
+
+def test_revocation_is_owner_author_and_workspace_scoped(
+    api, approved, reviewer, other, run, payload
+):
+    operation, body = approved
+    path = f"{API}{operation.pk}/revocations/"
+    other.is_staff = other.is_superuser = True
+    other.save(update_fields=["is_staff", "is_superuser"])
+    outsider = APIClient()
+    outsider.credentials(HTTP_AUTHORIZATION="Token " + Token.objects.create(user=other).key)
+    assert outsider.post(path, body, format="json").status_code == 404
+    foreign_workspace = Workspace.objects.create(owner=other, name="Another workspace")
+    Membership.objects.create(workspace=foreign_workspace, user=reviewer, role="admin")
+    assert (
+        api.post(
+            path, body, format="json", HTTP_X_WORKSPACE_ID=str(foreign_workspace.pk)
+        ).status_code
+        == 403
+    )
+
+    second = WorkflowRun.objects.create(
+        workflow=run.workflow,
+        billing_owner=reviewer,
+        status="running",
+        workflow_snapshot=run.workflow_snapshot,
+        checkpoint={},
+    )
+    sibling = ExternalOperation.objects.get(pk=_create_intent(api, second, payload)["id"])
+    foreign = _approve(api, sibling)
+    assert api.post(path, foreign, format="json").status_code == 404
+    reviewer.user_permissions.clear()
+    assert api.post(path, body, format="json").status_code == 403
+    assert api.get(f"{API}{operation.pk}/").json()["can_revoke"] is False
+    assert not operation.revocations.exists() and not sibling.revocations.exists()
+
+
+def test_revocation_rejects_malformed_and_server_controlled_parameters(api, approved):
+    operation, body = approved
+    path = f"{API}{operation.pk}/revocations/"
+    overrides = [
+        {"reason_code": "private-input"},
+        {"approval_id": "not-an-id"},
+        {"approval_id": None},
+        {"reason_code": None},
+        {"actor_id": 1},
+        {"requested_at": "2026-01-01"},
+        {"payload_hash": "forged"},
+        {"lease_token": str(uuid.uuid4())},
+        {"policy": "strict"},
+        {"local_effect": "already_accepted"},
+        {"phase_at_request": "claimed"},
+        {"state_version": 2},
+        {"expected_state_version": operation.state_version},
+    ]
+    for override in overrides:
+        result = api.post(path, {**body, **override}, format="json")
+        assert result.status_code == 422
+        assert b"private-input" not in result.content
+    assert api.post(path, {"data": "x" * 9000}, format="json").status_code == 413
+    assert not operation.revocations.exists()
+    assert operation.transitions.count() == operation.state_version + 1
+
+
+def test_review_form_revocation_never_targets_replacement_after_conflict(approved, api, reviewer):
+    operation, body = approved
+    client = Client(enforce_csrf_checks=True)
+    client.force_login(reviewer)
+    form = {"ui_action": "revoke", "operation_id": str(operation.pk), **body}
+    assert client.post(UI, form).status_code == 403
+    form["csrfmiddlewaretoken"] = client.get(UI).cookies["csrftoken"].value
+    assert client.post(UI, {**form, "policy": "strict"}).status_code == 422
+    assert not operation.revocations.exists()
+    assert (
+        api.post(
+            f"{API}{operation.pk}/decisions/", review_body(operation, "hold"), format="json"
+        ).status_code
+        == 202
+    )
+    operation.refresh_from_db()
+    new = _approve(api, operation)
+    conflict = client.post(UI, form)
+    assert conflict.status_code == 409
+    assert b'role="alert"' in conflict.content
+    assert b'name="approval_id"' not in conflict.content
+    assert not operation.revocations.exists()
+    assert operation.pending_decision_id == uuid.UUID(new["approval_id"])
+
+
+def test_revocation_is_visible_during_lookup_and_keeps_review_history(
+    approved, api, reviewer, russian_review_client, payload, settings
+):
+    from src.side_effects import services
+    from src.side_effects.providers.base import Finding, ReconciliationFinding
+
+    operation, body = approved
+    client = russian_review_client
+    client.force_login(reviewer)
+    path = f"{API}{operation.pk}/"
+    claim = services.claim_dispatch(operation.pk)
+    assert claim is not None
+    row = api.get(API, {"state": "claimed"}).json()["results"][0]
+    assert row["approval_id"] == body["approval_id"] and row["can_revoke"]
+    assert row["provider_outcome"] == "not_sent"
+    attempt = api.get(path).json()["attempts"][0]
+    assert attempt["claimed_at"] and not attempt["dispatch_authorized_at"]
+    assert services.begin_dispatch(
+        operation.pk,
+        claim.attempt_id,
+        claim.token,
+        payload=services.canonical_payload_bytes(claim.payload),
+        provider_binding_hash=claim.provider_binding_hash,
+        intent_key=claim.intent_key,
+    )
+    uncertain = ReconciliationFinding(Finding.UNKNOWN)
+    operation = services.complete_attempt(operation.pk, claim.token, uncertain)
+    lookup = api.post(path + "decisions/", review_body(operation), format="json")
+    assert lookup.status_code == 202
+    lease = services.claim_reconciliation(operation.pk)
+    assert lease is not None
+    page = client.get(UI, {"operation_id": operation.pk})
+    assert "Отозвать одобрение" in page.content.decode()
+    assert b'name="decision"' not in page.content
+    assert api.get(path).json()["can_revoke"]
+    revoke = api.post(path + "revocations/", body, format="json")
+    assert revoke.status_code == 201
+    assert revoke.json()["phase_at_request"] == "reconciling"
+    assert revoke.json()["requires_human_attention"]
+    detail = api.get(path)
+    snapshot = detail.json()
+    assert snapshot["pending_decision_id"] == lookup.json()["decision"]["id"]
+    assert snapshot["attempts"][0]["dispatch_authorized_at"]
+    assert snapshot["revocation"]["attempt_id"] == attempt["id"]
+    for value in (
+        str(lease.token),
+        str(claim.token),
+        payload["recipient_ref"],
+        payload["correlation_id"],
+        settings.SIDE_EFFECTS_DEMO_PROVIDER_TOKEN,
+    ):
+        assert value.encode() not in page.content and value.encode() not in detail.content
+    services.apply_reconciliation(operation.pk, lease.token, uncertain)
+    snapshot = api.get(path).json()
+    assert snapshot["revocation"]["id"] == revoke.json()["revocation_id"]
+    assert snapshot["transition_history_complete"]
+    assert snapshot["pending_decision_id"] is None
+    assert not any(o["enabled"] and o["value"] == "retry" for o in snapshot["review_options"])
+
+
+def test_approval_list_queries_stay_bounded(
+    api, approved, run, payload, reviewer, django_assert_num_queries
+):
+    from src.side_effects.api import operation_row, review_operations_for
+
+    operation, body = approved
+    assert api.post(f"{API}{operation.pk}/revocations/", body, format="json").status_code == 201
+    other = WorkflowRun.objects.create(
+        workflow=run.workflow,
+        billing_owner=reviewer,
+        status="running",
+        workflow_snapshot=run.workflow_snapshot,
+        checkpoint={},
+    )
+    sibling = ExternalOperation.objects.get(pk=_create_intent(api, other, payload)["id"])
+    _approve(api, sibling)
+    with django_assert_num_queries(1):
+        rows = [operation_row(row, can_review=True) for row in review_operations_for(reviewer)]
+    assert sorted(row["can_revoke"] for row in rows) == [False, True]
+    assert sorted(row["can_approve"] for row in rows) == [False, True]

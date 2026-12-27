@@ -1,4 +1,4 @@
-"""Bounded, owner-scoped projections and queued review commands.
+"""Bounded, owner-scoped projections, queued reviews and immediate withdrawals.
 
 These endpoints never call a provider. Session adapters use DRF's CSRF-enforcing
 SessionAuthentication; token adapters do not accept browser sessions.
@@ -11,7 +11,7 @@ from typing import Literal
 from uuid import UUID, uuid5
 
 from django.conf import settings
-from django.db.models import Count, Max, Min, Q, Sum
+from django.db.models import Count, Exists, Max, Min, OuterRef, Q, Sum
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.decorators import method_decorator
@@ -29,24 +29,12 @@ from src.runs.models import WorkflowRun
 from src.workflows.schemas import NodeKind, WorkflowSpec
 
 from . import services
-from .models import ExternalOperation
+from .models import ApprovalRevocation, ExternalOperation, HumanDecision
 from .monitoring import operation_review_status, review_scope_metrics
 from .providers.fake_email import REQUEST_TIMEOUT_SECONDS, configured_provider_profile
-from .schemas import SyntheticEmailPayload
+from .schemas import OperationState, SyntheticEmailPayload
 
-STATES = frozenset(
-    {
-        "intent_recorded",
-        "dispatching",
-        "accepted",
-        "outcome_unknown",
-        "reconciling",
-        "not_accepted_proven",
-        "retry_authorized",
-        "review_required",
-        "held",
-    }
-)
+STATES = frozenset(OperationState)
 UNRESOLVED = ("outcome_unknown", "reconciling", "retry_authorized", "review_required", "held")
 REVIEW_PERMISSION = "side_effects.review_externaloperation"
 DEMO_TOOL_NAME = "record_demo_email_intent"
@@ -87,7 +75,7 @@ class CreateCommand(BaseModel):
 
 class DecisionCommand(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    decision: Literal["retry", "hold", "reconcile"]
+    decision: Literal["approve", "retry", "hold", "reconcile"]
     reason: str = Field(min_length=1, max_length=512)
     expected_state_version: int = Field(ge=0, strict=True)
 
@@ -99,11 +87,28 @@ class DecisionCommand(BaseModel):
         return value.strip()
 
 
+class RevocationCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    approval_id: UUID
+    reason_code: ApprovalRevocation.Reason
+
+
 def operations_for(user):
     # Personal even for staff/superusers; possession of review permission does
     # not grant access to another owner's operation or mutable workflow.
     return ExternalOperation.objects.filter(
         owner_id=user.pk, run__workflow__owner_id=user.pk, run__billing_owner_id=user.pk
+    )
+
+
+def review_operations_for(user):
+    return (
+        operations_for(user)
+        .select_related("current_approval__revocation")
+        .annotate(
+            has_revocations=Exists(ApprovalRevocation.objects.filter(operation_id=OuterRef("pk"))),
+            possible_dispatch=Exists(services.possible_dispatches(OuterRef("pk"))),
+        )
     )
 
 
@@ -132,6 +137,10 @@ def masked_recipient(value):
 
 
 STATE_PRESENTATION = {
+    "claimed": (
+        "Попытка подготовлена",
+        "Воркер получил задачу. Пока отправка не разрешена, отзыв может остановить попытку.",
+    ),
     "intent_recorded": (
         "Намерение записано",
         "Дождитесь обработки отдельным worker или установите удержание.",
@@ -171,15 +180,16 @@ STATE_PRESENTATION = {
 def review_options(operation):
     """Advisory choices for this snapshot; the worker remains authoritative.
 
-    The API's existing conditional retry command is deliberately unchanged.
-    A conservative UI asks for reconciliation first when current evidence does
-    not establish a safe retry, rather than implying that a click sends mail.
+    Conditional retry always needs new evidence. A prior withdrawal also
+    rules out relying on the provider's idempotency window alone.
     """
     state = operation.state
-    busy = state in {"dispatching", "reconciling", "accepted"}
+    busy = state in {"claimed", "dispatching", "reconciling", "accepted"}
     pending = operation.pending_decision_id is not None
     access_held = bool(operation.access_hold_reason)
-    can_reconcile = not busy and state != "intent_recorded" and not pending
+    first = services.can_approve(operation)
+    withdrawal_blocks = services.revocation_blocks_retry(operation)
+    can_reconcile = not first and not busy and state != "intent_recorded" and not pending
     can_hold = not busy and state != "held"
     has_window = bool(
         operation.policy == "provider_idempotent"
@@ -190,21 +200,27 @@ def review_options(operation):
     )
     can_retry = bool(
         not busy
+        and not first
         and not pending
         and (operation.attempt_count > 0 or access_held)
         and (operation.last_finding == "not_accepted_proven" or has_window)
+        and not withdrawal_blocks
     )
-    if busy:
+    if first:
+        blocked = "Для первой отправки требуется одобрение."
+    elif busy:
         blocked = "Текущее состояние не разрешает новый запрос решения."
     elif pending:
         blocked = "Решение уже ожидает обработки. Обновите состояние или установите удержание."
+    elif withdrawal_blocks:
+        blocked = "После отзыва повтор требует доказанного непринятия и нового решения."
     elif operation.attempt_count == 0 and not access_held:
         blocked = "Подтверждённой попытки ещё нет. Повтор не требуется."
     elif operation.policy == "strict":
         blocked = "Сначала запросите сверку: непринятие пока не подтверждено."
     else:
         blocked = "Действующее окно идемпотентности не подтверждено. Сначала запросите сверку."
-    return [
+    options = [
         {
             "value": "reconcile",
             "label": "Запросить сверку",
@@ -232,12 +248,61 @@ def review_options(operation):
             else blocked,
         },
     ]
+    if first:
+        options.insert(
+            0,
+            {
+                "value": "approve",
+                "label": "Одобрить первую отправку",
+                "enabled": True,
+                "explanation": "Воркер повторно проверит разрешение перед отправкой.",
+            },
+        )
+    return options
 
 
-def operation_row(operation):
+def revocation_row(row):
+    return {
+        "id": str(row.pk),
+        "approval_id": str(row.approval_id),
+        "actor_id": row.actor_id,
+        "requested_at": _iso(row.requested_at),
+        "reason_code": row.reason_code,
+        "attempt_id": str(row.attempt_id) if row.attempt_id else None,
+        "phase_at_request": row.phase_at_request,
+        "local_effect": row.local_effect,
+        "state_version": row.state_version,
+        "boundary": "local_dispatch_commit",
+        "can_dispatch_with_this_approval": False,
+    }
+
+
+def provider_outcome(operation):
+    if operation.state == "accepted":
+        return "accepted"
+    if operation.state in {"dispatching", "outcome_unknown"}:
+        return "unknown"
+    if operation.state == "not_accepted_proven" or operation.last_finding == "not_accepted_proven":
+        return "not_accepted_proven"
+    if operation.unknown_since or services.has_possible_dispatch(operation):
+        return "unknown"
+    return "not_sent"
+
+
+def operation_row(operation, *, can_review=False):
     label, next_step = STATE_PRESENTATION.get(
         operation.state, (operation.state, "Обновите состояние.")
     )
+    approval = services.current_approval(operation)
+    revoked = getattr(approval, "revocation", None)
+    has_revocations = getattr(operation, "has_revocations", None)
+    if has_revocations is None:
+        has_revocations = operation.revocations.exists()
+    outcome = provider_outcome(operation)
+    first = services.can_approve(operation)
+    if first:
+        label = "Ожидается одобрение"
+        next_step = "Для первой отправки требуется одобрение."
     return {
         "id": str(operation.pk),
         "run_id": str(operation.run_id),
@@ -250,6 +315,22 @@ def operation_row(operation):
         "state_label": label,
         "next_step": next_step,
         "state_version": operation.state_version,
+        "requires_initial_approval": operation.requires_initial_approval,
+        "awaiting_initial_approval": first,
+        "can_approve": can_review and first,
+        "approval_id": str(approval.pk) if approval else None,
+        "can_revoke": bool(
+            can_review and approval and approval.reviewer_id == operation.owner_id and not revoked
+        ),
+        "has_revocations": has_revocations,
+        "revocation": revocation_row(revoked) if revoked else None,
+        "provider_outcome": outcome,
+        "requires_human_attention": outcome != "accepted"
+        and (
+            first
+            or operation.state in {"held", "review_required", "not_accepted_proven"}
+            or bool(revoked and outcome == "unknown")
+        ),
         "policy": operation.policy,
         "supports_idempotent_dispatch": operation.supports_idempotent_dispatch,
         "idempotency_window_seconds": operation.idempotency_window_seconds,
@@ -277,6 +358,8 @@ def attempt_row(row):
         "id": str(row.pk),
         "attempt_no": row.attempt_no,
         "sent_at": _iso(row.sent_at),
+        "claimed_at": _iso(row.claimed_at),
+        "dispatch_authorized_at": _iso(row.dispatch_authorized_at),
         "response_at": _iso(row.response_at),
         "transport_outcome": row.transport_outcome,
         "provider_reference": row.provider_reference,
@@ -311,6 +394,8 @@ TRANSITION_PRESENTATION = {
     "owner_authorization_changed": "Изменились полномочия владельца",
     "dispatch_budget_exhausted": "Исчерпан предел попыток",
     "dispatch_claimed": "Worker получил попытку",
+    "dispatch_authorized": "Локальное разрешение на отправку записано",
+    "revocation_requested": "Отзыв одобрения зарегистрирован",
     "dispatch_guard_denied": "Отправка остановлена последней проверкой",
     "access_policy_held": "Отправка удерживается политикой доступа рабочего пространства",
     "dispatch_observed": "Получен результат попытки",
@@ -337,6 +422,7 @@ def transition_row(row):
         "provider_reference": row.provider_reference,
         "evidence_id": str(row.evidence_id) if row.evidence_id else None,
         "decision_id": str(row.decision_id) if row.decision_id else None,
+        "attempt_id": str(row.attempt_id) if row.attempt_id else None,
         "created_at": _iso(row.created_at),
     }
 
@@ -367,12 +453,13 @@ def transition_provenance(operation):
     }
 
 
-def operation_detail(operation):
-    result = operation_row(operation)
+def operation_detail(operation, *, can_review=False):
+    result = operation_row(operation, can_review=can_review)
     collections = {
         "attempts": (operation.attempts.order_by("-attempt_no"), attempt_row),
         "evidence": (operation.evidence.order_by("-observed_at", "-pk"), evidence_row),
         "decisions": (operation.decisions.order_by("-created_at", "-pk"), decision_row),
+        "revocations": (operation.revocations.order_by("-state_version"), revocation_row),
         "transitions": (operation.transitions.order_by("-state_version"), transition_row),
     }
     result["timeline_has_more"] = {}
@@ -407,6 +494,7 @@ def decision_row(row):
     return {
         "id": str(row.pk),
         "decision": row.decision,
+        "reviewer_id": row.reviewer_id,
         "reason": row.reason,
         "expected_state_version": row.expected_state_version,
         "result": row.result,
@@ -458,6 +546,27 @@ def queue_review(user, operation_id, command):
         raise CommandError("decision_rejected", 409) from None
     operation.refresh_from_db()
     return decision, operation
+
+
+def revoke_review(user, operation_id, command):
+    operation = get_object_or_404(operations_for(user), pk=operation_id)
+    if not user.has_perm(REVIEW_PERMISSION):
+        raise PermissionDenied("Review permission required")
+    try:
+        return services.request_revocation(
+            operation_id=operation.pk,
+            approval_id=command.approval_id,
+            actor_id=user.pk,
+            reason_code=command.reason_code.value,
+        )
+    except (HumanDecision.DoesNotExist, ExternalOperation.DoesNotExist, services.FeatureDisabled):
+        raise NotFound() from None
+    except services.PermissionDenied:
+        raise PermissionDenied("Review permission required") from None
+    except services.RevocationConflict as exc:
+        raise CommandError(str(exc), 409) from None
+    except services.SideEffectError:
+        raise CommandError("revocation_rejected", 409) from None
 
 
 def _create(user, command):
@@ -549,7 +658,8 @@ class OperationListView(EffectsAPIView):
                 raise ValueError
         except ValueError:
             raise CommandError("invalid_pagination", 400) from None
-        query = operations_for(request.user)
+        query = review_operations_for(request.user)
+        can_review = request.user.has_perm(REVIEW_PERMISSION)
         state = request.query_params.get("state")
         if state is not None:
             if state not in STATES:
@@ -561,7 +671,7 @@ class OperationListView(EffectsAPIView):
                 "limit": limit,
                 "offset": offset,
                 "results": [
-                    operation_row(row)
+                    operation_row(row, can_review=can_review)
                     for row in query.order_by("-created_at", "-pk")[offset : offset + limit]
                 ],
             }
@@ -573,13 +683,19 @@ class OperationListView(EffectsAPIView):
         except ValidationError:
             raise CommandError("invalid_command") from None
         operation = _create(request.user, command)
-        return Response(operation_row(operation), status=202)
+        return Response(
+            operation_row(operation, can_review=request.user.has_perm(REVIEW_PERMISSION)),
+            status=202,
+        )
 
 
 class OperationDetailView(EffectsAPIView):
     def get(self, request, operation_id):
         return Response(
-            operation_detail(get_object_or_404(operations_for(request.user), pk=operation_id))
+            operation_detail(
+                get_object_or_404(review_operations_for(request.user), pk=operation_id),
+                can_review=request.user.has_perm(REVIEW_PERMISSION),
+            )
         )
 
 
@@ -602,6 +718,10 @@ class OperationTimelineView(EffectsAPIView):
             "decisions": (
                 getattr(operation, "decisions").order_by("created_at", "pk"),
                 decision_row,
+            ),
+            "revocations": (
+                getattr(operation, "revocations").order_by("state_version"),
+                revocation_row,
             ),
             "transitions": (
                 getattr(operation, "transitions").order_by("state_version"),
@@ -668,9 +788,40 @@ class OperationDecisionView(EffectsAPIView):
             raise CommandError("invalid_command") from None
         decision, operation = queue_review(request.user, operation_id, command)
         return Response(
-            {"decision": decision_row(decision), "operation": operation_row(operation)},
+            {
+                "decision": decision_row(decision),
+                "operation": operation_row(operation, can_review=True),
+            },
             status=409 if decision.result == "denied" else 202,
         )
+
+
+class OperationRevocationView(EffectsAPIView):
+    def post(self, request, operation_id):
+        try:
+            command = RevocationCommand.model_validate(request.data)
+        except ValidationError:
+            raise CommandError("invalid_command") from None
+        event, created = revoke_review(request.user, operation_id, command)
+        operation = get_object_or_404(review_operations_for(request.user), pk=operation_id)
+        current = operation_row(operation, can_review=True)
+        return Response(
+            {
+                **revocation_row(event),
+                "revocation_id": str(event.pk),
+                "operation_id": str(operation.pk),
+                "revocation_state_version": event.state_version,
+                "state": operation.state,
+                "state_version": operation.state_version,
+                "provider_outcome": current["provider_outcome"],
+                "requires_human_attention": current["requires_human_attention"],
+            },
+            status=201 if created else 200,
+        )
+
+
+class SessionOperationRevocationView(OperationRevocationView):
+    authentication_classes = (ConsoleSessionAuthentication,)
 
 
 class SessionOperationListView(OperationListView):

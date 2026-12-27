@@ -29,8 +29,12 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
 from django.db import connection
 from django.utils import timezone as django_timezone
+from rest_framework.authtoken.models import Token
+from rest_framework.test import APIClient
 
 from src.runs.models import WorkflowRun
+from src.side_effects import services
+from src.side_effects.providers.base import Finding, ReconciliationFinding
 from src.side_effects.services import canonical_payload_bytes, create_operation, queue_decision
 from src.workflows.models import Workflow
 
@@ -49,6 +53,9 @@ class IndependentProvider:
         self.block_send = block_send
         self.lookup = "accepted"
         self.reject_next_send = False
+        self.incomplete_response = False
+        self.block_before_acceptance = False
+        self.received = threading.Event()
         self.accepted = threading.Event()
         self.release = threading.Event()
         with sqlite3.connect(self.database) as database:
@@ -107,6 +114,15 @@ class IndependentProvider:
                         "INSERT INTO requests(endpoint,intent_key,payload_hash) VALUES(?,?,?)",
                         (self.path, key, digest),
                     )
+                    # Persist the request before the optional gate, with no
+                    # provider DB transaction open while the reviewer acts.
+                    database.commit()
+                    if self.path == "/send":
+                        provider.received.set()
+                        if provider.block_before_acceptance and not provider.release.wait(20):
+                            self.respond({}, 504)
+                            return
+                    database.execute("BEGIN IMMEDIATE")
                     receipt = database.execute(
                         "SELECT id,payload_hash,accepted_at FROM deliveries "
                         "WHERE intent_key=? ORDER BY rowid LIMIT 1",
@@ -144,14 +160,22 @@ class IndependentProvider:
                     provider.accepted.set()
                     if provider.block_send:
                         provider.release.wait(timeout=45)
+                    if provider.incomplete_response:
+                        self.respond({})
+                        return
                 elif provider.lookup == "empty":
                     self.respond({})
                     return
                 elif provider.lookup == "unknown":
                     self.respond(provider.finding(key, digest, "unknown"))
                     return
-                elif provider.lookup == "not_accepted":
-                    self.respond(provider.finding(key, digest, "not_accepted_proven"))
+                elif provider.lookup in {"not_accepted", "partial", "unconfirmed"}:
+                    finding = provider.finding(key, digest, "not_accepted_proven")
+                    if provider.lookup == "partial":
+                        finding["completeness_scope"] = "none"
+                    if provider.lookup == "unconfirmed":
+                        finding["authoritative"] = False
+                    self.respond(finding)
                     return
                 self.respond(
                     provider.finding(key, digest, "accepted" if receipt else "unknown", receipt)
@@ -159,7 +183,9 @@ class IndependentProvider:
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(
+            target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+        )
         self.thread.start()
         self.url = f"http://127.0.0.1:{self.server.server_port}"
 
@@ -252,14 +278,14 @@ def child_environment(provider):
     )
 
 
-def make_operation(settings, provider, *, name="proof"):
+def make_operation(settings, provider, *, name="proof", payload=None):
     settings.SIDE_EFFECTS_ENABLED = True
-    settings.SIDE_EFFECTS_POLICY = "strict"
+    settings.SIDE_EFFECTS_POLICY = "provider_idempotent" if provider.idempotent else "strict"
     settings.SIDE_EFFECTS_LEASE_SECONDS = 3
     settings.SIDE_EFFECTS_DEMO_PROVIDER_URL = provider.url
     settings.SIDE_EFFECTS_DEMO_PROVIDER_TOKEN = DEMO_TOKEN
     settings.SIDE_EFFECTS_RECONCILE_BACKOFF_SECONDS = 0.1
-    settings.SIDE_EFFECTS_DEMO_IDEMPOTENCY_WINDOW_SECONDS = 0
+    settings.SIDE_EFFECTS_DEMO_IDEMPOTENCY_WINDOW_SECONDS = 120 if provider.idempotent else 0
     owner = get_user_model().objects.create_user(username="effects-" + uuid.uuid4().hex)
     owner.user_permissions.add(Permission.objects.get(codename="review_externaloperation"))
     node = {"id": "notify", "kind": "tool_exec", "tool_id": str(TOOL_ID), "config": {}}
@@ -269,7 +295,7 @@ def make_operation(settings, provider, *, name="proof"):
         billing_owner=owner,
         workflow_snapshot={"nodes": [node], "edges": []},
     )
-    payload = {
+    payload = payload or {
         "recipient_ref": "demo-recipient-proof",
         "template_id": "demo_notification_v1",
         "correlation_id": uuid.uuid4().hex,
@@ -281,6 +307,9 @@ def make_operation(settings, provider, *, name="proof"):
         intent_key=f"{run.pk}:notify:tool",
         provider="fake_email",
         payload=payload,
+        policy=settings.SIDE_EFFECTS_POLICY,
+        supports_idempotent_dispatch=provider.idempotent,
+        idempotency_window_seconds=settings.SIDE_EFFECTS_DEMO_IDEMPOTENCY_WINDOW_SECONDS,
     )
     return owner, run, operation
 
@@ -314,7 +343,9 @@ def run_worker(provider, operation, *, timing=None):
     return result
 
 
-def crash_after_independent_acceptance(provider, operation, directory):
+def crash_after_independent_acceptance(
+    provider, operation, directory, *, before_kill=None, after_kill=None
+):
     with (directory / "killed-worker.log").open("wb") as output:
         process = subprocess.Popen(
             worker_command(operation),
@@ -335,6 +366,9 @@ def crash_after_independent_acceptance(provider, operation, directory):
             assert attempt.transport_outcome == "pending" and attempt.response_at is None
             assert operation.lease_expires_at > django_timezone.now()
             assert provider.observations()["simulated_delivery_count"] == 1
+            if before_kill:
+                before_kill()
+                operation.refresh_from_db()
             lease_expiry = operation.lease_expires_at
             before_crash = {
                 "operation_id": str(operation.pk),
@@ -353,6 +387,11 @@ def crash_after_independent_acceptance(provider, operation, directory):
             assert killed_at < lease_expiry
             process.send_signal(signal.SIGKILL)
             assert process.wait(timeout=5) == -signal.SIGKILL
+            if after_kill:
+                after_kill()
+            # A final heartbeat may have renewed the lease before SIGKILL.
+            operation.refresh_from_db()
+            lease_expiry = operation.lease_expires_at
         finally:
             if process.poll() is None:
                 process.kill()
@@ -383,6 +422,8 @@ def operation_trace(operation):
             "from_state",
             "to_state",
             "reason_code",
+            "decision_id",
+            "attempt_id",
             "payload_hash",
             "provider_binding_hash",
             "provider_reference",
@@ -393,6 +434,9 @@ def operation_trace(operation):
     assert [entry["state_version"] for entry in entries] == list(range(operation.state_version + 1))
     for entry in entries:
         entry["created_at"] = entry["created_at"].isoformat()
+        for key in ("decision_id", "attempt_id"):
+            if entry[key]:
+                entry[key] = str(entry[key])
     return {
         "operation_id": str(operation.pk),
         "run_id": str(operation.run_id),
@@ -601,3 +645,245 @@ def test_independent_provider_negative_control_observes_two_simulated_deliveries
             json.dumps({"scenario": "unsafe_direct_replay_counter_control", **observed}, indent=2)
             + "\n"
         )
+
+
+def review(operation, action):
+    operation.refresh_from_db()
+    return queue_decision(
+        operation_id=operation.pk,
+        reviewer_id=operation.owner_id,
+        decision=action,
+        reason="Review the synthetic test intent",
+        expected_state_version=operation.state_version,
+    )
+
+
+def review_client(operation):
+    client = APIClient()
+    token, _ = Token.objects.get_or_create(user_id=operation.owner_id)
+    client.credentials(HTTP_AUTHORIZATION="Token " + token.key)
+    return client
+
+
+def revoke(operation, approval, *, repeat=False):
+    version = operation.state_version
+    response = review_client(operation).post(
+        f"/api/v1/external-operations/{operation.pk}/revocations/",
+        {"approval_id": str(approval.pk), "reason_code": "changed_mind"},
+        format="json",
+    )
+    assert response.status_code == (200 if repeat else 201)
+    body = response.json()
+    assert body["approval_id"] == str(approval.pk)
+    assert body["boundary"] == "local_dispatch_commit"
+    assert body["can_dispatch_with_this_approval"] is False
+    operation.refresh_from_db()
+    if repeat:
+        assert operation.state_version == version
+    return body["revocation_id"]
+
+
+def card(operation):
+    response = review_client(operation).get(f"/api/v1/external-operations/{operation.pk}/")
+    assert response.status_code == 200
+    detail = response.json()
+    assert detail["transition_history_complete"]
+    return detail
+
+
+def identity(operation):
+    return (
+        operation.pk,
+        operation.intent_key,
+        operation.payload_hash,
+        operation.provider_binding_hash,
+    )
+
+
+def counts(provider, adapter_entries):
+    observed = provider.observations()
+    return (
+        adapter_entries,
+        observed["send_requests"],
+        observed["simulated_delivery_count"],
+        observed["reconcile_requests"],
+    )
+
+
+def assert_proof(
+    request,
+    scenario,
+    operation,
+    approval,
+    event,
+    original,
+    provider,
+    measured,
+    *,
+    stale=None,
+    **extra,
+):
+    """Check API, DB and independent provider. Retain only short IDs and counts in JUnit."""
+    operation.refresh_from_db()
+    assert identity(operation) == original
+    assert operation.owner.is_active
+    assert operation.owner.has_perm("side_effects.review_externaloperation")
+    assert operation.lease_token is None and operation.lease_expires_at is None
+    detail = card(operation)
+    assert detail["state"] == operation.state
+    assert detail["state_version"] == operation.state_version
+    assert len(detail["revocations"]) == 1
+    revocation = detail["revocations"][0]
+    assert revocation["id"] == event
+    assert revocation["approval_id"] == str(approval.pk)
+    assert revocation["reason_code"] == "changed_mind"
+    trace = operation_trace(operation)
+    transition = operation.transitions.get(reason_code="revocation_requested")
+    assert transition.decision_id == approval.pk
+    assert transition.state_version == revocation["state_version"]
+    assert all(
+        item["payload_hash"] == operation.payload_hash
+        and item["provider_binding_hash"] == operation.provider_binding_hash
+        for item in trace["transitions"]
+    )
+    observed = provider.observations()
+    assert all(
+        item["intent_key"] == operation.intent_key
+        and item["payload_hash"] == operation.payload_hash
+        for item in observed["requests"] + observed["receipts"]
+    )
+    adapter, send, accepted, reconcile = measured
+    assert adapter == send
+    attempt = operation.attempts.filter(authorization=approval).first()
+    assert revocation["attempt_id"] == (str(attempt.pk) if attempt else None)
+    proof = {
+        "approval": str(approval.pk)[:8],
+        "attempt": str(attempt.pk)[:8] if attempt else None,
+        "revocation": event[:8],
+        "state": operation.state,
+        "phase": revocation["phase_at_request"],
+        "transport": attempt.transport_outcome if attempt else None,
+        "authorized": bool(attempt and attempt.dispatch_authorized_at),
+        "provider_outcome": detail["provider_outcome"],
+        "local_effect": revocation["local_effect"],
+        "stale": stale,
+        "adapter": adapter,
+        "send": send,
+        "accepted": accepted,
+        "reconcile": reconcile,
+        **extra,
+    }
+    request.node.user_properties.append((scenario, json.dumps(proof)))
+    return detail
+
+
+def check_stale(operation, attempt):
+    allowed = services.begin_dispatch(
+        operation.pk,
+        attempt.pk,
+        attempt.worker_token,
+        payload=canonical_payload_bytes(operation.payload),
+        intent_key=operation.intent_key,
+        provider_binding_hash=operation.provider_binding_hash,
+    )
+    assert not allowed
+    assert not services.heartbeat(operation.pk, attempt.worker_token)
+    with pytest.raises(services.StaleLease):
+        services.complete_attempt(
+            operation.pk, attempt.worker_token, ReconciliationFinding(Finding.UNKNOWN)
+        )
+
+
+@pytest.mark.postgresql
+@pytest.mark.parametrize("order", ["revoke-first", "kill-first"])
+@pytest.mark.parametrize("lookup", ["accepted", "unknown"])
+def test_sigkill_with_revocation_survives_restart_without_redispatch(
+    settings, tmp_path, monkeypatch, request, order, lookup
+):
+    require_postgresql()
+    settings.SIDE_EFFECTS_REQUIRE_INITIAL_APPROVAL = True
+    # Instrument the adapter entry in each real manage.py subprocess. The
+    # marker is closed before delegating and survives an uncatchable SIGKILL.
+    marker = tmp_path / "adapter.entries"
+    (tmp_path / "sitecustomize.py").write_text(
+        """from pathlib import Path
+from src.side_effects.providers.fake_email import FakeEmailProvider
+
+send = FakeEmailProvider.send
+async def counted_send(self, **kwargs):
+    with Path(__file__).with_name("adapter.entries").open("a") as entries:
+        entries.write("send\\n")
+    return await send(self, **kwargs)
+FakeEmailProvider.send = counted_send
+"""
+    )
+    monkeypatch.setenv(
+        "PYTHONPATH",
+        os.pathsep.join(
+            [str(tmp_path), str(django_settings.BASE_DIR), os.getenv("PYTHONPATH", "")]
+        ),
+    )
+    with provider_fixture(tmp_path, block_send=True) as provider:
+        provider.lookup = lookup
+        _, _, operation = make_operation(settings, provider)
+        original = identity(operation)
+        approval = review(operation, "approve")
+        events = []
+
+        def stop():
+            # The pytest process is the separate live reviewer. Its transaction
+            # commits independently of both worker processes.
+            operation.refresh_from_db()
+            assert operation.state == "dispatching"
+            assert not operation.evidence.exists()
+            assert operation.attempts.get().dispatch_authorized_at is not None
+            events.append(revoke(operation, approval))
+            assert not connection.in_atomic_block and operation.state == "dispatching"
+
+        crash = crash_after_independent_acceptance(
+            provider,
+            operation,
+            tmp_path,
+            before_kill=stop if order == "revoke-first" else None,
+            after_kill=stop if order == "kill-first" else None,
+        )
+        assert len(events) == 1
+        assert django_timezone.now() >= operation.lease_expires_at
+        assert marker.read_text().splitlines() == ["send"]
+        reference = provider.observations()["receipts"][0]["provider_reference"]
+        run_worker(provider, operation, timing=crash)
+        states = list(operation.transitions.values_list("to_state", flat=True))
+        assert states.index("outcome_unknown") < states.index("reconciling")
+        attempt = operation.attempts.get()
+        assert attempt.authorization_id == approval.pk
+        assert attempt.transport_outcome == "unknown"
+        check_stale(operation, attempt)
+        run_worker(provider, operation)
+        assert operation.attempt_count == 1
+        assert operation.attempts.get().transport_outcome == "unknown"
+        measured = counts(provider, len(marker.read_text().splitlines()))
+        assert measured[:3] == (1, 1, 1) and measured[3] >= 1
+        assert revoke(operation, approval, repeat=True) == events[0]
+        detail = assert_proof(
+            request,
+            "R6",
+            operation,
+            approval,
+            events[0],
+            original,
+            provider,
+            measured,
+            stale="rejected",
+            returncode=-signal.SIGKILL,
+            order=order,
+            lookup=lookup,
+        )
+        assert detail["revocations"][0]["local_effect"] == "revoked_after_dispatch"
+        if lookup == "accepted":
+            assert operation.state == "accepted" and operation.provider_reference == reference
+            assert detail["provider_outcome"] == "accepted"
+        else:
+            assert operation.state in {"outcome_unknown", "review_required"}
+            assert operation.provider_reference is None
+            assert detail["provider_outcome"] == "unknown"
+            assert detail["requires_human_attention"]

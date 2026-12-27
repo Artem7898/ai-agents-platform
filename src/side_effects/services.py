@@ -18,12 +18,14 @@ from typing import Any
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import connection, transaction
+from django.db.models import F
 from django.utils import timezone
 from pydantic import ValidationError
 
 from src.runs.models import OutboxMessage, WorkflowRun
 
 from .models import (
+    ApprovalRevocation,
     ExternalAttempt,
     ExternalOperation,
     ExternalOperationAuthority,
@@ -63,6 +65,10 @@ class PermissionDenied(SideEffectError):
     pass
 
 
+class RevocationConflict(StateConflict):
+    pass
+
+
 class StaleLease(StateConflict):
     pass
 
@@ -86,6 +92,7 @@ class OperationClaim:
     idempotency_expires_at: datetime | None
     state_version: int
     attempt_id: uuid.UUID | None = None
+    approval_id: uuid.UUID | None = None
 
 
 DispatchClaim = OperationClaim
@@ -120,6 +127,7 @@ def _transition(
     reason_code: TransitionReason,
     evidence_id=None,
     decision_id=None,
+    attempt_id=None,
 ) -> None:
     OperationTransition.objects.create(
         operation=operation,
@@ -132,6 +140,7 @@ def _transition(
         provider_reference=operation.provider_reference,
         evidence_id=evidence_id,
         decision_id=decision_id,
+        attempt_id=attempt_id,
     )
 
 
@@ -141,6 +150,7 @@ def _save(
     reason_code: TransitionReason,
     evidence_id=None,
     decision_id=None,
+    attempt_id=None,
 ) -> None:
     """Commit the state/version and its append-only transition as one write."""
     with transaction.atomic():
@@ -155,6 +165,7 @@ def _save(
             reason_code=reason_code,
             evidence_id=evidence_id,
             decision_id=decision_id,
+            attempt_id=attempt_id,
         )
 
 
@@ -173,11 +184,12 @@ def _claim(operation: ExternalOperation, attempt_id=None) -> OperationClaim:
         supports_idempotent_dispatch=operation.supports_idempotent_dispatch,
         idempotency_expires_at=operation.idempotency_expires_at,
         state_version=operation.state_version,
+        approval_id=operation.current_approval_id if attempt_id else None,
         attempt_id=attempt_id,
     )
 
 
-def _locked_operation(operation_id, *, reviewer_id=None, nowait=False):
+def _locked_operation(operation_id, *, reviewer_id=None, nowait=False, lock_owner=False):
     """Lock the run, optional reviewer, workspace, then operation."""
     from src.accounts.revocation import AccountAccessRevoked, lock_active_accounts
     from src.saas.access import workspace_for_owner
@@ -204,6 +216,9 @@ def _locked_operation(operation_id, *, reviewer_id=None, nowait=False):
             .select_related("workflow")
             .get(pk=reference.run_id)
         )
+    if lock_owner:
+        # Lock even an inactive owner so a live claim can be safely stopped.
+        get_user_model().objects.select_for_update(nowait=nowait).get(pk=reference.owner_id)
     if reviewer_id is not None:
         try:
             lock_active_accounts(reviewer_id)
@@ -248,7 +263,9 @@ def _dispatch_access_denial(operation, run, workspace, *, authorization_time=Non
 
     decision = operation.pending_decision
     issued_at = authorization_time or (
-        decision.created_at if decision and decision.decision == "retry" else operation.created_at
+        decision.created_at
+        if decision and decision.decision in {"approve", "retry"}
+        else operation.created_at
     )
     if account_was_revoked(operation.owner_id, issued_at=issued_at):
         return "account_access_revoked"
@@ -368,10 +385,13 @@ def create_operation(
             if run.execution_token is None or len(commands) != 1:
                 raise PermissionDenied("A managed intent requires its executing workflow command")
             origin_command = commands[0]
+        initial_review = getattr(settings, "SIDE_EFFECTS_REQUIRE_INITIAL_APPROVAL", False)
         operation, created = ExternalOperation.objects.get_or_create(
             intent_key=intent_key,
             defaults={
                 "owner_id": owner_id,
+                "requires_initial_approval": initial_review,
+                "state": OperationState.HELD if initial_review else OperationState.INTENT_RECORDED,
                 "run": run,
                 "node_id": node_id,
                 "provider": provider,
@@ -423,14 +443,244 @@ def _outcome(operation: ExternalOperation, result: str) -> None:
             applied_at=timezone.now(),
             request=request,
         )
+    if (
+        request.pk == operation.current_approval_id
+        and result in {"superseded", "denied"}
+        and operation.state != OperationState.ACCEPTED
+    ):
+        operation.current_approval = None
     operation.pending_decision = None
 
 
+def current_approval(operation: ExternalOperation) -> HumanDecision | None:
+    """The exact retained grant, including an applied or withdrawn grant."""
+    return operation.current_approval
+
+
+def possible_dispatches(operation_id):
+    """Only an explicit local stop or a new pre-commit claim rules out a send."""
+    return (
+        ExternalAttempt.objects.filter(operation_id=operation_id)
+        .exclude(transport_outcome="not_sent")
+        .exclude(
+            operation__state=OperationState.CLAIMED,
+            attempt_no=F("operation__attempt_count"),
+            claimed_at__isnull=False,
+            dispatch_authorized_at__isnull=True,
+        )
+    )
+
+
+def has_possible_dispatch(operation: ExternalOperation) -> bool:
+    # Lists can annotate this predicate. Locked service reads always query afresh.
+    advisory = getattr(operation, "possible_dispatch", None)
+    if advisory is not None:
+        return advisory
+    return possible_dispatches(operation.pk).exists()
+
+
+def _has_revocations(operation: ExternalOperation) -> bool:
+    advisory = getattr(operation, "has_revocations", None)
+    return advisory if advisory is not None else operation.revocations.exists()
+
+
+def can_approve(operation: ExternalOperation) -> bool:
+    return (
+        operation.state in {OperationState.HELD, OperationState.REVIEW_REQUIRED}
+        and operation.pending_decision_id is None
+        and (operation.requires_initial_approval or _has_revocations(operation))
+        and not has_possible_dispatch(operation)
+    )
+
+
+def _late_effect_possible(operation: ExternalOperation) -> bool:
+    # A negative lookup cannot fence a delayed POST. A completed terminal
+    # refusal on /send can. Never count a pre-commit claim as an in-flight POST.
+    return (
+        possible_dispatches(operation.pk).exclude(transport_outcome="not_accepted_proven").exists()
+    )
+
+
+def revocation_blocks_retry(operation: ExternalOperation) -> bool:
+    return operation.revocations.exists() and (
+        operation.last_finding != Finding.NOT_ACCEPTED_PROVEN
+        or not has_possible_dispatch(operation)
+        or _late_effect_possible(operation)
+    )
+
+
+def _grant_matches(operation: ExternalOperation, grant: HumanDecision, *, claimed=False) -> bool:
+    """Re-read the append-only authorization, not an advisory queue snapshot."""
+    if (
+        grant.pk != operation.current_approval_id
+        or grant.operation_id != operation.pk
+        or grant.reviewer_id != operation.owner_id
+        or grant.request_id is not None
+        or grant.result != "queued"
+        or grant.decision not in {"approve", "retry"}
+        or ApprovalRevocation.objects.filter(approval=grant).exists()
+        or not operation.transitions.filter(
+            decision_id=grant.pk,
+            state_version=grant.expected_state_version + 1,
+            reason_code=TransitionReason.REVIEW_QUEUED,
+            payload_hash=operation.payload_hash,
+            provider_binding_hash=operation.provider_binding_hash,
+        ).exists()
+    ):
+        return False
+    if claimed:
+        return HumanDecision.objects.filter(request=grant, result="applied").exists()
+    return not (
+        HumanDecision.objects.filter(request=grant).exists()
+        or ExternalAttempt.objects.filter(authorization=grant).exists()
+    )
+
+
+def _stop_claim(operation, attempt, error_kind, now):
+    attempt.transport_outcome = "not_sent"
+    attempt.error_kind = error_kind
+    attempt.response_at = now
+    attempt.save(update_fields=["transport_outcome", "error_kind", "response_at"])
+    _clear_lease(operation)
+    operation.retry_ready = False
+
+
+def _rest_after_stop(operation, now):
+    """Preserve prior uncertainty and lookup budgets across a local stop."""
+    operation.retry_ready = False
+    if operation.unknown_since or _late_effect_possible(operation):
+        operation.state = OperationState.REVIEW_REQUIRED
+        operation.unknown_since = operation.unknown_since or now
+        operation.last_finding = Finding.UNKNOWN
+        limit = getattr(settings, "SIDE_EFFECTS_MAX_RECONCILIATIONS", 5)
+        if operation.reconciliation_count < limit:
+            operation.next_reconcile_at = operation.next_reconcile_at or now
+        else:
+            operation.next_reconcile_at = None
+    else:
+        operation.next_reconcile_at = None
+        operation.state = (
+            OperationState.NOT_ACCEPTED_PROVEN
+            if operation.last_finding == Finding.NOT_ACCEPTED_PROVEN
+            and has_possible_dispatch(operation)
+            else OperationState.HELD
+        )
+
+
+def request_revocation(operation_id, approval_id, actor_id: int, reason_code: str):
+    """Withdraw one approval under the same row lock as the final dispatch commit."""
+    _enabled()
+    if not isinstance(reason_code, str) or reason_code not in ApprovalRevocation.Reason.values:
+        raise SideEffectError("Invalid revocation reason")
+    with transaction.atomic():
+        operation, run, _ = _locked_operation(operation_id, reviewer_id=actor_id)
+        actor: Any = get_user_model().objects.get(pk=actor_id)
+        if (
+            operation.owner_id != actor_id
+            or run.workflow.owner_id != actor_id
+            or run.billing_owner_id not in (None, actor_id)
+            or not actor.has_perm("side_effects.review_externaloperation")
+        ):
+            raise PermissionDenied("Revocation requires the original owner and reviewer")
+        grant = HumanDecision.objects.get(operation=operation, pk=approval_id, reviewer_id=actor_id)
+        previous = ApprovalRevocation.objects.filter(approval=grant).first()
+        if previous:
+            if previous.reason_code != reason_code:
+                raise RevocationConflict("revocation_conflict")
+            return previous, False
+        if (
+            operation.current_approval_id != grant.pk
+            or grant.request_id is not None
+            or grant.result != "queued"
+            or grant.decision not in {"approve", "retry"}
+        ):
+            raise RevocationConflict("approval_not_current")
+
+        attempt = operation.attempts.select_for_update().filter(authorization=grant).first()
+        phase = operation.state
+        now = timezone.now()
+        effects = ApprovalRevocation.Effect
+        if phase == OperationState.ACCEPTED:
+            effect = effects.ACCEPTED
+        elif operation.pending_decision_id == grant.pk:
+            effect = effects.BLOCKED
+            _outcome(operation, "revoked")
+            operation.retry_ready = False
+            if phase != OperationState.RECONCILING:
+                _rest_after_stop(operation, now)
+        elif attempt is None:
+            raise RevocationConflict("approval_not_current")
+        elif (
+            phase == OperationState.CLAIMED
+            and attempt.worker_token == operation.lease_token
+            and attempt.claimed_at is not None
+            and attempt.dispatch_authorized_at is None
+            and attempt.transport_outcome == "pending"
+        ):
+            effect = effects.BLOCKED
+            _stop_claim(operation, attempt, "approval_revoked", now)
+            _rest_after_stop(operation, now)
+        elif attempt.dispatch_authorized_at is not None:
+            effect = effects.DISPATCHED
+        elif attempt.transport_outcome == "not_sent":
+            effect = effects.BLOCKED
+        else:
+            effect = effects.UNCERTAIN
+
+        # A lookup completed before withdrawal may have observed an empty
+        # intent while a sender was still paused after its commit. Preserve
+        # the raw observation but do not advertise it as a final refusal.
+        if phase == OperationState.NOT_ACCEPTED_PROVEN and _late_effect_possible(operation):
+            _rest_after_stop(operation, now)
+
+        # Never clear a live observation lease, or overwrite a provider receipt.
+        operation.retry_ready = False
+        _save(
+            operation,
+            reason_code=TransitionReason.REVOCATION_REQUESTED,
+            decision_id=grant.pk,
+            attempt_id=attempt.pk if attempt else None,
+        )
+        event = ApprovalRevocation.objects.create(
+            operation=operation,
+            approval=grant,
+            actor=actor,
+            requested_at=now,
+            reason_code=reason_code,
+            attempt=attempt,
+            phase_at_request=phase,
+            local_effect=effect,
+            state_version=operation.state_version,
+        )
+        return event, True
+
+
 def _expire(operation: ExternalOperation, now: datetime) -> bool:
-    if operation.state not in {OperationState.DISPATCHING, OperationState.RECONCILING}:
+    if operation.state not in {
+        OperationState.CLAIMED,
+        OperationState.DISPATCHING,
+        OperationState.RECONCILING,
+    }:
         return False
     if operation.lease_expires_at and operation.lease_expires_at > now:
         return False
+    if operation.state == OperationState.CLAIMED:
+        attempt = operation.attempts.select_for_update().get(
+            worker_token=operation.lease_token,
+            attempt_no=operation.attempt_count,
+            transport_outcome="pending",
+            claimed_at__isnull=False,
+            dispatch_authorized_at=None,
+        )
+        _stop_claim(operation, attempt, "claim_expired", now)
+        _rest_after_stop(operation, now)
+        _save(
+            operation,
+            reason_code=TransitionReason.LEASE_EXPIRED,
+            decision_id=attempt.authorization_id,
+            attempt_id=attempt.pk,
+        )
+        return True
     if operation.state == OperationState.DISPATCHING:
         ExternalAttempt.objects.filter(
             operation=operation, worker_token=operation.lease_token, transport_outcome="pending"
@@ -486,6 +736,11 @@ def _lease(operation: ExternalOperation) -> None:
     )
 
 
+def _spent_attempts(operation: ExternalOperation) -> int:
+    # Only explicitly stopped attempts are free. Never refund a timeout/unknown.
+    return operation.attempt_count - operation.attempts.filter(transport_outcome="not_sent").count()
+
+
 def claim_dispatch(
     operation_id, *, expected_version: int | None = None, if_available: ClaimGuard | None = None
 ) -> DispatchClaim | None:
@@ -494,35 +749,42 @@ def claim_dispatch(
         operation, run, workspace = _locked_operation(operation_id, nowait=if_available is not None)
         if if_available is not None and not if_available(operation):
             raise StateConflict()
-        now = timezone.now()
-        _expire(operation, now)
+        _expire(operation, timezone.now())
         if expected_version is not None and operation.state_version != expected_version:
             raise StateConflict()
-        if operation.state == OperationState.INTENT_RECORDED:
-            if operation.attempt_count != 0 or operation.pending_decision_id:
+        grant = operation.pending_decision
+        initial = operation.state == OperationState.INTENT_RECORDED
+        if initial:
+            if grant is None:
+                if (
+                    operation.requires_initial_approval
+                    or operation.attempt_count
+                    or operation.current_approval_id
+                    or operation.revocations.exists()
+                ):
+                    return None
+            elif grant.decision != "approve" or has_possible_dispatch(operation):
                 return None
-        elif operation.state == OperationState.RETRY_AUTHORIZED:
-            if not operation.retry_ready or not operation.pending_decision_id:
-                return None
-            if not _retry_safe(operation, now):
-                operation.retry_ready = False
-                operation.state = OperationState.REVIEW_REQUIRED
-                _outcome(operation, "denied")
-                _save(operation, reason_code=TransitionReason.RETRY_DENIED)
-                return None
-        else:
+        elif (
+            operation.state != OperationState.RETRY_AUTHORIZED
+            or not operation.retry_ready
+            or not grant
+        ):
             return None
+
         access_denial = _dispatch_access_denial(operation, run, workspace)
         if access_denial:
             _hold_access(operation, access_denial)
             return None
-        now = timezone.now()
-        if operation.state == OperationState.RETRY_AUTHORIZED and not _retry_safe(operation, now):
-            operation.retry_ready = False
-            operation.state = OperationState.REVIEW_REQUIRED
-            _outcome(operation, "denied")
-            _save(operation, reason_code=TransitionReason.RETRY_DENIED)
-            return None
+        if grant is not None:
+            if not _grant_matches(operation, grant) or not (
+                _reviewer_current(operation, grant) if initial else _retry_safe(operation, grant)
+            ):
+                operation.retry_ready = False
+                operation.state = OperationState.REVIEW_REQUIRED
+                _outcome(operation, "denied")
+                _save(operation, reason_code=TransitionReason.RETRY_DENIED, decision_id=grant.pk)
+                return None
         if not _owner_current(operation):
             operation.state = OperationState.HELD
             operation.retry_ready = False
@@ -530,117 +792,191 @@ def claim_dispatch(
             _outcome(operation, "denied")
             _save(operation, reason_code=TransitionReason.OWNER_AUTHORIZATION_CHANGED)
             return None
-        policy_not_sent = ExternalAttempt.objects.filter(
-            operation=operation, transport_outcome="not_sent", error_kind="access_policy_denied"
-        ).count()
-        if operation.attempt_count - policy_not_sent >= int(
-            getattr(settings, "SIDE_EFFECTS_MAX_ATTEMPTS", 3)
-        ):
+        if _spent_attempts(operation) >= int(getattr(settings, "SIDE_EFFECTS_MAX_ATTEMPTS", 3)):
             operation.state = OperationState.HELD
+            operation.retry_ready = False
             _outcome(operation, "denied")
             _save(operation, reason_code=TransitionReason.DISPATCH_BUDGET_EXHAUSTED)
             return None
         _lease(operation)
-        if operation.attempt_count == 0 and operation.supports_idempotent_dispatch:
+        now = timezone.now()
+        if (
+            operation.idempotency_expires_at is None
+            and operation.supports_idempotent_dispatch
+            and not has_possible_dispatch(operation)
+        ):
             operation.idempotency_expires_at = now + timedelta(
                 seconds=operation.idempotency_window_seconds
             )
         operation.attempt_count += 1
-        operation.state = OperationState.DISPATCHING
+        # Preserve the legacy path only for an unreviewed initial intent.
+        operation.state = OperationState.CLAIMED if grant else OperationState.DISPATCHING
         operation.access_hold_reason = ""
         operation.retry_ready = False
         attempt = ExternalAttempt.objects.create(
             operation=operation,
             attempt_no=operation.attempt_count,
             worker_token=operation.lease_token,
-            authorization=operation.pending_decision,
+            authorization=grant,
+            claimed_at=now,
         )
         _outcome(operation, "applied")
         _save(
             operation,
             reason_code=TransitionReason.DISPATCH_CLAIMED,
             decision_id=attempt.authorization_id,
+            attempt_id=attempt.pk,
         )
         return _claim(operation, attempt.id)
 
 
+def _live_dispatch(operation, token, state):
+    return (
+        operation.state == state
+        and operation.lease_token == token
+        and operation.lease_expires_at is not None
+        and operation.lease_expires_at > timezone.now()
+    )
+
+
+def _deny_dispatch(operation, attempt, error_kind, access_denial=None):
+    now = timezone.now()
+    _stop_claim(operation, attempt, error_kind, now)
+    if access_denial:
+        _hold_access(operation, access_denial)
+        return
+    if attempt.authorization is not None:
+        HumanDecision.objects.create(
+            operation=operation,
+            reviewer_id=attempt.authorization.reviewer_id,
+            decision=attempt.authorization.decision,
+            reason="Authorization or evidence was no longer current at the dispatch guard",
+            expected_state_version=operation.state_version,
+            result="denied",
+            applied_at=now,
+        )
+    operation.state = OperationState.REVIEW_REQUIRED
+    operation.next_reconcile_at = None
+    _save(
+        operation,
+        reason_code=TransitionReason.DISPATCH_GUARD_DENIED,
+        decision_id=attempt.authorization_id,
+        attempt_id=attempt.pk,
+    )
+
+
 def is_dispatch_current(operation_id, token) -> bool:
+    """Legacy final guard. It can never authorize a human-approved attempt."""
     _enabled()
+    if not connection.get_autocommit():
+        raise RuntimeError("Dispatch requires its own committed transaction")
     with transaction.atomic():
         operation, run, workspace = _locked_operation(operation_id)
-        now = timezone.now()
         if (
-            operation.state != OperationState.DISPATCHING
-            or operation.lease_token != token
-            or not operation.lease_expires_at
-            or operation.lease_expires_at <= now
+            not _live_dispatch(operation, token, OperationState.DISPATCHING)
+            or operation.requires_initial_approval
+            or operation.current_approval_id is not None
         ):
             return False
-        attempt = ExternalAttempt.objects.select_related("authorization").get(
+        attempt = ExternalAttempt.objects.select_for_update().get(
             operation=operation, worker_token=token
         )
-        access_denial = _dispatch_access_denial(operation, run, workspace)
-        if access_denial:
-            attempt.transport_outcome = "not_sent"
-            attempt.error_kind = "access_policy_denied"
-            attempt.response_at = timezone.now()
-            attempt.save(update_fields=["transport_outcome", "error_kind", "response_at"])
-            _hold_access(operation, access_denial)
+        if attempt.authorization_id or attempt.dispatch_authorized_at or not attempt.claimed_at:
             return False
-        # Entitlement/billing serialization can cross the side-effect lease or
-        # provider idempotency boundary. A pre-lock clock is not send authority.
-        now = timezone.now()
-        if not operation.lease_expires_at or operation.lease_expires_at <= now:
+        denial = _dispatch_access_denial(operation, run, workspace)
+        owner = _owner_current(operation)
+        if not _live_dispatch(operation, token, OperationState.DISPATCHING):
             return False
-        error_kind = ""
-        if attempt.authorization is None and not _owner_current(operation):
-            error_kind = "intent_owner_changed"
-        if attempt.authorization is not None and not _reviewer_current(
-            operation, attempt.authorization
-        ):
-            error_kind = "review_authorization_revoked"
-        if attempt.authorization is not None and (
-            operation.last_reconciled_at is None
-            or operation.last_reconciled_at < attempt.authorization.created_at
-        ):
-            # A later observation can invalidate the fresh lookup after the
-            # retry claim but before this final local network guard.
-            error_kind = "provider_evidence_changed"
-        if attempt.authorization is not None and operation.last_finding == Finding.UNKNOWN:
-            from .providers.fake_email import REQUEST_TIMEOUT_SECONDS
-
-            if (
-                operation.idempotency_expires_at is None
-                or now + timedelta(seconds=REQUEST_TIMEOUT_SECONDS)
-                >= operation.idempotency_expires_at
-            ):
-                error_kind = "idempotency_window_expired"
-        if error_kind:
-            attempt.transport_outcome = "not_sent"
-            attempt.error_kind = error_kind
-            attempt.response_at = now
-            attempt.save(update_fields=["transport_outcome", "error_kind", "response_at"])
-            if attempt.authorization is not None:
-                HumanDecision.objects.create(
-                    operation=operation,
-                    reviewer_id=attempt.authorization.reviewer_id,
-                    decision="retry",
-                    reason="Authorization or evidence was no longer current at the dispatch guard",
-                    expected_state_version=operation.state_version,
-                    result="denied",
-                    applied_at=now,
-                )
-            operation.state = OperationState.REVIEW_REQUIRED
-            operation.retry_ready = False
-            operation.next_reconcile_at = None
-            _clear_lease(operation)
-            _save(
+        if denial or not owner:
+            _deny_dispatch(
                 operation,
-                reason_code=TransitionReason.DISPATCH_GUARD_DENIED,
-                decision_id=attempt.authorization_id,
+                attempt,
+                "access_policy_denied" if denial else "intent_owner_changed",
+                denial,
             )
             return False
+        attempt.dispatch_authorized_at = timezone.now()
+        attempt.save(update_fields=["dispatch_authorized_at"])
         return True
+
+
+def begin_dispatch(
+    operation_id, attempt_id, token, *, payload: bytes, intent_key: str, provider_binding_hash: str
+) -> bool:
+    """Commit a single local permission. Reading DISPATCHING never repeats it."""
+    from .providers.fake_email import configured_provider_profile
+
+    _enabled()
+    if not connection.get_autocommit():
+        raise RuntimeError("Dispatch requires its own committed transaction")
+    with transaction.atomic(durable=True):
+        operation, run, workspace = _locked_operation(operation_id, lock_owner=True)
+        if not _live_dispatch(operation, token, OperationState.CLAIMED):
+            return False
+        attempt = (
+            operation.attempts.select_for_update()
+            .filter(
+                pk=attempt_id,
+                attempt_no=operation.attempt_count,
+                worker_token=token,
+                transport_outcome="pending",
+                claimed_at__isnull=False,
+                dispatch_authorized_at=None,
+            )
+            .first()
+        )
+        if not attempt or not attempt.authorization_id:
+            return False
+        grant = attempt.authorization
+        profile = configured_provider_profile()
+        if (
+            profile.binding_hash != provider_binding_hash
+            or provider_binding_hash != operation.provider_binding_hash
+            or profile.provider != operation.provider
+            or intent_key != operation.intent_key
+            or intent_key != f"{operation.run_id}:{operation.node_id}:tool"
+            or not isinstance(payload, bytes)
+            or canonical_payload_bytes(operation.payload) != payload
+            or hashlib.sha256(payload).hexdigest() != operation.payload_hash
+            or operation.recipient_ref != operation.payload.get("recipient_ref")
+            or not _grant_matches(operation, grant, claimed=True)
+        ):
+            return False
+
+        error_kind = ""
+        if grant.decision == "approve" and has_possible_dispatch(operation):
+            return False
+        if _spent_attempts(operation) > int(getattr(settings, "SIDE_EFFECTS_MAX_ATTEMPTS", 3)):
+            error_kind = "dispatch_budget_exhausted"
+        denial = _dispatch_access_denial(
+            operation, run, workspace, authorization_time=grant.created_at
+        )
+        if denial:
+            error_kind = "access_policy_denied"
+        elif not _reviewer_current(operation, grant):
+            error_kind = "review_authorization_revoked"
+        elif grant.decision == "retry" and not _retry_safe(operation, grant):
+            error_kind = (
+                "idempotency_window_expired"
+                if operation.last_finding == Finding.UNKNOWN and operation.last_reconciled_at
+                else "provider_evidence_changed"
+            )
+        # All potentially blocking access checks precede this clock read.
+        if not _live_dispatch(operation, token, OperationState.CLAIMED):
+            return False
+        if error_kind:
+            _deny_dispatch(operation, attempt, error_kind, denial)
+            return False
+        attempt.dispatch_authorized_at = timezone.now()
+        attempt.save(update_fields=["dispatch_authorized_at"])
+        operation.state = OperationState.DISPATCHING
+        _save(
+            operation,
+            reason_code=TransitionReason.DISPATCH_AUTHORIZED,
+            decision_id=grant.pk,
+            attempt_id=attempt.pk,
+        )
+    return True
 
 
 def heartbeat(operation_id, token) -> bool:
@@ -651,7 +987,8 @@ def heartbeat(operation_id, token) -> bool:
             operation.lease_token != token
             or not operation.lease_expires_at
             or operation.lease_expires_at <= timezone.now()
-            or operation.state not in {OperationState.DISPATCHING, OperationState.RECONCILING}
+            or operation.state
+            not in {OperationState.CLAIMED, OperationState.DISPATCHING, OperationState.RECONCILING}
         ):
             return False
         operation.lease_expires_at = timezone.now() + timedelta(
@@ -733,7 +1070,15 @@ def _apply(
     operation.last_evidence_at = max(
         filter(None, [operation.last_evidence_at, evidence.observed_at])
     )
-    proven = proven_finding(finding)
+    # Keep the raw evidence even when a late request is still possible.
+    proven = proven_finding(
+        finding,
+        late_effect_possible=(
+            finding.finding == Finding.NOT_ACCEPTED_PROVEN
+            and operation.revocations.exists()
+            and _late_effect_possible(operation)
+        ),
+    )
     # Once positive acceptance is proven, later absence/rejection cannot erase it.
     if operation.state == OperationState.ACCEPTED:
         return evidence
@@ -796,6 +1141,16 @@ def record_evidence(
     with transaction.atomic():
         operation = ExternalOperation.objects.select_for_update().get(pk=operation_id)
         if proven_finding(finding) == Finding.ACCEPTED:
+            if operation.state == OperationState.CLAIMED:
+                # Evidence settles the intent, but this particular claim
+                # demonstrably never crossed the dispatch boundary.
+                attempt = operation.attempts.select_for_update().get(
+                    attempt_no=operation.attempt_count,
+                    worker_token=operation.lease_token,
+                    dispatch_authorized_at=None,
+                    transport_outcome="pending",
+                )
+                _stop_claim(operation, attempt, "late_acceptance", timezone.now())
             evidence = _apply(operation, finding, source=source)
             # This proves acceptance but does not prove whether a concurrent
             # claim had already reached the network. Retain that distinction.
@@ -903,7 +1258,7 @@ def _reviewer_current(operation: ExternalOperation, request: HumanDecision) -> b
         or not reviewer.has_perm("side_effects.review_externaloperation")
         or operation.owner_id != request.reviewer_id
         or (
-            request.decision == "retry"
+            request.decision in {"approve", "retry"}
             and account_was_revoked(reviewer.pk, issued_at=request.created_at)
         )
     ):
@@ -911,17 +1266,21 @@ def _reviewer_current(operation: ExternalOperation, request: HumanDecision) -> b
     return _owner_current(operation)
 
 
-def _retry_safe(operation: ExternalOperation, now: datetime) -> bool:
-    request = operation.pending_decision
+def _retry_safe(operation: ExternalOperation, request: HumanDecision) -> bool:
     if (
         request is None
         or request.decision != "retry"
         or operation.last_reconciled_at is None
         or operation.last_reconciled_at < request.created_at
+        or operation.reconciliation_count <= request.reconciliation_count_at_request
+        or operation.current_approval_id != request.pk
+        or ApprovalRevocation.objects.filter(approval=request).exists()
+        or revocation_blocks_retry(operation)
     ):
         return False
     if not _reviewer_current(operation, request):
         return False
+    now = timezone.now()
     if operation.last_finding == Finding.UNKNOWN:
         from .providers.fake_email import REQUEST_TIMEOUT_SECONDS
 
@@ -955,9 +1314,13 @@ def prepare_authorized_retry(
             or operation.pending_decision.decision != "retry"
         ):
             return operation
-        if operation.state in {OperationState.DISPATCHING, OperationState.RECONCILING}:
+        if operation.state in {
+            OperationState.CLAIMED,
+            OperationState.DISPATCHING,
+            OperationState.RECONCILING,
+        }:
             return operation
-        if _retry_safe(operation, timezone.now()):
+        if _retry_safe(operation, operation.pending_decision):
             operation.state = OperationState.RETRY_AUTHORIZED
             operation.retry_ready = True
         else:
@@ -981,7 +1344,7 @@ def queue_decision(
     if reviewer is None or not reviewer.has_perm("side_effects.review_externaloperation"):
         raise PermissionDenied("External operation reviewer permission is required")
     if (
-        decision not in {"retry", "hold", "reconcile"}
+        decision not in {"approve", "retry", "hold", "reconcile"}
         or not isinstance(reason, str)
         or not 1 <= len(reason.strip()) <= 512
         or type(expected_state_version) is not int
@@ -991,15 +1354,17 @@ def queue_decision(
     conflict = False
     with transaction.atomic():
         operation, run, workspace = _locked_operation(operation_id, reviewer_id=reviewer_id)
+        reviewer = get_user_model().objects.get(pk=reviewer_id)
         if (
-            operation.owner_id != reviewer_id
+            not reviewer.has_perm("side_effects.review_externaloperation")
+            or operation.owner_id != reviewer_id
             or run.workflow.owner_id != reviewer_id
             or run.billing_owner_id not in (None, reviewer_id)
         ):
             raise PermissionDenied("Review requires the owned workflow operation")
         access_denial = (
             _dispatch_access_denial(operation, run, workspace, authorization_time=timezone.now())
-            if decision == "retry"
+            if decision in {"approve", "retry"}
             else None
         )
         if operation.state_version != expected_state_version:
@@ -1007,9 +1372,17 @@ def queue_decision(
             conflict = True
         elif (
             access_denial
+            or (decision == "approve" and not can_approve(operation))
+            or (decision == "retry" and revocation_blocks_retry(operation))
+            or (
+                decision in {"retry", "reconcile"}
+                and (operation.requires_initial_approval or operation.revocations.exists())
+                and not has_possible_dispatch(operation)
+            )
             or operation.state == OperationState.ACCEPTED
             or operation.state
             in {
+                OperationState.CLAIMED,
                 OperationState.DISPATCHING,
                 OperationState.RECONCILING,
             }
@@ -1035,15 +1408,16 @@ def queue_decision(
                 operation.state = OperationState.HELD
                 operation.next_reconcile_at = None
             else:
-                if decision == "retry":
+                if decision in {"approve", "retry"}:
                     operation.access_hold_reason = ""
+                    operation.current_approval = row
                 operation.pending_decision = row
-                operation.state = (
-                    OperationState.RETRY_AUTHORIZED
-                    if decision == "retry"
-                    else OperationState.OUTCOME_UNKNOWN
-                )
-                operation.next_reconcile_at = timezone.now()
+                operation.state = {
+                    "approve": OperationState.INTENT_RECORDED,
+                    "retry": OperationState.RETRY_AUTHORIZED,
+                    "reconcile": OperationState.OUTCOME_UNKNOWN,
+                }[decision]
+                operation.next_reconcile_at = None if decision == "approve" else timezone.now()
             _save(
                 operation,
                 reason_code=TransitionReason.REVIEW_HOLD

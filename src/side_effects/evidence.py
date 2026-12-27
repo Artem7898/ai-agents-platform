@@ -36,6 +36,7 @@ _GIT = re.compile(r"^[a-f0-9]{40}$")
 _OPAQUE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 _STATES = {
     "intent_recorded",
+    "claimed",
     "dispatching",
     "outcome_unknown",
     "reconciling",
@@ -52,6 +53,9 @@ _REASONS = {
     "retry_denied",
     "owner_authorization_changed",
     "dispatch_budget_exhausted",
+    "revocation_requested",
+    "dispatch_authorized",
+    "access_policy_held",
     "dispatch_claimed",
     "dispatch_guard_denied",
     "dispatch_observed",
@@ -326,6 +330,9 @@ def _trace(value: Any, intent_key: str, payload_hash: str) -> dict:
     )
     previous_state = None
     previous_time = None
+    claimed = None
+    revoked: set[str] = set()
+    authorized: set[str] = set()
     for version, row in enumerate(rows):
         _require(
             isinstance(row, dict) and _count(row.get("state_version")) == version,
@@ -344,6 +351,27 @@ def _trace(value: Any, intent_key: str, payload_hash: str) -> dict:
             isinstance(reason, str) and reason in _REASONS,
             "Operation transition reason is invalid or imported",
         )
+        if reason == "revocation_requested":
+            grant = _identity(row.get("decision_id"))
+            _require(grant not in revoked, "Duplicate revocation in operation history")
+            revoked.add(grant)
+        if row["to_state"] == "claimed" and previous_state != "claimed":
+            _require(reason == "dispatch_claimed", "Missing claim transition")
+            claimed = (_identity(row.get("decision_id")), _identity(row.get("attempt_id")))
+            _require(claimed[0] not in revoked | authorized, "Reused approval in operation history")
+        if reason == "dispatch_authorized" or (
+            previous_state == "claimed" and row["to_state"] == "dispatching"
+        ):
+            grant = _identity(row.get("decision_id"))
+            _require(
+                reason == "dispatch_authorized"
+                and previous_state == "claimed"
+                and row["to_state"] == "dispatching"
+                and claimed == (grant, _identity(row.get("attempt_id")))
+                and grant not in revoked | authorized,
+                "Dispatch does not match an unrevoked claim",
+            )
+            authorized.add(grant)
         observed = _timestamp(row.get("created_at"))
         _require(
             previous_time is None or previous_time <= observed,
@@ -351,7 +379,10 @@ def _trace(value: Any, intent_key: str, payload_hash: str) -> dict:
         )
         previous_time, previous_state = observed, row["to_state"]
     _require(
-        rows[0]["to_state"] == "intent_recorded"
+        (
+            rows[0]["to_state"] == "intent_recorded"
+            or (rows[0]["to_state"] == "held" and bool(authorized))
+        )
         and rows[0]["reason_code"] == "intent_recorded"
         and previous_state == value.get("state") == "accepted",
         "Operation trace does not end with proven acceptance",
@@ -749,9 +780,7 @@ def _git(project: Path, *arguments: str) -> bytes:
                 remaining = deadline - time.monotonic()
                 _require(remaining > 0, "Git provenance read exceeded its time bound")
                 for key, _ in selector.select(min(0.5, remaining)):
-                    chunk = os.read(
-                        key.fd, min(65_536, MAX_TOTAL_BYTES + 1 - len(output))
-                    )
+                    chunk = os.read(key.fd, min(65_536, MAX_TOTAL_BYTES + 1 - len(output)))
                     if not chunk:
                         selector.unregister(key.fileobj)
                         eof = True
@@ -918,6 +947,13 @@ def collect_recovery_proof(project: Path, output: Path, *, timeout: int = 180) -
                 "pytest",
                 "-q",
                 "tests/integration/test_side_effects_crash.py",
+                # The v1 format binds exactly these five cases, including both
+                # delayed lookup variants. Revocation has a separate proof run.
+                "-k",
+                "test_provider_accepted_then_sigkill_reconciles_without_resending or "
+                "test_delayed_provider_lookup_never_becomes_permission_to_resend or "
+                "test_authoritative_non_acceptance_allows_only_the_reviewed_retry or "
+                "test_independent_provider_negative_control_observes_two_simulated_deliveries",
                 "--basetemp=" + str(work / "cases"),
                 "--junitxml=" + str(junit),
             ]

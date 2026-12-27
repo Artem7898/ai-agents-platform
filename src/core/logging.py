@@ -91,6 +91,7 @@ _ENUM_FIELDS = {
         "failed",
         "cancelled",
         "intent_recorded",
+        "claimed",
         "dispatching",
         "accepted",
         "outcome_unknown",
