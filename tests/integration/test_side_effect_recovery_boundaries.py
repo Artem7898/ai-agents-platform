@@ -3,6 +3,7 @@
 from time import monotonic, sleep
 
 import pytest
+from django.db import connection
 from django.utils import timezone
 
 from src.side_effects import api, services
@@ -103,3 +104,50 @@ def test_older_prepared_retry_cannot_use_snapshot_to_authorize_delayed_post(setu
     assert services.claim_dispatch(operation.pk) is None
     assert retry.outcome.result == "denied"
     assert operation.attempts.count() == 1
+
+
+@pytest.mark.parametrize(
+    ("maximum", "interrupt", "result"),
+    [(5, False, "applied"), (5, True, "applied"), (1, True, "denied")],
+)
+def test_reviewed_retry_resolves_after_last_automatic_lookup(
+    maximum, interrupt, result, settings, tmp_path, monkeypatch
+):
+    settings.SIDE_EFFECTS_MAX_RECONCILIATIONS = maximum
+    with proof.provider_fixture(tmp_path, idempotent=True) as provider:
+        operation, _ = gates.grant(settings, provider)
+        provider.incomplete_response = True
+        provider.lookup = "unknown"
+        assert gates.batch(operation) == 1
+        for _ in range(maximum - 1):
+            gates.wait_for_lookup(operation)
+        provider.incomplete_response = False
+        approval = ledger.decision(operation, operation.owner)
+        assert approval.result == "queued"
+        if interrupt:
+
+            def interrupt_after_observation(*args, **kwargs):
+                assert not connection.in_atomic_block
+                raise InterruptedError("worker stopped after reconciliation commit")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(services, "prepare_authorized_retry", interrupt_after_observation)
+                with pytest.raises(InterruptedError):
+                    gates.batch(operation)
+            operation.refresh_from_db()
+            assert operation.pending_decision_id == approval.pk
+            assert operation.state == "review_required" and operation.next_reconcile_at is None
+            # The replacement can perform only a fresh check within the separate
+            # review budget. If exhausted, resolve the request without sending.
+            gates.batch(operation)
+        else:
+            assert gates.batch(operation) == 1
+        assert gates.batch(operation) == 0
+        operation.refresh_from_db()
+        assert operation.pending_decision_id is None and approval.outcome.result == result
+        assert operation.reconciliation_count == maximum + int(interrupt and result == "applied")
+        assert operation.state == ("accepted" if result == "applied" else "review_required")
+        observed = provider.observations()
+        assert observed["reconcile_requests"] == operation.reconciliation_count
+        assert observed["send_requests"] == (2 if result == "applied" else 1)
+        assert observed["simulated_delivery_count"] == 1

@@ -79,7 +79,14 @@ def _due_query(scope, now):
             lease_expires_at__lte=now,
         )
         | (
-            Q(state=OperationState.RETRY_AUTHORIZED, pending_decision__decision="retry")
+            # A worker can stop after committing UNKNOWN but before preparing
+            # the pending retry. The final automatic lookup clears the timer,
+            # yet the decision still owns a separate, bounded lookup budget.
+            (
+                Q(state=OperationState.RETRY_AUTHORIZED)
+                | Q(state=OperationState.REVIEW_REQUIRED, next_reconcile_at=None)
+            )
+            & Q(pending_decision__decision="retry")
             & valid_grant
         )
         | Q(
