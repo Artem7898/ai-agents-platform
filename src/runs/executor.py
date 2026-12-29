@@ -2,8 +2,8 @@
 
 The worker owns the run lease. This executor saves progress after every node
 and before tool dispatch, and passes the fencing token to every write. Nodes
-run in topological order; independent branches are currently scheduled
-sequentially. Tool backends must honour the supplied idempotency key for
+run in dependency order, optionally overlapping independent external calls.
+Tool backends must honour the supplied idempotency key for
 side effects that can be redelivered after a process crash.
 """
 
@@ -33,10 +33,12 @@ from src.agents.tool_access import _dispatch_lease
 from src.agents.tool_context import ToolExecutionContext
 from src.agents.tool_registry import ToolArgumentsValidationError, ToolRegistry
 from src.runs.exceptions import CancellationRequested, ExecutionLeaseLost, RetryableExecutionError
+from src.runs.parallel import NodeBatch
 from src.runs.schemas import EventType, ResumeRequest, RunCheckpoint, RunStatus
 from src.trials.contracts import TrialPolicyHold
 from src.usage.transport import ProviderTransportError
 from src.workflows.schemas import (
+    TEMPLATE,
     ConditionPredicate,
     NodeKind,
     WorkflowEdgeSpec,
@@ -46,7 +48,6 @@ from src.workflows.schemas import (
 
 log = structlog.get_logger()
 _MISSING = object()
-_TEMPLATE = re.compile(r"\{([\w-]+(?:\.[\w-]+)*)\}")
 _TERMINAL = {RunStatus.COMPLETED.value, RunStatus.FAILED.value, RunStatus.CANCELLED.value}
 
 
@@ -173,6 +174,7 @@ class WorkflowExecutor:
         self.log = log.bind(run_id=str(run_id))
         self._timer = time.monotonic()
         self._elapsed_base = 0.0
+        self._batch: NodeBatch | None = None
 
     async def execute(self) -> None:
         self.run = await self.persistence.load_run(self.run_id)
@@ -329,8 +331,9 @@ class WorkflowExecutor:
         incoming: dict[str, list[WorkflowEdgeSpec]] = {node.id: [] for node in self.workflow.nodes}
         for edge in self.workflow.edges:
             incoming[edge.target].append(edge)
+        limit = self.workflow.limits.max_parallel_nodes
         while True:
-            progressed = False
+            ready = []
             terminal = set(self.checkpoint.completed) | set(self.checkpoint.skipped)
             for node in self.workflow.nodes:
                 if node.id in terminal or node.id in self.checkpoint.waiting:
@@ -338,18 +341,18 @@ class WorkflowExecutor:
                 predecessors = incoming[node.id]
                 if any(edge.source not in terminal for edge in predecessors):
                     continue
-                await self._check_cancelled()
-                if predecessors and not any(self._edge_enabled(edge) for edge in predecessors):
-                    self.checkpoint.skipped.append(node.id)
-                    terminal.add(node.id)
-                    await self._persist_node(node, EventType.NODE_SKIPPED)
-                    progressed = True
-                    continue
-                await self._execute_node(node)
-                terminal = set(self.checkpoint.completed) | set(self.checkpoint.skipped)
-                progressed = True
-            if not progressed:
+                ready.append(node)
+                if limit == 1:
+                    # Preserve the original in-pass traversal for old snapshots.
+                    await self._visit(node, predecessors)
+                    terminal = set(self.checkpoint.completed) | set(self.checkpoint.skipped)
+            if not ready:
                 break
+            if limit > 1:
+                # Fix the frontier before dispatch. A join cannot observe half
+                # of a batch, including when a predecessor was skipped.
+                for offset in range(0, len(ready), limit):
+                    await self._execute_batch(ready[offset : offset + limit], incoming)
         if self.checkpoint.waiting:
             await self._finish(RunStatus.WAITING_HUMAN)
             return
@@ -357,6 +360,52 @@ class WorkflowExecutor:
         if unresolved:
             raise WorkflowExecutionError("Graph cannot progress from its saved checkpoint")
         await self._finish(RunStatus.COMPLETED, self._output())
+
+    async def _visit(self, node: WorkflowNodeSpec, predecessors: list[WorkflowEdgeSpec]) -> None:
+        await self._check_cancelled()
+        if predecessors and not any(self._edge_enabled(edge) for edge in predecessors):
+            self.checkpoint.skipped.append(node.id)
+            await self._persist_node(node, EventType.NODE_SKIPPED)
+            return
+        await self._execute_node(node)
+
+    async def _execute_batch(
+        self, nodes: list[WorkflowNodeSpec], incoming: dict[str, list[WorkflowEdgeSpec]]
+    ) -> None:
+        if len(nodes) == 1:
+            await self._visit(nodes[0], incoming[nodes[0].id])
+            return
+        self._batch = NodeBatch()
+        try:
+            await self._batch.run(nodes, lambda node: self._visit(node, incoming[node.id]))
+        except RetryableExecutionError as error:
+            # Sibling reservations may have settled while the failed branch
+            # waited. Decide whether to retry using the final shared budget.
+            await self._save_retry(error)
+            raise
+        finally:
+            self._batch = None
+
+    async def _dispatch[T](self, request: Awaitable[T], tokens: int = 0) -> T:
+        if self._batch is None:
+            return await request
+        # PostgreSQL already reserves actual estimates under the run lock.
+        return await self._batch.dispatch(request, 0 if self._metered else tokens)
+
+    def _remaining_tokens(self) -> int:
+        assert self.workflow is not None
+        usage = self.checkpoint.usage
+        held = self._batch.held_tokens if self._batch else 0
+        return (
+            self.workflow.limits.max_tokens
+            - usage.get("budget_tokens", usage.get("total_tokens", 0))
+            - held
+        )
+
+    async def _save_retry(self, error: RetryableExecutionError) -> None:
+        await self._persist(RunStatus.RUNNING)
+        if error.category == "llm" and self._remaining_tokens() <= 0:
+            raise WorkflowExecutionError("Run token budget exceeded") from None
 
     def _edge_enabled(self, edge: WorkflowEdgeSpec) -> bool:
         if edge.source in self.checkpoint.skipped:
@@ -396,12 +445,8 @@ class WorkflowExecutor:
         except RetryableExecutionError as error:
             # Preserve pending tool work, granted repairs, elapsed execution
             # time and all physical attempts before releasing this lease.
-            await self._persist(RunStatus.RUNNING)
-            if (
-                error.category == "llm"
-                and self.checkpoint.usage["budget_tokens"] >= self.workflow.limits.max_tokens
-            ):
-                raise WorkflowExecutionError("Run token budget exceeded") from None
+            if self._batch is None:
+                await self._save_retry(error)
             raise
         except (
             asyncio.CancelledError,
@@ -502,9 +547,7 @@ class WorkflowExecutor:
                     {"node_id": node.id, "tool": call["name"], "tool_call_id": call["id"]},
                 )
             await self._refresh_usage()
-            remaining_tokens = self.workflow.limits.max_tokens - self.checkpoint.usage.get(
-                "budget_tokens", self.checkpoint.usage.get("total_tokens", 0)
-            )
+            remaining_tokens = self._remaining_tokens()
             if remaining_tokens <= 0:
                 raise WorkflowExecutionError("Run token budget exceeded")
             if (
@@ -528,15 +571,19 @@ class WorkflowExecutor:
 
                 runtime_kwargs["runtime"] = await get_run_runtime(self.run, agent_spec)
             try:
-                response = await self.llm_service.generate_with_tools(
-                    agent_spec=agent_spec,
-                    prompt="",
-                    tools=tools,
-                    context_history=[
-                        ChatMessage.model_validate(message) for message in state["history"]
-                    ],
-                    max_output_tokens=min(self.workflow.limits.max_output_tokens, remaining_tokens),
-                    **runtime_kwargs,
+                maximum = min(self.workflow.limits.max_output_tokens, remaining_tokens)
+                response = await self._dispatch(
+                    self.llm_service.generate_with_tools(
+                        agent_spec=agent_spec,
+                        prompt="",
+                        tools=tools,
+                        context_history=[
+                            ChatMessage.model_validate(message) for message in state["history"]
+                        ],
+                        max_output_tokens=maximum,
+                        **runtime_kwargs,
+                    ),
+                    maximum,
                 )
             except ProviderTransportError as error:
                 self._defer_provider_failure(error)
@@ -602,9 +649,7 @@ class WorkflowExecutor:
         while True:
             await self._check_cancelled()
             await self._refresh_usage()
-            remaining_tokens = self.workflow.limits.max_tokens - self.checkpoint.usage.get(
-                "budget_tokens", self.checkpoint.usage.get("total_tokens", 0)
-            )
+            remaining_tokens = self._remaining_tokens()
             if remaining_tokens <= 0:
                 raise WorkflowExecutionError("Run token budget exceeded")
             if state.get("output_rounds", 0) >= self.workflow.limits.max_output_repairs + 1:
@@ -630,15 +675,19 @@ class WorkflowExecutor:
                 node, getattr(self.run, "output_schema_snapshots", {})
             )
             try:
-                response = await self.llm_service.generate_structured_response(
-                    agent_spec=agent_spec,
-                    prompt="",
-                    target_schema=target_schema,
-                    context_history=[
-                        ChatMessage.model_validate(message) for message in state["history"]
-                    ],
-                    max_output_tokens=min(self.workflow.limits.max_output_tokens, remaining_tokens),
-                    **runtime_kwargs,
+                maximum = min(self.workflow.limits.max_output_tokens, remaining_tokens)
+                response = await self._dispatch(
+                    self.llm_service.generate_structured_response(
+                        agent_spec=agent_spec,
+                        prompt="",
+                        target_schema=target_schema,
+                        context_history=[
+                            ChatMessage.model_validate(message) for message in state["history"]
+                        ],
+                        max_output_tokens=maximum,
+                        **runtime_kwargs,
+                    ),
+                    maximum,
                 )
             except ProviderTransportError as error:
                 self._defer_provider_failure(error)
@@ -717,6 +766,9 @@ class WorkflowExecutor:
         if accounted_tokens is None:
             # Injected services can omit accounting metadata; absent usage
             # consumes the remaining local budget instead of fabricating zero.
+            if self._batch is not None and reported_tokens is None:
+                # Another branch may have reserved or settled while we waited.
+                remaining_tokens = max(0, self._remaining_tokens())
             accounted_tokens = reported_tokens if reported_tokens is not None else remaining_tokens
         budget_before = self.checkpoint.usage.get(
             "budget_tokens", self.checkpoint.usage.get("total_tokens", 0)
@@ -833,16 +885,26 @@ class WorkflowExecutor:
         try:
             await self._authorize_tool_dispatch(node_id, call_id, tool_name)
             context = self._tool_context(node_id, call_id)
-            started = time.monotonic()
+            timeout = self.workflow.limits.tool_timeout_seconds
+
+            async def invoke() -> Any:
+                started = time.monotonic()
+                try:
+                    return await self.registry.execute(
+                        tool_name,
+                        arguments,
+                        allowed_tool_ids=allowed_tool_ids,
+                        timeout=timeout,
+                        idempotency_key=context.idempotency_key,
+                        execution_context=context,
+                    )
+                except TimeoutError:
+                    # Exclude time queued behind a sibling's checkpoint write.
+                    duration_ms = math.ceil((time.monotonic() - started) * 1000)
+                    raise WorkflowToolTimeout(node_id, tool_name, duration_ms) from None
+
             try:
-                return await self.registry.execute(
-                    tool_name,
-                    arguments,
-                    allowed_tool_ids=allowed_tool_ids,
-                    timeout=self.workflow.limits.tool_timeout_seconds,
-                    idempotency_key=context.idempotency_key,
-                    execution_context=context,
-                )
+                return await self._dispatch(invoke())
             except (DatabaseError, ConnectionError):
                 # A tool may already have sent a write before losing its own
                 # receipt. Keep checkpoint/authorization errors outside this
@@ -850,9 +912,6 @@ class WorkflowExecutor:
                 if self.execution_token is None:
                     raise
                 raise WorkflowNodeFailure(node_id, "tool_outcome_unknown") from None
-            except TimeoutError:
-                duration_ms = math.ceil((time.monotonic() - started) * 1000)
-                raise WorkflowToolTimeout(node_id, tool_name, duration_ms) from None
         except RetryableExecutionError:
             # Tools cannot promote their own failures to command retries.
             raise WorkflowExecutionError("Unexpected tool retry signal") from None
@@ -888,22 +947,26 @@ class WorkflowExecutor:
         await self._persist(RunStatus.RUNNING)
         return result
 
+    def _template_value(self, path: str) -> Any:
+        value = lookup_path(self.context, path)
+        if value is _MISSING:
+            raise WorkflowExecutionError(f"Missing template input: {path}")
+        if path == "nodes" and self.workflow and self.workflow.limits.max_parallel_nodes > 1:
+            # A final join can interpolate all results. The prompt must not
+            # depend on the order in which the requests happened to finish.
+            return {n.id: value[n.id] for n in self.workflow.nodes if n.id in value}
+        return value
+
     def _resolve_context_vars(self, data: Any) -> Any:
         if isinstance(data, str):
-            whole = _TEMPLATE.fullmatch(data)
+            whole = TEMPLATE.fullmatch(data)
             if whole:
-                value = lookup_path(self.context, whole.group(1))
-                if value is _MISSING:
-                    raise WorkflowExecutionError(f"Missing template input: {whole.group(1)}")
-                return copy.deepcopy(value)
+                return copy.deepcopy(self._template_value(whole.group(1)))
 
             def replace(match: re.Match[str]) -> str:
-                value = lookup_path(self.context, match.group(1))
-                if value is _MISSING:
-                    raise WorkflowExecutionError(f"Missing template input: {match.group(1)}")
-                return str(value)
+                return str(self._template_value(match.group(1)))
 
-            return _TEMPLATE.sub(replace, data)
+            return TEMPLATE.sub(replace, data)
         if isinstance(data, dict):
             return {key: self._resolve_context_vars(value) for key, value in data.items()}
         if isinstance(data, list):
