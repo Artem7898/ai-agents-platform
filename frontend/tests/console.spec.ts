@@ -331,6 +331,26 @@ test("workflow builder saves a real graph and rejects a cycle", async ({
     url(`/console/api/workflows/${definition.id}/`),
   );
   expect((await persisted.json()).nodes).toHaveLength(1);
+  const parallel = page.getByLabel("Max parallel nodes", { exact: true });
+  await expect(parallel).toHaveValue("1");
+  await parallel.selectOption("3");
+  const updated = page.waitForResponse(
+    (response) =>
+      response.url().endsWith(`/console/api/workflows/${definition.id}/`) &&
+      response.request().method() === "PATCH",
+  );
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  const result = await updated;
+  expect(result.status()).toBe(200);
+  expect((await result.json()).limits).toEqual({
+    ...definition.limits,
+    max_parallel_nodes: 3,
+  });
+  await expect(
+    page.getByText(/Workflow saved\. Existing runs keep/),
+  ).toBeVisible();
+  await page.reload();
+  await expect(parallel).toHaveValue("3");
   await page
     .getByRole("button", { name: "Advanced JSON", exact: true })
     .click();
@@ -350,6 +370,7 @@ test("workflow builder saves a real graph and rejects a cycle", async ({
       ],
     }),
   );
+  await expect(parallel).toBeDisabled();
   await page.getByRole("button", { name: "Apply JSON", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText(/acyclic/i);
 });

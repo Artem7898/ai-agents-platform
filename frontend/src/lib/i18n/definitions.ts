@@ -284,6 +284,16 @@ export default {
     "Необязательно. Без выбора возвращаются результаты конечных узлов.",
   ],
   "Default result": ["Resultado predeterminado", "Результат по умолчанию"],
+  "Max parallel nodes": ["Máx. nodos en paralelo", "Узлов параллельно"],
+  "Only independent nodes can run together. Select 1 for sequential execution.":
+    [
+      "Solo los nodos independientes se ejecutan en paralelo. Elige 1 para ejecutarlos en secuencia.",
+      "Параллельно выполняются только независимые узлы. Выберите 1 для последовательного запуска.",
+    ],
+  "Apply JSON changes to edit this limit here.": [
+    "Aplica los cambios del JSON para editar este límite aquí.",
+    "Чтобы изменить лимит здесь, сначала примените изменения JSON.",
+  ],
   "Visual builder": ["Editor visual", "Визуальный редактор"],
   "Advanced JSON": ["JSON avanzado", "Расширенный JSON"],
   "Needs configuration": ["Requiere configuración", "Требуется настройка"],
