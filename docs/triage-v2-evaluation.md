@@ -249,6 +249,8 @@ is diagnostic and provides no authorization to use customer data.
 
 ### Deployment admission and rollback
 
+Use the [paired Qwen command and processing policy](commercial-pilot.md#controlled-deployment-drill) for first deployment. Production requires `TRIAGE_COMMERCIAL_PILOT_POLICY_FILE` and `TRIAGE_COMMERCIAL_PILOT_POLICY_SHA256` for new work in addition to both report pins. Public engineering datasets are scored separately and never authorize admission.
+
 For approved, anonymized customer data, use the agreed disjoint development sample
 and pass `--dataset-kind customer_approved` to both collectors. Independently
 collected predictions still work via `--predictions` and `--metadata`. Supply

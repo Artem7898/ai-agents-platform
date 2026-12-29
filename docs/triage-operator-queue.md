@@ -4,6 +4,12 @@ English · [Русский](triage-operator-queue-ru.md)
 
 `/console/triage/` shows a dedicated queue of runs awaiting decisions and a history of finished runs. Older pending tickets stay visible even after 50 other tickets finish. Existing workflows and frozen V1 contracts are preserved. V2 adds explicit decisions to confirm, hand off to a person, or reject.
 
+## Acknowledged pilot handoffs
+
+For [policy-bound commercial runs](commercial-pilot.md), the owner tracks outstanding transfers with `scope=outgoing`. The designated recipient uses `scope=handoffs` and `scope=accepted`. These views require current team access and the matching policy. The recipient sees the assigned ticket and decision, without general access to the workflow or model recommendation. An authorized operator can also route an eligible failed classification for manual handling.
+
+The receiving user must be different from the sender. A CSRF-protected `POST /console/api/triage/runs/<run UUID>/accept-handoff/` acknowledges delivery once, even on a repeated click. It does not indicate resolution or create a classification receipt. Reconcile pending transfers before changing policy pins. Legacy dispositions remain local decisions.
+
 ## Pages and access
 
 `GET /console/api/triage/runs/?scope=queue&limit=50` returns pending runs ordered by the time of their latest recorded transition to `waiting_human`, then by UUID. A legacy run without that event uses its immutable `created_at`. Lease updates leave the queue order intact. `scope=history` selects only `completed`, `failed`, and `cancelled` runs and sorts by creation time and UUID in descending order.
