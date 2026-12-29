@@ -117,6 +117,33 @@ describe("workflow editor validation", () => {
 });
 
 describe("advanced workflow JSON boundary", () => {
+  it("preserves the original limits when parallel execution is omitted", () => {
+    const flow = conditionFlow();
+    const edited = parseAdvanced('{"output_node_id":null}', flow);
+    expect(edited.limits).toEqual({
+      max_tokens: 32000,
+      max_output_tokens: 1024,
+    });
+  });
+
+  it.each([1, 2, 8])("accepts a parallel node limit of %i", (limit) => {
+    const flow = conditionFlow();
+    const limits = { ...flow.limits, max_parallel_nodes: limit };
+    expect(parseAdvanced(JSON.stringify({ limits }), flow).limits).toEqual(
+      limits,
+    );
+  });
+
+  it.each([0, 9, 2.5, "4", true, null])(
+    "rejects an invalid parallel node limit %j",
+    (limit) => {
+      const json = JSON.stringify({ limits: { max_parallel_nodes: limit } });
+      expect(() => parseAdvanced(json, conditionFlow())).toThrow(
+        /max_parallel_nodes/,
+      );
+    },
+  );
+
   it("applies a valid definition without replacing metadata or persisting layout", () => {
     const flow = conditionFlow();
     const parsed = parseAdvanced(

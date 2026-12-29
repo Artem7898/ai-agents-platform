@@ -234,13 +234,16 @@
 }
 .wf-definition-fields {
   display: grid;
-  grid-template-columns: minmax(160px, 1.8fr) 90px minmax(160px, 1fr);
+  grid-template-columns: minmax(0, 1.4fr) 80px repeat(2, minmax(0, 1fr));
   gap: 16px;
   padding: 17px 23px;
 }
 .wf-definition-fields input,
 .wf-definition-fields select {
   font-size: 12px;
+}
+.wf-definition-fields .field {
+  margin-bottom: 0;
 }
 .wf-tabs {
   display: flex;
@@ -820,6 +823,11 @@
     padding: 18px 11px;
   }
 }
+@media (max-width: 1220px) {
+  .wf-definition-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 @media (max-width: 1000px) {
   .wf-workspace {
     grid-template-columns: 1fr;
@@ -886,7 +894,7 @@
     padding: 15px 17px;
     gap: 13px;
   }
-  .wf-definition-fields > :last-child {
+  .wf-definition-fields > :nth-last-child(-n + 2) {
     grid-column: 1 / -1;
   }
   .wf-tabs {

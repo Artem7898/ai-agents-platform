@@ -131,8 +131,10 @@ const OP_LABELS: Record<string, string> = {
   exists: "Exists",
 };
 const OPS = Object.keys(OP_LABELS);
+const MAX_PARALLEL_NODES = 8;
 const LIMITS: Record<string, [number, number]> = {
   max_steps: [1, 10000],
+  max_parallel_nodes: [1, MAX_PARALLEL_NODES],
   max_duration_seconds: [Number.MIN_VALUE, 3600],
   max_tool_calls: [0, 1000],
   max_tool_repairs: [0, 5],
@@ -1194,6 +1196,36 @@ export default function Workflows() {
                     {draft.nodes.map((node) => (
                       <option key={node.id} value={node.id}>
                         {node.id}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field
+                  label={t("Max parallel nodes")}
+                  hint={
+                    advancedDirty
+                      ? t("Apply JSON changes to edit this limit here.")
+                      : t(
+                          "Only independent nodes can run together. Select 1 for sequential execution.",
+                        )
+                  }
+                >
+                  <select
+                    value={draft.limits.max_parallel_nodes ?? 1}
+                    disabled={advancedDirty || !canManage}
+                    onChange={(event) =>
+                      updateDraft({
+                        ...draft,
+                        limits: {
+                          ...draft.limits,
+                          max_parallel_nodes: Number(event.target.value),
+                        },
+                      })
+                    }
+                  >
+                    {Array.from({ length: MAX_PARALLEL_NODES }, (_, index) => (
+                      <option key={index + 1} value={index + 1}>
+                        {formatNumber.format(index + 1)}
                       </option>
                     ))}
                   </select>

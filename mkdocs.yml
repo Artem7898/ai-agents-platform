@@ -44,6 +44,8 @@ nav:
       - Schema-first tools: schema-first-tools.md
       - Structured results: structured-results.md
       - LLM usage and quotas: llm-usage.md
+      - Parallel workflows: parallel-workflows.md
+      - Policy comparison: shadow-policies.md
   - Accounts and billing:
       - Local SaaS and trials: local-saas.md
       - Subscriptions and overage: subscriptions-billing.md
@@ -88,6 +90,8 @@ nav:
           - Инструменты со схемами: schema-first-tools-ru.md
           - Структурированные результаты: structured-results-ru.md
           - Использование LLM и квоты: llm-usage-ru.md
+          - Параллельные ветви: parallel-workflows-ru.md
+          - Сравнение политик: shadow-policies-ru.md
       - Аккаунты и биллинг:
           - Локальный SaaS и пробный доступ: local-saas-ru.md
           - Подписки и доплата: subscriptions-billing-ru.md
