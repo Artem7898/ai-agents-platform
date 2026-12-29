@@ -2,6 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="agentops-source-sha" content="">
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta name="robots" content="noindex,nofollow" />
     <meta
@@ -1597,14 +1598,29 @@
           ? value
           : null;
       const now = () => new Date().toISOString();
-      // Only the same-origin document response can supply build metadata. Never read it from a URL or a note.
-      const timing = performance.getEntriesByType("navigation")[0]?.serverTiming || [];
-      const meta = (name) => timing.find((entry) => entry.name === name)?.description;
-      const build = {
-        sha: validSha(meta("git_sha")),
-        version: /^[0-9][\w.+-]{0,60}$/.test(meta("version") || "") ? meta("version") : null,
-        deployed: validTime(meta("deployed_at")),
-      };
+      // Read this document's Server-Timing or its static build marker once. A malformed
+      // or ambiguous server SHA must not silently select another build.
+      function readBuild() {
+        const timing = performance.getEntriesByType("navigation")[0]?.serverTiming || [];
+        const metric = (name) => {
+          const matches = timing.filter((entry) => entry.name === name);
+          return matches.length === 1 ? matches[0].description : null;
+        };
+        const server = timing.some((entry) => entry.name === "git_sha");
+        const markers = document.querySelectorAll('meta[name="agentops-source-sha"]');
+        const embedded =
+          markers.length === 1 && document.head.contains(markers[0]) ? markers[0].content : null;
+        const sha = validSha(server ? metric("git_sha") : embedded);
+        const version = metric("version");
+        return {
+          sha,
+          source: !sha ? "unavailable" : server ? "server_timing" : "static_build",
+          published: server && sha !== null && validSha(metric("published_sha")) === sha,
+          version: /^[0-9][\w.+-]{0,60}$/.test(version || "") ? version : null,
+          deployed: validTime(metric("deployed_at")),
+        };
+      }
+      const build = readBuild();
       // No provider payload or free-form diagnostics are accepted. Mask suspect operator notes as a whole
       // so a pasted header, a multiline value or part of a contact cannot leak through another view.
       function safeNote(value) {
@@ -1759,6 +1775,8 @@
         providerTested = false;
       const langIndex = () => ["en", "es", "ru"].indexOf(state.language);
       const tr = (values) => values[langIndex()];
+      const scenarioLabel = () =>
+        tr(scenarioLabels[validScenario(state.scenario) ? state.scenario : "missing"]);
       const t = (en, es, ru) => tr([en, es, ru]);
       const num = (n) => n.toLocaleString({ en: "en-US", es: "es-ES", ru: "ru-RU" }[state.language]);
       const labels = (map) =>
@@ -1932,10 +1950,9 @@
       const simulated = () => t("Simulated", "Simulación", "Симуляция");
       const external = (url, label) =>
         `<a href="${escapeText(url)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">${escapeText(label)}</a>`;
-      const publishedSha = validSha(meta("published_sha"));
       function shaLink(sha, compact = false) {
         const label = compact ? sha.slice(0, 10) : sha;
-        return sha === build.sha && sha === publishedSha
+        return sha === build.sha && build.published
           ? external(repository + "/commit/" + sha, label)
           : `<span title="${sha}">${label}</span>`;
       }
@@ -2092,7 +2109,7 @@
         return `<details id="technical-details"><summary>${t("Technical details", "Detalles técnicos", "Технические сведения")}</summary>
     <p class="muted mini">${noHttp} ${t("Only predefined metadata is shown. Headers and payloads are never collected.", "Solo se muestran metadatos predefinidos. No se recopilan cabeceras ni contenido.", "Показаны заданные метаданные. Заголовки и содержимое запросов не собираются.")}</p>
     ${facts([
-      [t("Fixture", "Ejemplo", "Пример"), tr(scenarioLabels[state.scenario])],
+      [t("Fixture", "Ejemplo", "Пример"), scenarioLabel()],
       [t("Observation", "Observación", "Наблюдение"), `<code>${fixture.code}</code>`],
       [
         t("HTTP headers", "Cabeceras HTTP", "HTTP-заголовки"),
@@ -2134,7 +2151,7 @@
         ];
         const stamp = state.steps.at(-1);
         return `<section id="failure-summary" class="summary-box" aria-labelledby="summary-heading">
-    <div class="summary-top"><h2 id="summary-heading" tabindex="-1">${preview ? t("Example", "Ejemplo", "Пример") + " · " : ""}${tr(scenarioLabels[state.scenario])}</h2>
+    <div class="summary-top"><h2 id="summary-heading" tabindex="-1">${preview ? t("Example", "Ejemplo", "Пример") + " · " : ""}${scenarioLabel()}</h2>
     <div class="actions">${badge(simulated(), "purple")} ${badge(fixture.outcome, "gold")}</div></div>
     <div class="steps">${explainScenario()
       .map((text, i) => `<section><h3>${titles[i]}</h3><p>${text}</p></section>`)
@@ -2259,7 +2276,7 @@
             t("Same receipt", "Mismo recibo", "Та же квитанция"),
             assigned && ticket.repeats ? receiptId("ES-001") : empty,
           ],
-          [tr(scenarioLabels[state.scenario]), diagnosis.outcome, report.outcome || empty],
+          [scenarioLabel(), diagnosis.outcome, report.outcome || empty],
           [
             t("Retry safety", "Reintento", "Блокировка"),
             "retry_denied",
@@ -2279,7 +2296,7 @@
         const created = now();
         // Explicitly include only safe values. No notes, URL queries, headers, arbitrary storage or user text.
         const template = [
-          "AgentOps · " + simulated() + " · " + state.scenario,
+          `AgentOps · ${simulated()} · ${scenarioLabel()} (${state.scenario})`,
           t("Report generated", "Informe generado", "Отчёт создан") + " " + created,
           "Git SHA " + (build.sha || unavailable()),
           scenarioLink(),
@@ -2300,7 +2317,7 @@
  <div class="half">
  <section class="card stack"><h2>${t("Run timeline", "Cronología", "Хронология запуска")}</h2>
  ${ticketTimeline()}
- ${state.recovery ? `<h3>${tr(scenarioLabels[state.scenario])}</h3>${eventLog(recoveryReport())}` : ""}
+ ${state.recovery ? `<h3>${scenarioLabel()}</h3>${eventLog(recoveryReport())}` : ""}
  </section>
  ${evidenceSources()}</div>
  <section class="card stack"><h2>${t("Report an issue", "Informar de un problema", "Сообщить о проблеме")}</h2>
@@ -2495,6 +2512,8 @@
           retry_blocked: events.includes("retry_denied"),
           events,
           scenario: state.scenario,
+          scenario_label: scenarioLabel(),
+          scenario_locale: state.language,
           source: "browser_simulation",
           trust_level: "SIMULATED",
           // There is no provider network traffic. Keep illustrative status codes out of real HTTP fields.
@@ -2599,7 +2618,7 @@
  <section class="card stack">
  ${
    step
-     ? `<h2>${step === 1 ? tr(scenarioLabels[state.scenario]) : t("Retry safety", "Seguridad del reintento", "Проверка повтора")}</h2>`
+     ? `<h2>${step === 1 ? scenarioLabel() : t("Retry safety", "Seguridad del reintento", "Проверка повтора")}</h2>`
      : `<label class="case-choice">${t("Scenario", "Escenario", "Сценарий")}<select id="scenario">${options(labels(scenarioLabels), state.scenario)}</select></label>`
  }
  <p class="mini muted">${state.scenario === "web3" ? t("Mock transfer WEB3-01. No wallet, blockchain or funds.", "Transferencia ficticia WEB3-01. Sin cartera, cadena ni fondos.", "Тестовый перевод WEB3-01. Без кошелька, сети и средств.") : t("Browser simulation only. No provider request or email.", "Simulación local. Sin peticiones externas ni correos.", "Имитация в браузере. Запросы провайдеру и письма не отправляются.")}</p>
@@ -2862,7 +2881,11 @@
             repeated_confirmations: run.repeats,
           };
         });
-        const report = { synthetic: true, results };
+        const report = {
+          synthetic: true,
+          build: { git_sha: build.sha, source: build.source },
+          results,
+        };
         if (state.recovery) report.recovery = recoveryReport();
         const file = new Blob([JSON.stringify(report, null, 2)], {
           type: "application/json",
