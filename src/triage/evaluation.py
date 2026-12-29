@@ -63,7 +63,7 @@ class EvaluationPrediction(EvaluationRow):
 
 
 class EvaluationMetadata(StrictContract):
-    dataset_kind: Literal["synthetic", "customer_approved"]
+    dataset_kind: Literal["synthetic", "public_engineering", "customer_approved"]
     model: str = Field(min_length=1, max_length=200)
     prediction_source: Literal["model", "contract_fixture"] = "model"
     # Ollama version observed while collecting predictions. Older offline reports
@@ -237,6 +237,29 @@ def _metrics(rows, labels, decisions, critical_category):
     }
 
 
+def validate_cohort(inputs, labels, development_inputs=None, *, check_text=False):
+    """Validate the split before collection as well as during offline scoring."""
+    rows = evaluation_inputs(inputs)
+    ids = {row.ticket_id for row in rows}
+    if (
+        not isinstance(labels, dict)
+        or set(labels) != ids
+        or any(label not in DECISIONS for label in labels.values())
+    ):
+        raise ValueError("Held-out labels must cover exactly the evaluation IDs and decisions")
+    if development_inputs is not None:
+        development = _rows(EvaluationInput, development_inputs)
+        if ids & {row.ticket_id for row in development} or {row.thread_id for row in rows} & {
+            row.thread_id for row in development
+        }:
+            raise ValueError("Held-out tickets and threads must be disjoint from development data")
+        if check_text:
+            seen = {" ".join(row.text.casefold().split()) for row in development}
+            if any(" ".join(row.text.casefold().split()) in seen for row in rows):
+                raise ValueError("Held-out text overlaps development data")
+    return rows
+
+
 def score_evaluation(
     inputs,
     labels,
@@ -247,26 +270,14 @@ def score_evaluation(
     timings=None,
     critical_category="Facturación",
 ) -> dict:
-    rows = evaluation_inputs(inputs)
+    rows = validate_cohort(inputs, labels, development_inputs)
     predicted = _rows(EvaluationPrediction, predictions)
     metadata = EvaluationMetadata.model_validate(metadata)
     ids = {row.ticket_id for row in rows}
-    if (
-        not isinstance(labels, dict)
-        or set(labels) != ids
-        or any(label not in DECISIONS for label in labels.values())
-    ):
-        raise ValueError("Held-out labels must cover exactly the evaluation IDs and decisions")
     if {row.ticket_id for row in predicted} != ids:
         raise ValueError("Predictions must cover exactly the evaluation IDs")
     if critical_category not in CATEGORIES:
         raise ValueError("The critical category must be declared by the evaluation contract")
-    if development_inputs is not None:
-        development = _rows(EvaluationInput, development_inputs)
-        if ids & {row.ticket_id for row in development} or {row.thread_id for row in rows} & {
-            row.thread_id for row in development
-        }:
-            raise ValueError("Held-out tickets and threads must be disjoint from development data")
     choices = {}
     for row in predicted:
         if row.output is None:

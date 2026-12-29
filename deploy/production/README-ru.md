@@ -66,17 +66,22 @@ unset DATABASE_URL
 
 Ниже приведён пример такого файла. Применяйте его только после приёмки отчёта и релиза для конкретного развёртывания.
 
+Для новых заявок пилота производственная конфигурация требует третий файл только для чтения. До открытия приёма выполните [проверку перед запуском](../../docs/commercial-pilot-ru.md#проверка-перед-запуском). Не монтируйте [отключённый шаблон](pilot-policy.example.json) в рабочие сервисы. Передайте независимо проверенную сумму политики, согласованный адрес Ollama в `LLM_ALLOWED_BASE_URLS` и суммы обоих отчётов в web и worker. Loopback внутри контейнера указывает на этот контейнер.
+
 ```yaml
 x-approved-pilot: &approved-pilot
   environment:
     TRIAGE_COMMERCIAL_PILOT_ENABLED: "true"
     TRIAGE_COMMERCIAL_PILOT_MODEL: qwen2.5:7b
+    TRIAGE_COMMERCIAL_PILOT_POLICY_FILE: /run/pilot/policy.json
+    TRIAGE_COMMERCIAL_PILOT_POLICY_SHA256: ${PILOT_POLICY_SHA256:?}
     TRIAGE_COMMERCIAL_PILOT_QUALIFICATION_FILE: /run/pilot/qualification.json
     TRIAGE_COMMERCIAL_PILOT_QUALIFICATION_SHA256: ${PILOT_REPORT_SHA256:?}
     TRIAGE_COMMERCIAL_PILOT_BASELINE_FILE: /run/pilot/baseline.json
     TRIAGE_COMMERCIAL_PILOT_BASELINE_SHA256: ${PILOT_BASELINE_SHA256:?}
     TRIAGE_COMMERCIAL_PILOT_THRESHOLDS: ${PILOT_THRESHOLDS_JSON:?}
   volumes:
+    - "${PILOT_POLICY_PATH:?}:/run/pilot/policy.json:ro"
     - "${PILOT_REPORT_PATH:?}:/run/pilot/qualification.json:ro"
     - "${PILOT_BASELINE_PATH:?}:/run/pilot/baseline.json:ro"
 services:

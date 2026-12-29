@@ -195,7 +195,8 @@ class TriageDemoCase(models.Model):
     run = models.OneToOneField("runs.WorkflowRun", on_delete=models.CASCADE)
     ticket_id = models.CharField(max_length=64)
     expected_action = models.CharField(
-        max_length=16, choices=[("confirm", "Confirm"), ("handoff", "Handoff"), ("reject", "Reject")]
+        max_length=16,
+        choices=[("confirm", "Confirm"), ("handoff", "Handoff"), ("reject", "Reject")],
     )
     expected_category = models.CharField(max_length=32, null=True, blank=True)
 
@@ -204,5 +205,29 @@ class TriageDemoCase(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=["meeting", "ticket_id"], name="triage_demo_unique_meeting_ticket"
+            )
+        ]
+
+
+class TriageHandoff(models.Model):
+    """One internal delivery per run. The ticket and note stay on the run."""
+
+    if TYPE_CHECKING:
+        run_id: uuid.UUID
+        team_id: uuid.UUID
+        recipient_id: int
+
+    run = models.OneToOneField(
+        "runs.WorkflowRun", primary_key=True, on_delete=models.CASCADE, related_name="pilot_handoff"
+    )
+    team = models.ForeignKey(TriageTeam, on_delete=models.PROTECT)
+    recipient = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    created_at = models.DateTimeField(auto_now_add=True)
+    accepted_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=["recipient", "accepted_at", "created_at"], name="triage_handoff_inbox"
             )
         ]

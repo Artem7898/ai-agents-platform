@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "approved": false,
+  "customer_approval_ref": "",
+  "processing_terms_ref": "",
+  "retention_plan_ref": "",
+  "purpose": "supervised_ticket_triage_v2",
+  "data_fields": ["ticket_id", "subject", "text"],
+  "valid_from": "",
+  "expires_at": "",
+  "owner_id": null,
+  "team_id": null,
+  "recipient_id": null,
+  "ollama_base_url": "http://127.0.0.1:18286/v1",
+  "model_version": "0.6.5",
+  "model_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+  "inputs_sha256": "",
+  "labels_sha256": "",
+  "development_inputs_sha256": ""
+}

@@ -281,6 +281,11 @@ def load_pinned_qualification(*, require_comparison: bool = True) -> EvaluationM
                 or report.get("ready_for_new_admission") is not True
             ):
                 raise PilotQualificationError()
+        if require_comparison:
+            from .pilot_policy import check_policy_report, policy_required
+
+            if policy_required():
+                check_policy_report(report, metadata)
         return metadata
     except (OSError, KeyError, TypeError, AttributeError, ValueError, RecursionError):
         raise PilotQualificationError() from None
@@ -310,6 +315,11 @@ def _require_pilot_definition(
     agent = AgentSpec.model_validate(agents.get(str(first.agent_id), {}).get("spec"))
     runtime = RuntimeSpec.model_validate(runtimes.get(str(agent.runtime_id)))
     endpoint = validate_runtime_endpoint(runtime.base_url, runtime.profile)
+    if require_comparison:
+        from .pilot_policy import load_policy, policy_required
+
+        if policy_required():
+            load_policy().check_model(endpoint, qualification)
     if (
         agent.model_name != qualification.model
         or agent.system_prompt != prompt.system
@@ -364,12 +374,28 @@ def pilot_creation_commands():
 
 
 def require_qualified_pilot_run(run) -> tuple[EvaluationMetadata, RuntimeSpec]:
-    if not pilot_creation_commands().filter(run_id=run.pk).exists():
+    binding = (
+        pilot_creation_commands().filter(run_id=run.pk).values_list("payload", flat=True).first()
+    )
+    if not binding:
         raise PilotQualificationError()
+    governed = "pilot_policy_sha256" in binding or "pilot_handoff" in binding
+    if governed:
+        from .pilot_policy import load_policy
+
+        policy = load_policy()
+        if (
+            not settings.TRIAGE_COMMERCIAL_PILOT_ENABLED
+            or binding.get("pilot_policy_sha256") != settings.TRIAGE_COMMERCIAL_PILOT_POLICY_SHA256
+            or binding.get("pilot_handoff") != policy.route()
+            or run.billing_owner_id != policy.owner_id
+        ):
+            raise PilotQualificationError()
+        policy.check_route(run.billing_owner_id)
     spec = WorkflowSpec.model_validate(run.workflow_snapshot)
     OutputSchemaRegistry.resolve_snapshot(spec.nodes[0], run.output_schema_snapshots)
     return _require_pilot_definition(
-        spec, run.agent_snapshots, run.runtime_snapshots, require_comparison=False
+        spec, run.agent_snapshots, run.runtime_snapshots, require_comparison=governed
     )
 
 

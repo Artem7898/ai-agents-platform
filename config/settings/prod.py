@@ -24,3 +24,6 @@ SECURE_HSTS_PRELOAD = False
 if env.TRUST_PROXY_HEADERS:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 SECURE_CONTENT_TYPE_NOSNIFF = True
+
+# Require externally approved scope for new commercial intake in production.
+TRIAGE_COMMERCIAL_PILOT_POLICY_REQUIRED = True

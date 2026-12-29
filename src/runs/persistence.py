@@ -172,6 +172,10 @@ def save_progress(
             if status == RunStatus.FAILED.value and checkpoint.get("error"):
                 payload["error"] = checkpoint["error"]
             _append_locked(run, EventType.STATUS_CHANGED.value, payload, None)
+            if status == RunStatus.COMPLETED.value:
+                from src.triage.handoffs import route_completed_handoff
+
+                route_completed_handoff(run)
         # Recovery skips work already present in the checkpoint. Its timeline
         # must therefore be durable before another worker can read that state.
         if node_event is not None:

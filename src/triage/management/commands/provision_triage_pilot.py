@@ -41,12 +41,18 @@ class Command(BaseCommand):
         if not users.filter(username=options["owner"], is_active=True).exists():
             raise CommandError("An existing active workflow owner is required")
 
+        from src.triage.pilot_policy import load_policy, policy_required
+
         try:
             qualification = load_pinned_qualification()
             prompt = pilot_prompt_by_digest(qualification.prompt_sha256)
             endpoint = validate_runtime_endpoint(options["base_url"], "ollama")
             if urlsplit(endpoint).path != "/v1":
                 raise ValueError("Use the Ollama OpenAI-compatible base URL")
+            if policy_required():
+                policy = load_policy()
+                policy.check_model(endpoint, qualification)
+                policy.check_route(users.get(username=options["owner"]).pk)
             async_to_sync(require_live_ollama_identity)(endpoint, qualification)
             with transaction.atomic():
                 owner = users.select_for_update().get(username=options["owner"], is_active=True)

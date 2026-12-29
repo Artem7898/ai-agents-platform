@@ -66,17 +66,22 @@ The base deployment keeps the pilot off. After reviewing the target provider, va
 
 One possible overlay is shown below. Use it only when the report and the release have been accepted for the deployment.
 
+Production requires a third read-only file for new pilot work. Follow the [controlled deployment drill](../../docs/commercial-pilot.md#controlled-deployment-drill) before enabling intake. Keep the [disabled policy template](pilot-policy.example.json) outside any live mount. Supply the independently verified policy pin, an agreed Ollama endpoint in `LLM_ALLOWED_BASE_URLS` and both report pins to web and worker. Loopback inside a container refers to that container.
+
 ```yaml
 x-approved-pilot: &approved-pilot
   environment:
     TRIAGE_COMMERCIAL_PILOT_ENABLED: "true"
     TRIAGE_COMMERCIAL_PILOT_MODEL: qwen2.5:7b
+    TRIAGE_COMMERCIAL_PILOT_POLICY_FILE: /run/pilot/policy.json
+    TRIAGE_COMMERCIAL_PILOT_POLICY_SHA256: ${PILOT_POLICY_SHA256:?}
     TRIAGE_COMMERCIAL_PILOT_QUALIFICATION_FILE: /run/pilot/qualification.json
     TRIAGE_COMMERCIAL_PILOT_QUALIFICATION_SHA256: ${PILOT_REPORT_SHA256:?}
     TRIAGE_COMMERCIAL_PILOT_BASELINE_FILE: /run/pilot/baseline.json
     TRIAGE_COMMERCIAL_PILOT_BASELINE_SHA256: ${PILOT_BASELINE_SHA256:?}
     TRIAGE_COMMERCIAL_PILOT_THRESHOLDS: ${PILOT_THRESHOLDS_JSON:?}
   volumes:
+    - "${PILOT_POLICY_PATH:?}:/run/pilot/policy.json:ro"
     - "${PILOT_REPORT_PATH:?}:/run/pilot/qualification.json:ro"
     - "${PILOT_BASELINE_PATH:?}:/run/pilot/baseline.json:ro"
 services:
