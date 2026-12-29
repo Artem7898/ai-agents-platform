@@ -19,7 +19,12 @@ from .api import (
     OperationsView,
     ToolsView,
 )
-from .triage import TriageConfirmView, TriageManualReviewView, TriageRunsView
+from .triage import (
+    TriageAcceptHandoffView,
+    TriageConfirmView,
+    TriageManualReviewView,
+    TriageRunsView,
+)
 
 router = DefaultRouter()
 _PERSONAL_PATHS = {
@@ -106,6 +111,11 @@ urlpatterns = [
     path("tools/", ToolsView.as_view(), name="console-tools"),
     path("operations/", OperationsView.as_view(), name="console-operations"),
     path("triage/runs/", TriageRunsView.as_view(), name="console-triage-runs"),
+    path(
+        "triage/runs/<uuid:run_id>/accept-handoff/",
+        TriageAcceptHandoffView.as_view(),
+        name="console-triage-accept-handoff",
+    ),
     path(
         "triage/runs/<uuid:run_id>/confirm/",
         TriageConfirmView.as_view(),

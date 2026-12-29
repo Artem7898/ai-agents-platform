@@ -128,6 +128,10 @@ def validate_review_input(run, user, envelope):
         return
     model = TriageDecisionV2 if version == 2 else ConfirmedCategoryV1
     model.model_validate(value)
+    if version == 2 and value["action"] == "handoff":
+        from .handoffs import check_sender
+
+        check_sender(run, user)
 
 
 def _input_hash(envelope):
@@ -168,7 +172,12 @@ def record_manual_handoff(run, user):
     existing = RunEvent.objects.filter(run=run, event_type=MANUAL_HANDOFF_EVENT).first()
     if existing is not None:
         return existing
-    return _review_event(run, MANUAL_HANDOFF_EVENT, {"actor_id": user.pk, "action": "handoff"})
+    from .handoffs import check_sender, deliver_locked
+
+    route = check_sender(run, user)
+    event = _review_event(run, MANUAL_HANDOFF_EVENT, {"actor_id": user.pk, "action": "handoff"})
+    deliver_locked(run, route)
+    return event
 
 
 def record_review_revocation(run, decision):

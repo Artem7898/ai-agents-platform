@@ -161,12 +161,14 @@ def erase_locked_run_content(run, *, cutoff, operator):
     """Clear content inside a caller-owned transaction holding the run row lock."""
     from src.core.models import ContentErasure
     from src.runs.models import OutboxMessage, RunEvent, WorkflowRun
+    from src.triage.models import TriageHandoff
 
     if not transaction.get_connection().in_atomic_block:
         raise RuntimeError("Run-content erasure requires a transaction")
     if ContentErasure.objects.filter(run=run).exists() or not _safe_to_erase(run, cutoff):
         return False
     ContentErasure.objects.create(run=run, operator=operator, cutoff=cutoff)
+    TriageHandoff.objects.filter(run=run).delete()
     WorkflowRun.objects.filter(pk=run.pk).update(
         input_data={},
         output_data=None,

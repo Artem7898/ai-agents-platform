@@ -4,7 +4,7 @@ import uuid
 
 from django.conf import settings
 from django.core import signing
-from django.core.exceptions import ObjectDoesNotExist
+from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
 from django.db import transaction
 from django.db.models import Case, DateTimeField, Exists, F, OuterRef, Q, Subquery, When
 from django.db.models.functions import Coalesce
@@ -19,7 +19,13 @@ from src.api.drf.viewsets import scope_run_queryset
 from src.runs.models import OutboxMessage, RunEvent, WorkflowRun
 from src.runs.schemas import EventType
 from src.runs.services import enqueue_resume
-from src.saas.access import authorize_run_actor, resolve_workspace, workspace_for_run
+from src.saas.access import (
+    authorize_run_actor,
+    require_workspace_role,
+    resolve_workspace,
+    workspace_for_run,
+)
+from src.triage import handoffs
 from src.triage.access import (
     MANUAL_HANDOFF_EVENT,
     _input_hash,
@@ -27,7 +33,7 @@ from src.triage.access import (
     visible_run_ids,
 )
 from src.triage.models import TriageReceipt, TriageReviewDecision
-from src.triage.qualification import pilot_creation_commands
+from src.triage.qualification import persisted_pilot_commands, pilot_creation_commands
 from src.triage.schemas import CATEGORIES, ConfirmedCategoryV1, TicketClassificationV1
 
 from .api import ConsoleAPIView, ConsoleCommandError, _command, _idempotency
@@ -56,6 +62,35 @@ def _runs(request):
     # Preserve existing unenrolled reviewer inboxes. Shared enrolled runs require
     # explicit workspace selection so omitting a header cannot bypass revocation.
     return queryset.filter(workflow__owner__saas_workspace__isnull=True)
+
+
+def _incoming_runs(request, available):
+    workspace = resolve_workspace(request)
+    query = WorkflowRun.objects.filter(
+        pk__in=available.filter(recipient=request.user).values("run_id")
+    )
+    if workspace is None:
+        return query.filter(workflow__owner__saas_workspace__isnull=True)
+    try:
+        require_workspace_role(workspace, request.user, "review")
+    except PermissionDenied:
+        return query.none()
+    return query.filter(
+        saas_scope__workspace_id=workspace.pk,
+        saas_scope__owner_id=workspace.owner_id,
+        workflow__owner_id=workspace.owner_id,
+    )
+
+
+def _handoff(task, user, *, available):
+    accepted = task.accepted_at is not None
+    return {
+        "status": "accepted" if accepted else "pending" if available else "unavailable",
+        "recipient_id": str(task.recipient_id),
+        "created_at": task.created_at.isoformat(),
+        "accepted_at": task.accepted_at.isoformat() if accepted else None,
+        "can_accept": not accepted and available and user.pk == task.recipient_id,
+    }
 
 
 def _schema_version(run):
@@ -106,7 +141,7 @@ def _page(request, query):
     workspace = resolve_workspace(request)
     workspace_id = str(workspace.pk) if workspace is not None else None
     scope = request.query_params.get("scope", "queue")
-    if scope not in {"queue", "history", "manual"}:
+    if scope not in {"queue", "history", "manual", "handoffs", "accepted", "outgoing"}:
         raise ConsoleCommandError("invalid_scope")
     raw_limit = request.query_params.get("limit", "50")
     if (
@@ -130,6 +165,18 @@ def _page(request, query):
         )
         order = ("inbox_time", "pk")
         comparison = "gt"
+    elif scope in {"handoffs", "outgoing"}:
+        query = query.filter(pilot_handoff__accepted_at__isnull=True).annotate(
+            inbox_time=F("pilot_handoff__created_at")
+        )
+        order = ("inbox_time", "pk")
+        comparison = "gt"
+    elif scope == "accepted":
+        query = query.filter(pilot_handoff__accepted_at__isnull=False).annotate(
+            inbox_time=F("pilot_handoff__accepted_at")
+        )
+        order = ("-inbox_time", "-pk")
+        comparison = "lt"
     elif scope == "manual":
         query = query.filter(
             classification_failure_at__isnull=False, manual_handoff_at__isnull=True
@@ -328,11 +375,40 @@ def _row(run, pending, receipt, actor=None):
 
 class TriageRunsView(ConsoleAPIView):
     def get(self, request):
-        query = _manual_review_state(_runs(request))
+        query = _runs(request)
         enabled = bool(_triage_enabled())
         body = {"enabled": enabled, "categories": list(CATEGORIES), "results": []}
         if not enabled:
             return Response(body)
+        requested_scope = request.query_params.get("scope", "queue")
+        incoming_view = requested_scope in {"handoffs", "accepted"}
+        if settings.TRIAGE_COMMERCIAL_PILOT_ENABLED:
+            available = handoffs.available_handoffs()
+            incoming = _incoming_runs(request, available)
+            outgoing = query.filter(workflow__owner=request.user, pilot_handoff__isnull=False)
+            if incoming.exists():
+                body["handoffs_enabled"] = True
+            if outgoing.filter(pilot_handoff__accepted_at__isnull=True).exists():
+                body["outgoing_enabled"] = True
+            if incoming_view:
+                query = incoming
+            elif requested_scope == "outgoing":
+                query = outgoing
+            else:
+                query = query.annotate(
+                    handoff_to_self=Exists(
+                        persisted_pilot_commands().filter(
+                            run_id=OuterRef("pk"),
+                            payload__pilot_handoff__recipient_id=request.user.pk,
+                        )
+                    )
+                )
+            query = query.select_related("pilot_handoff").annotate(
+                handoff_available=Exists(available.filter(pk=OuterRef("pk")))
+            )
+        elif incoming_view or requested_scope == "outgoing":
+            query = query.none()
+        query = _manual_review_state(query)
         runs, scope, next_cursor = _page(request, query)
         selected = None
         selected_id = request.query_params.get("selected")
@@ -343,7 +419,11 @@ class TriageRunsView(ConsoleAPIView):
                 selected = query.filter(pk=uuid.UUID(selected_id)).first()
             except (ValueError, TypeError, AttributeError):
                 raise ConsoleCommandError("invalid_selected") from None
-        projected_runs = runs + ([selected] if selected is not None else [])
+        # Recipient access is restricted to the handoff projection. Never
+        # expose unprocessed commands, raw errors, actor data or model advice.
+        projected_runs = (
+            [] if incoming_view else runs + ([selected] if selected is not None else [])
+        )
         pending = _pending_approvals(projected_runs)
         actors = _decision_actors(projected_runs)
         receipts = {}
@@ -356,16 +436,23 @@ class TriageRunsView(ConsoleAPIView):
             run_id__in=[run.pk for run in projected_runs], pk=Subquery(first_receipt)
         ):
             receipts.setdefault(receipt.run_id, receipt)
-        body["results"] = [
-            _row(run, pending, receipts.get(run.pk), actors.get(run.pk)) for run in runs
-        ]
+
+        def project(run):
+            row = _row(run, pending, receipts.get(run.pk), actors.get(run.pk))
+            if incoming_view:
+                row["classification"] = None
+            if hasattr(run, "handoff_available") and hasattr(run, "pilot_handoff"):
+                row["handoff"] = _handoff(
+                    run.pilot_handoff, request.user, available=run.handoff_available
+                )
+            elif getattr(run, "handoff_to_self", False):
+                row["handoff_to_self"] = True
+            return row
+
+        body["results"] = [project(run) for run in runs]
         body["scope"] = scope
         body["next_cursor"] = next_cursor
-        body["selected"] = (
-            _row(selected, pending, receipts.get(selected.pk), actors.get(selected.pk))
-            if selected is not None
-            else None
-        )
+        body["selected"] = project(selected) if selected is not None else None
         return Response(body)
 
 
@@ -413,6 +500,8 @@ class TriageManualReviewView(ConsoleAPIView):
             ):
                 raise ConsoleCommandError("command_rejected", 409)
             review = record_manual_handoff(run, request.user)
+        except ValueError:
+            raise ConsoleCommandError("command_rejected", 409) from None
         except ObjectDoesNotExist:
             raise NotFound() from None
         return Response(
@@ -424,4 +513,26 @@ class TriageManualReviewView(ConsoleAPIView):
                     "submitted_at": review.created_at.isoformat(),
                 },
             }
+        )
+
+
+class TriageAcceptHandoffView(ConsoleAPIView):
+    @transaction.atomic
+    def post(self, request, run_id):
+        if request.data != {}:
+            raise ConsoleCommandError("invalid_command", 422)
+        _idempotency(request)  # The run itself is the durable deduplication key.
+        available = handoffs.available_handoffs()
+        run = get_object_or_404(
+            _incoming_runs(request, available).select_for_update(of=("self",)), pk=run_id
+        )
+        workspace = workspace_for_run(run, for_update=True)
+        if workspace is not None:
+            require_workspace_role(workspace, request.user, "review")
+        try:
+            task = handoffs.accept_locked(run, request.user)
+        except ObjectDoesNotExist:
+            raise NotFound() from None
+        return Response(
+            {"run_id": str(run.pk), "handoff": _handoff(task, request.user, available=True)}
         )

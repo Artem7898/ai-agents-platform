@@ -1,8 +1,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, type ApiOptions } from "../lib/api";
-import { I18nProvider } from "../lib/i18n";
+import { api, ApiError, type ApiOptions } from "../lib/api";
+import { I18nProvider, type Locale } from "../lib/i18n";
 import Triage from "./Triage";
 
 vi.mock("../lib/api", async (importOriginal) => ({
@@ -89,10 +89,10 @@ async function change(
   });
 }
 
-async function renderPage() {
+async function renderPage(locale: Locale = "es") {
   await act(async () => {
     root.render(
-      <I18nProvider initialLocale="es">
+      <I18nProvider initialLocale={locale}>
         <Triage />
       </I18nProvider>,
     );
@@ -547,4 +547,268 @@ describe("Spanish request review", () => {
     expect(writes()).toHaveLength(2);
     expect(writes()[1][1]?.headers?.["Idempotency-Key"]).not.toBe(oldKey);
   });
+});
+
+describe("Commercial handoffs", () => {
+  const pending = {
+    ...run,
+    status: "succeeded",
+    schema_version: 2,
+    waiting_for_approval: false,
+    classification: null,
+    confirmation: {
+      approved: false,
+      category: null,
+      action: "handoff",
+      note: "Confirm the invoice reference with support.",
+    },
+    handoff: {
+      status: "pending",
+      recipient_id: "17",
+      created_at: run.created_at,
+      accepted_at: null,
+      can_accept: true,
+    },
+  };
+  const accepted = {
+    ...pending,
+    handoff: {
+      ...pending.handoff,
+      status: "accepted",
+      accepted_at: "2026-11-28T01:00:00Z",
+      can_accept: false,
+    },
+  };
+  const inbox = { enabled: true, categories, handoffs_enabled: true };
+
+  it("keeps a submitted handoff separate from receipt tracking until delivery", async () => {
+    respond(async (_path, options) =>
+      options.method === "POST"
+        ? { run_id: run.id, status: "queued" }
+        : {
+            enabled: true,
+            categories,
+            results: [{ ...run, schema_version: 2 }],
+          },
+    );
+    await renderPage("en");
+    await change(field<HTMLSelectElement>("Operator action"), "handoff");
+    await change(
+      field<HTMLTextAreaElement>("Decision reason"),
+      "Additional details required",
+    );
+    await click("Hand off to a human");
+    expect(writes()[0][1]?.body).toEqual({
+      action: "handoff",
+      category: null,
+      note: "Additional details required",
+      approved: false,
+    });
+    expect(container.textContent).toContain("No external write");
+    expect(container.textContent).not.toContain("Receipt pending");
+    expect(container.textContent).not.toContain("Handoff accepted");
+  });
+
+  it("blocks self-handoffs while preserving other review decisions", async () => {
+    const assigned = { ...run, handoff_to_self: true, schema_version: 2 };
+    respond(async (path) => ({
+      enabled: true,
+      categories,
+      results: [
+        path.includes("scope=manual")
+          ? {
+              ...assigned,
+              status: "failed",
+              classification: null,
+              classification_failure: "invalid_structured_output",
+              waiting_for_approval: false,
+            }
+          : {
+              ...assigned,
+              classification: {
+                ...run.classification,
+                category: null,
+                outcome: "handoff",
+              },
+            },
+      ],
+    }));
+    await renderPage("en");
+    expect(container.textContent).toContain(
+      "A different reviewer must send this handoff.",
+    );
+    expect(container.querySelector('button[type="submit"]')).toBeNull();
+    const action = field<HTMLSelectElement>("Operator action");
+    expect(
+      action.querySelector<HTMLOptionElement>('option[value="handoff"]')
+        ?.disabled,
+    ).toBe(true);
+    await change(action, "reject");
+    expect(button("Reject without saving").disabled).toBe(false);
+    await click("Manual review");
+    expect(button("Send for manual review").disabled).toBe(true);
+    expect(writes()).toHaveLength(0);
+  });
+
+  it("hides the pilot views and actions without explicit grants", async () => {
+    respond(async () => ({ enabled: true, categories, results: [run] }));
+    await renderPage("en");
+    expect(container.textContent).not.toContain("Incoming handoffs");
+    expect(container.textContent).not.toContain("Accepted handoffs");
+    expect(container.textContent).not.toContain("Awaiting acceptance");
+    expect(container.textContent).not.toContain("Accept handoff");
+    expect(writes()).toHaveLength(0);
+  });
+
+  it.each([
+    [
+      "en",
+      "Incoming handoffs",
+      "Accept handoff",
+      "Accepted handoffs",
+      "Accepted at",
+    ],
+    [
+      "es",
+      "Derivaciones recibidas",
+      "Aceptar derivación",
+      "Derivaciones aceptadas",
+      "Fecha de aceptación",
+    ],
+    [
+      "ru",
+      "Переданы мне",
+      "Принять в работу",
+      "Приняты мной",
+      "Время принятия",
+    ],
+  ] as const)(
+    "requires a manual acceptance and keeps the acknowledged ticket accessible in %s",
+    async (locale, incoming, accept, history, acceptedAt) => {
+      let resolve!: () => void;
+      let saved = false;
+      respond(async (path, options) => {
+        if (options.method === "POST") {
+          await new Promise<void>((done) => {
+            resolve = done;
+          });
+          saved = true;
+          return { run_id: run.id, handoff: accepted.handoff };
+        }
+        if (path.includes("scope=accepted"))
+          return { ...inbox, results: saved ? [accepted] : [] };
+        if (path.includes("scope=handoffs"))
+          return {
+            ...inbox,
+            results: saved ? [] : [pending],
+            selected:
+              saved && path.includes("selected=" + run.id) ? accepted : null,
+          };
+        return { ...inbox, results: [] };
+      });
+      await renderPage(locale);
+      await click(incoming);
+      expect(container.textContent).toContain(pending.text);
+      expect(container.textContent).toContain(pending.confirmation.note);
+      expect(container.querySelector(".triage-recommendation-card")).toBeNull();
+      expect(container.querySelector("form")).toBeNull();
+      expect(writes()).toHaveLength(0);
+      await act(async () => {
+        const control = button(accept);
+        control.click();
+        control.click();
+      });
+      expect(writes()).toHaveLength(1);
+      expect(writes()[0][0]).toBe("triage/runs/" + run.id + "/accept-handoff/");
+      expect(writes()[0][1]?.body).toEqual({});
+      expect(container.textContent).not.toContain(acceptedAt);
+      await act(async () => resolve());
+      expect(container.textContent).toContain(acceptedAt);
+      expect(container.textContent).not.toContain(accept);
+      expect(container.querySelectorAll(".triage-run")).toHaveLength(0);
+      await click(history);
+      expect(container.querySelectorAll(".triage-run")).toHaveLength(1);
+      expect(container.textContent).toContain(acceptedAt);
+      expect(container.textContent).not.toContain(accept);
+      expect(container.querySelector(".triage-receipt-card dl")).toBeNull();
+      expect(writes()).toHaveLength(1);
+    },
+  );
+
+  it("keeps owner handoff tracking read-only and rechecks recipients even after the run has finished", async () => {
+    let unavailable = false;
+    respond(async (path) => ({
+      enabled: true,
+      categories,
+      outgoing_enabled: true,
+      results: path.includes("scope=outgoing")
+        ? [
+            {
+              ...pending,
+              handoff: {
+                ...pending.handoff,
+                can_accept: false,
+                status: unavailable ? "unavailable" : "pending",
+              },
+            },
+          ]
+        : [],
+    }));
+    await renderPage("en");
+    await click("Awaiting acceptance");
+    expect(container.textContent).not.toContain("Incoming handoffs");
+    expect(container.textContent).not.toContain("Accept handoff");
+    expect(container.textContent).toContain(
+      "The recipient has not accepted this ticket yet.",
+    );
+    unavailable = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(container.textContent).toContain("Recipient unavailable");
+    expect(container.textContent).toContain(
+      "The recipient cannot access this ticket.",
+    );
+    expect(container.textContent).not.toContain("Accept handoff");
+    expect(writes()).toHaveLength(0);
+  });
+
+  it("never treats a mismatched acknowledgment as acceptance", async () => {
+    respond(async (_path, options) =>
+      options.method === "POST"
+        ? { run_id: "another-run", handoff: accepted.handoff }
+        : { ...inbox, results: [pending] },
+    );
+    await renderPage("en");
+    await click("Accept handoff");
+    expect(container.textContent).toContain("Could not verify acceptance.");
+    expect(container.textContent).not.toContain("Handoff accepted");
+    expect(container.textContent).toContain("No external write");
+    expect(writes()).toHaveLength(1);
+  });
+
+  it.each(["accept", "poll"])(
+    "clears revoked ticket details on %s",
+    async (operation) => {
+      let revoked = false;
+      respond(async () => {
+        if (revoked) throw new ApiError(404, "Not found");
+        return { ...inbox, results: [pending] };
+      });
+      await renderPage("en");
+      await click("Incoming handoffs");
+      expect(container.textContent).toContain(pending.text);
+      revoked = true;
+      if (operation === "accept") await click("Accept handoff");
+      else
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(3000);
+        });
+      expect(container.textContent).not.toContain(pending.text);
+      expect(container.textContent).not.toContain(pending.confirmation.note);
+      expect(container.textContent).not.toContain("Accept handoff");
+      expect(container.textContent).not.toContain("Handoff accepted");
+      expect(writes()).toHaveLength(operation === "accept" ? 1 : 0);
+    },
+  );
 });
