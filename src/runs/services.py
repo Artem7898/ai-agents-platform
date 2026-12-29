@@ -6,6 +6,7 @@ import uuid
 from typing import Any
 
 from asgiref.sync import sync_to_async
+from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
 from django.db import IntegrityError, transaction
 from django.db.models import Max
@@ -75,6 +76,10 @@ def _existing_create(
 ) -> WorkflowRun:
     run = command.run
     _check_visible(run, user)
+    if "pilot_policy_sha256" in command.payload:
+        from src.triage.pilot_policy import pilot_input
+
+        input_data = pilot_input(input_data)
     if str(run.workflow_id) != str(workflow_id) or _json(run.input_data) != _json(input_data):
         raise ValueError("Idempotency-Key was already used for different command data")
     return run
@@ -163,6 +168,17 @@ def create_run_sync(
         from src.triage.qualification import PILOT_REPORT_PAYLOAD_FIELD, require_pilot_workflow
 
         qualification_digest = require_pilot_workflow(spec, snapshots, runtimes)
+        binding: dict[str, Any] = {}
+        if qualification_digest is not None:
+            from src.triage.pilot_policy import load_policy, pilot_input, policy_required
+
+            binding[PILOT_REPORT_PAYLOAD_FIELD] = qualification_digest
+            if policy_required():
+                policy = load_policy()
+                policy.check_route(getattr(workflow, "owner_id"))
+                input_data = pilot_input(input_data)
+                binding["pilot_policy_sha256"] = settings.TRIAGE_COMMERCIAL_PILOT_POLICY_SHA256
+                binding["pilot_handoff"] = policy.route()
         admit_create(getattr(workflow, "owner_id"))
         try:
             # A savepoint lets a concurrent unique-key conflict be resolved without
@@ -183,9 +199,7 @@ def create_run_sync(
                     status=RunStatus.PENDING.value,
                 )
                 record_run_scope(run, user=user, workspace=workspace)
-                payload = {"run_id": str(run.pk)}
-                if qualification_digest is not None:
-                    payload[PILOT_REPORT_PAYLOAD_FIELD] = qualification_digest
+                payload = {"run_id": str(run.pk), **binding}
                 command = OutboxMessage.objects.create(
                     run=run,
                     authorized_by=user,

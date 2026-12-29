@@ -24,6 +24,7 @@ from src.triage.evaluation import (
     read_json,
     write_report,
 )
+from src.triage.pilot_policy import load_policy, policy_required
 from src.triage.prompts import PILOT_PROMPT_REVISIONS, PilotPrompt, get_pilot_prompt
 from src.triage.qualification import (
     PILOT_MODEL,
@@ -66,6 +67,12 @@ async def _collect(
     *,
     timeout: int,
 ) -> list[dict]:
+    controlled = metadata.dataset_kind == "customer_approved" and policy_required()
+    if controlled:
+        policy = load_policy()
+        policy.check_model(endpoint, metadata)
+        if metadata.inputs_sha256 != policy.inputs_sha256:
+            raise ValueError("Inputs do not match approval")
     tickets = [minimize_ticket_input(row.model_dump()) for row in inputs]
     response_format = pilot_response_format()
     predictions = []
@@ -78,6 +85,8 @@ async def _collect(
         for ticket in tickets:
             # Read only model identity metadata; never supply labels to Ollama.
             await require_live_ollama_identity(endpoint, metadata)
+            if controlled:
+                load_policy()  # Recheck expiry and the configured byte pin on every request.
             request = {
                 "model": metadata.model,
                 "stream": False,
@@ -128,7 +137,9 @@ class Command(BaseCommand):
         for name in ("base-url", "model-version", "model-digest", "inputs", "output"):
             parser.add_argument("--" + name, required=True)
         parser.add_argument(
-            "--dataset-kind", choices=["synthetic", "customer_approved"], default="synthetic"
+            "--dataset-kind",
+            choices=["synthetic", "public_engineering", "customer_approved"],
+            default="synthetic",
         )
         parser.add_argument("--prompt-revision", choices=PILOT_PROMPT_REVISIONS, default="legacy")
         parser.add_argument("--timeout", type=int, default=90)
