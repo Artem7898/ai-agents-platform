@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, get_args
 from uuid import UUID
 
-from django.db.models import F
+from django.db.models import F, Q
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from src.runs.executor import evaluate_condition
@@ -36,12 +36,25 @@ _COUNTERS = {"steps", "tool_calls", "budget_tokens", "dispatched_calls"}
 _NUMBERS = {"attempt", "duration_ms", "reserved_tokens", "total_tokens"}
 # The journal can include prompts, tool arguments and complete context snapshots.
 # Project just these individual JSON keys. Never fetch or emit a payload object.
-_KEYS = _NUMBERS | {"invocation_id", "will_retry", "repair_count", "kind", "status"}
+_KEYS = _NUMBERS | {"invocation_id", "will_retry", "repair_count", "kind", "status", "usage_status"}
 _MAX_EVENTS = 100_000
 
 
 def _number(value: object) -> bool:
     return type(value) is int and 0 <= value < 2**63
+
+
+def _confirmed_non_send(row: dict[str, Any], *, dispatched: bool) -> bool:
+    # Automatic recovery can release a pre-dispatch hold without a total key.
+    # Legacy rows may also omit status. Reversing a recorded dispatch requires
+    # the manual review's explicit JSON null, distinguishable from a missing key.
+    if not dispatched:
+        return row.get("status") in (None, "cancelled")
+    return (
+        row.get("status") == "cancelled"
+        and row.get("usage_status") == "reconciled"
+        and row.get("has_total", "total_tokens" in row) is True
+    )
 
 
 class ShadowRule(BaseModel):
@@ -108,6 +121,8 @@ class Observations:
     # Each invocation contributes one estimate or one actual total, including late evidence.
     amounts: dict[UUID, int] = field(default_factory=dict)
     dispatched: set[UUID] = field(default_factory=set)
+    # A released reservation (None) and an actual zero-token result are distinct evidence.
+    settlements: dict[UUID, int | None] = field(default_factory=dict)
 
     def counters(self) -> dict[str, int]:
         return {key: getattr(self, key) for key in _COUNTERS}
@@ -129,18 +144,29 @@ class Observations:
         elif event == "llm.dispatched":
             if key in self.dispatched:
                 raise ValueError("Duplicate dispatch")
+            if key in self.settlements:
+                raise ValueError("Dispatch after settlement")
             self.dispatched.add(key)
             self.dispatched_calls += 1
         elif event in {"llm.finalized", "llm.reconciled"}:
             total = row.get("total_tokens")
+            if key in self.settlements and self.settlements[key] != total:
+                raise ValueError("Conflicting settlement totals")
             if total is None:
-                # Unknown usage after dispatch keeps its hold. A reviewed non-send
-                # or a failure before dispatch returns the estimate.
+                # A dispatched failure may be settled later. Keep the estimate
+                # until the journal actually confirms a total or a non-send.
                 if key in self.dispatched and event == "llm.finalized":
+                    if row.get("usage_status") in ("reported", "reconciled"):
+                        raise ValueError("Missing settlement total")
                     return self.budget_tokens
+                if event == "llm.reconciled" and not _confirmed_non_send(
+                    row, dispatched=key in self.dispatched
+                ):
+                    raise ValueError("Missing reconciliation evidence")
                 total = 0
             if not _number(total):
                 raise ValueError("Invalid total")
+            self.settlements[key] = row.get("total_tokens")
             self.budget_tokens += total - self.amounts[key]
             self.amounts[key] = total
         return self.budget_tokens
@@ -148,7 +174,6 @@ class Observations:
     def advance(self, row: dict[str, Any]) -> tuple[dict[str, Any], dict[Limit, int]]:
         if row["sequence"] != self.sequence + 1 or self.sequence >= _MAX_EVENTS:
             raise ValueError("Incomplete or overlong event history")
-        self.sequence += 1
         event = row["event_type"] if row["event_type"] in _ENUMS["type"] else "other"
         facts: dict[str, Any] = {"type": event}
         if event == "node_enter":
@@ -186,6 +211,7 @@ class Observations:
             projected = self._observe_llm(event, row)
             if event in {"llm.reserved", "llm.quota_denied", "llm.finalized", "llm.reconciled"}:
                 checks["max_tokens"] = projected
+        self.sequence += 1
         facts.update(self.counters())
         return facts, checks
 
@@ -211,6 +237,7 @@ class ShadowStream:
         limits.setdefault("max_output_repairs", 0)
         self.frozen = ExecutionLimits.model_validate(limits, strict=True)
         self.observed = Observations()
+        self._incomplete_page = False
         if after:
             for row in self._events().filter(sequence__lte=after).iterator(chunk_size=500):
                 self.observed.advance(row)
@@ -225,7 +252,12 @@ class ShadowStream:
                 sequence__gt=self.observed.sequence,
             )
             .order_by("sequence")
-            .values("sequence", "event_type", **{k: F(f"payload__{k}") for k in sorted(_KEYS)})
+            .values(
+                "sequence",
+                "event_type",
+                has_total=Q(payload__has_key="total_tokens"),
+                **{k: F(f"payload__{k}") for k in sorted(_KEYS)},
+            )
         )
 
     def compare(
@@ -233,6 +265,8 @@ class ShadowStream:
     ) -> dict[str, Any]:
         if not 1 <= limit <= 1000 or not 0 <= examples <= 20:
             raise ValueError("Invalid page size")
+        if self._incomplete_page:
+            raise ValueError("Restart from the last returned cursor after an incomplete page")
         after = self.observed.sequence
         rows = list(self._events()[: limit + 1])
         if (
@@ -246,6 +280,9 @@ class ShadowStream:
         after_counts = before.copy()
         changed = reason_only = 0
         differences = []
+        # A failed page may have updated counters for an unreported prefix.
+        # Require a restart instead of copying the full ledger on every page.
+        self._incomplete_page = True
         for row in rows[:limit]:
             facts, checks = self.observed.advance(row)
             left = baseline.decide(facts, checks, self.frozen)
@@ -266,6 +303,7 @@ class ShadowStream:
                             "candidate": {"decision": right[0], "reason": right[1]},
                         }
                     )
+        self._incomplete_page = False
         return {
             "run_id": str(self.run_id),
             "after": after,

@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from src.core.models import ContentErasure
 from src.runs.models import OutboxMessage, RunEvent, WorkflowRun
+from src.runs.shadow import ShadowPolicy, ShadowStream
 from src.workflows.models import Workflow
 
 pytestmark = pytest.mark.django_db
@@ -242,3 +243,90 @@ def test_missing_sequence_in_prefix_or_page_stops_replay(run, policy, offset):
     RunEvent.objects.filter(run=run, sequence=3).delete()
     with pytest.raises(CommandError):
         commands(policy, "--run-id", f"{run.pk}:{offset}")
+
+
+def test_match_page_size(run):
+    report = ShadowStream(run.pk).compare(ShadowPolicy(), ShadowPolicy(), limit=6, examples=0)
+    assert report["processed"] == 6 and report["has_more"] is False
+
+
+@pytest.mark.parametrize("start", [0, 1, 6])
+def test_erasure_before_next_page(run, start):
+    stream = ShadowStream(run.pk, start)
+    ContentErasure.objects.create(run=run, cutoff=timezone.now())
+    with pytest.raises(ValueError):
+        stream.compare(ShadowPolicy(), ShadowPolicy(), limit=1, examples=1)
+
+
+@pytest.mark.parametrize("length", [65536, 65537])
+def test_exact_capacity(run, tmp_path, length):
+    path = tmp_path / "candidate.json"
+    path.write_bytes(b"{}" + b" " * (length - 2))
+
+    def execute():
+        call_command(
+            "shadow_policies", "--run-id", str(run.pk), "--candidate", str(path), stdout=StringIO()
+        )
+
+    if length == 65536:
+        execute()
+    else:
+        with pytest.raises(CommandError):
+            execute()
+
+
+def test_run_count_and_output_drain(run, tmp_path, monkeypatch):
+    file = tmp_path / "policy.json"
+    file.write_text("{}")
+    others = [WorkflowRun.objects.create(workflow=run.workflow) for _ in range(16)]
+    args = ["--candidate", str(file), "--run-id", str(run.pk)]
+    for other in others[:-1]:
+        args += ["--run-id", str(other.pk)]
+    with pytest.raises(CommandError):
+        call_command("shadow_policies", *args, "--run-id", str(others[-1].pk), stdout=StringIO())
+
+    class Buffer(StringIO):
+        flushes = 0
+
+        def flush(self):
+            self.flushes += 1
+            super().flush()
+
+    out = Buffer()
+
+    def interrupt(delay):
+        assert len(out.getvalue().splitlines()) == 3 and out.flushes >= 3
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("src.runs.management.commands.shadow_policies.time.sleep", interrupt)
+    call_command("shadow_policies", *args, "--limit", "2", "--follow", stdout=out)
+    for i, row in enumerate(out.getvalue().splitlines()):
+        runs = json.loads(row)["runs"]
+        assert len(runs) == 16 and runs[0]["processed"] == 2 and runs[0]["after"] == i * 2
+        assert all(info["processed"] == 0 for info in runs[1:])
+
+
+def test_explicit_empty_baseline_path_does_not_select_frozen_limits(run, policy):
+    with (
+        CaptureQueriesContext(connection) as queries,
+        pytest.raises(CommandError, match="baseline"),
+    ):
+        commands(policy, "--run-id", str(run.pk), "--baseline", "")
+    assert not queries.captured_queries
+
+
+def test_failed_page_cannot_skip_bad_row(run):
+    run.event_records.filter(sequence=2).update(payload={})
+    policy = ShadowPolicy()
+    stream = ShadowStream(run.pk)
+    with pytest.raises(ValueError):
+        stream.compare(policy, policy, limit=10, examples=10)
+    with pytest.raises(ValueError):
+        ShadowStream(run.pk, 2)
+    # A repaired journal can only be read from the last successfully issued
+    # cursor. Reusing a partial page would lose the first row from the report.
+    run.event_records.filter(sequence=2).update(payload={"kind": "tool_exec"})
+    with pytest.raises(ValueError, match="last returned cursor"):
+        stream.compare(policy, policy, limit=10, examples=10)
+    page = ShadowStream(run.pk).compare(policy, policy, limit=10, examples=10)
+    assert page["processed"] == 6 and page["counters"]["steps"] == 3

@@ -289,20 +289,22 @@ async def test_restart_cannot_reset_persisted_repair_counter(
     provider[0].extend(
         [completion(tool_call("bad_1", {"value": "invalid"})), completion(tool_call("bad_2", {}))]
     )
-    append = persistence.append_event
+    save = persistence.save_progress
 
-    async def crash_after_saved_feedback(run_id, event_type, *args, **kwargs):
-        if event_type == "tool_validation_failed":
+    async def crash_after_saved_feedback(run_id, **kwargs):
+        await save(run_id, **kwargs)
+        event = kwargs.get("node_event")
+        if event and event[0].value == "tool_validation_failed":
             raise ExecutionLeaseLost("Worker stopped after repair checkpoint")
-        return await append(run_id, event_type, *args, **kwargs)
 
-    monkeypatch.setattr(persistence, "append_event", crash_after_saved_feedback)
+    monkeypatch.setattr(persistence, "save_progress", crash_after_saved_feedback)
     with pytest.raises(ExecutionLeaseLost):
         await WorkflowExecutor(run.pk).execute()
     await run.arefresh_from_db()
     assert run.status == "running"
     assert run.checkpoint["node_states"]["ask"]["repairs"] == 1
-    monkeypatch.setattr(persistence, "append_event", append)
+    assert await run.event_records.filter(event_type="tool_validation_failed").acount() == 1
+    monkeypatch.setattr(persistence, "save_progress", save)
     await WorkflowExecutor(run.pk).execute()
     await run.arefresh_from_db()
     assert run.status == "failed" and registry == [] and len(provider[1]) == 2

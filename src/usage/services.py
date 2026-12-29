@@ -9,7 +9,7 @@ from uuid import UUID
 
 from asgiref.sync import sync_to_async
 from django.db import transaction
-from django.db.models import BigIntegerField, Case, F, Max, Q, Sum, Value, When
+from django.db.models import BigIntegerField, Case, F, Max, Q, QuerySet, Sum, Value, When
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
@@ -301,6 +301,60 @@ def budget_tokens_for_run(run_id: UUID) -> int:
     )
 
 
+def _redelivery_blocker(
+    calls: QuerySet[LLMInvocation], execution_token: UUID
+) -> tuple[str, str] | None:
+    """Check one logical round per node, both at recovery and under the admission lock."""
+    previous = calls.filter(dispatched_at__isnull=False).exclude(execution_token=execution_token)
+    # Cancellation after dispatch can leave a hold even on a finished HTTP task.
+    unresolved = (
+        previous.filter(
+            Q(finished_at__isnull=True) | Q(status="cancelled", reservation_active=True)
+        )
+        .values_list("node_id", flat=True)
+        .first()
+    )
+    if unresolved is not None:
+        return unresolved, "llm_dispatch_unresolved"
+
+    # The ledger records usage but no provider response to reconstruct a lost result.
+    settled = (
+        previous.filter(status__in=("failed", "succeeded"))
+        .order_by("-attempt", "node_id")
+        .values_list("node_id", "status", "error_code")
+    )
+    checked = set()
+    for node_id, status, code in settled:
+        if node_id in checked:
+            continue
+        checked.add(node_id)
+        if status == "succeeded":
+            return node_id, "llm_response_not_checkpointed"
+        if not retryable_provider_code(code or ""):
+            return node_id, "llm_permanent_provider_failure"
+    return None
+
+
+@sync_to_async(thread_sensitive=True)
+def interrupted_call_failure(
+    run_id: UUID, execution_token: UUID, rounds: dict[str, int]
+) -> tuple[str, str] | None:
+    """Fence the entire interrupted group before any sibling can start fresh I/O."""
+    if not rounds:
+        return None
+    requested = Q()
+    for node_id, logical_call in rounds.items():
+        requested |= Q(node_id=node_id, logical_call=logical_call)
+    with transaction.atomic():
+        run = WorkflowRun.objects.select_for_update().get(pk=run_id)
+        _assert_lease(run, execution_token)
+        if run.cancel_requested:
+            raise CancellationRequested("The run owner requested cancellation")
+        return _redelivery_blocker(
+            LLMInvocation.objects.filter(requested, run=run), execution_token
+        )
+
+
 @sync_to_async(thread_sensitive=True)
 def reserve(
     context: InvocationContext,
@@ -334,36 +388,13 @@ def reserve(
         from src.runtimes.access import authorize_invocation_runtime
 
         authorize_invocation_runtime(run, context.node_id, runtime_id, model_name)
-        # Shutdown or heartbeat loss can finalize a cancelled HTTP task after
-        # the provider received it. Its active hold still fences successors,
-        # including for older rows without an error code. A confirmed non-send
-        # or settlement clears that hold. Finalized transient failures can retry.
         logical = LLMInvocation.objects.filter(
             run=run, node_id=context.node_id, logical_call=context.logical_call
         )
         if context.execution_token is not None:
-            previous = logical.filter(dispatched_at__isnull=False).exclude(
-                execution_token=context.execution_token
-            )
-            if previous.filter(
-                Q(finished_at__isnull=True) | Q(status="cancelled", reservation_active=True)
-            ).exists():
-                raise ValueError("llm_dispatch_unresolved")
-            # A successor can see a committed HTTP result before the graph checkpoint.
-            # Reuse the transport's retry policy under the same run lock as admission.
-            # The accounting ledger deliberately stores no model response to replay.
-            settled = (
-                previous.filter(status__in=("failed", "succeeded"))
-                .order_by("-attempt")
-                .values_list("status", "error_code")
-                .first()
-            )
-            if settled is not None:
-                status, code = settled
-                if status == "succeeded":
-                    raise ValueError("llm_response_not_checkpointed")
-                if not retryable_provider_code(code or ""):
-                    raise ValueError("llm_permanent_provider_failure")
+            blocker = _redelivery_blocker(logical, context.execution_token)
+            if blocker is not None:
+                raise ValueError(blocker[1])
         checkpoint_usage = run.checkpoint.get("usage", {})
         existing_calls = (
             LLMInvocation.objects.filter(run=run).exclude(status="quota_denied").exists()

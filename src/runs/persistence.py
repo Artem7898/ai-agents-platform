@@ -126,6 +126,18 @@ def save_progress(
             or resumed_node_id not in checkpoint.get("completed", [])
         ):
             raise RunStateConflict("Expected a newly completed human approval")
+        if status == RunStatus.CANCELLED.value and run.checkpoint:
+            # An owner can cancel after the executor has updated its local
+            # checkpoint, but before the corresponding event was committed.
+            # Keep the last durable graph transition and refresh accounting only.
+            checkpoint = {
+                **run.checkpoint,
+                **{
+                    key: checkpoint[key]
+                    for key in ("usage", "elapsed_seconds")
+                    if key in checkpoint
+                },
+            }
         previous = run.status
         run.status = status
         run.checkpoint = copy.deepcopy(checkpoint)

@@ -235,8 +235,14 @@ class ToolRegistry:
                 "tool.execute", record_exception=False, set_status_on_exception=False
             ) as span:
                 span.set_attribute("tool.name", tool_name)
-                async with asyncio.timeout(timeout):
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + timeout
+                async with asyncio.timeout_at(deadline):
                     result = await cls._executors[tool_name](**kwargs)
+                # A callback may swallow cancellation during cleanup or finish
+                # without yielding to the timer. Neither is an on-time result.
+                if loop.time() >= deadline:
+                    raise TimeoutError
                 try:
                     encoded = json.dumps(result, ensure_ascii=False, allow_nan=False).encode()
                 except (TypeError, ValueError) as exc:

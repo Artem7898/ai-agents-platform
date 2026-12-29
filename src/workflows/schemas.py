@@ -122,6 +122,18 @@ def _input_paths(node: WorkflowNodeSpec) -> Iterator[str]:
             pending.extend(value)
 
 
+_RESULT_PREFIXES = {
+    NodeKind.LLM_CALL: "llm_output_",
+    NodeKind.TOOL_EXEC: "tool_result_",
+    NodeKind.HITL_APPROVAL: "hitl_input_",
+}
+
+
+def result_alias(node: WorkflowNodeSpec) -> str | None:
+    prefix = _RESULT_PREFIXES.get(node.kind)
+    return prefix + node.id if prefix is not None else None
+
+
 def _validate_parallel_inputs(
     nodes: list[WorkflowNodeSpec],
     edges: list[WorkflowEdgeSpec],
@@ -129,12 +141,7 @@ def _validate_parallel_inputs(
     bits: dict[str, int],
 ) -> None:
     """A branch cannot read a peer whose completion depends on I/O timing."""
-    prefixes = {
-        NodeKind.LLM_CALL: "llm_output_",
-        NodeKind.TOOL_EXEC: "tool_result_",
-        NodeKind.HITL_APPROVAL: "hitl_input_",
-    }
-    aliases = {prefixes[n.kind] + n.id: n.id for n in nodes if n.kind in prefixes}
+    aliases = {alias: node.id for node in nodes if (alias := result_alias(node)) is not None}
 
     def check(target: str, path: str) -> None:
         first, _, rest = path.partition(".")

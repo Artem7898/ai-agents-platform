@@ -65,3 +65,9 @@ The UTF-8 JSON file may contain up to 64 KiB. Unknown properties, duplicate keys
 | `max_tokens` | A reservation adds its estimate. A rejected reservation is checked without adding a hold. Settlement or reconciliation replaces that invocation's contribution. Unknown usage after dispatch retains the hold |
 
 Limits use the same integer ranges as workflow definitions. Equality is allowed. Counters follow recorded events even after a simulated denial. The tool cannot infer work that a different decision would have prevented or created. A tool entry can precede a failed dispatch, and some agent calls can fail before their event. A token estimate excludes consumption predating the event ledger. Use the [usage ledger](llm-usage.md) for accounting. These projections do not reconstruct authorization, billing windows, wall-clock deadlines or physical parallelism. Human approval and current policy enforcement are unchanged.
+
+## Incomplete evidence
+
+Omit `--baseline` to use the snapshot. An explicitly empty path is an error. After a page fails during comparison, create a new `ShadowStream` from the last successfully returned cursor (zero for the first page). Resolve the reported data issue before continuing.
+
+A repeated settlement must agree with the earlier total. After dispatch, reconciliation requires an actual total or explicit confirmation that nothing was sent. Incomplete or contradictory evidence stops the comparison. For new PostgreSQL writes the worker saves agent tool and validation events in the same transaction as their checkpoint. This cannot reconstruct events omitted from older histories.

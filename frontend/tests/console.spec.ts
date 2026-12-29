@@ -375,6 +375,101 @@ test("workflow builder saves a real graph and rejects a cycle", async ({
   await expect(page.getByRole("alert")).toContainText(/acyclic/i);
 });
 
+test("workflow builder preserves parallel limits and locks read-only controls", async ({
+  page,
+}) => {
+  await signIn(page);
+  await page.goto(url("/console/workflows"));
+  const parallel = page.getByLabel("Max parallel nodes", { exact: true });
+  await expect(parallel.locator("option")).toHaveText([
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+  ]);
+  await page
+    .getByRole("button", { name: "Advanced JSON", exact: true })
+    .click();
+  const editor = page.getByLabel("Advanced workflow JSON", { exact: true });
+  const next = JSON.parse(await editor.inputValue());
+  next.limits.max_steps = 17;
+  next.limits.max_tokens = 2100;
+  await editor.fill(JSON.stringify(next));
+  await expect(parallel).toBeDisabled();
+  await page.getByRole("button", { name: "Apply JSON", exact: true }).click();
+  await parallel.selectOption("8");
+  expect(JSON.parse(await editor.inputValue()).limits).toEqual({
+    ...next.limits,
+    max_parallel_nodes: 8,
+  });
+  for (const [locale, language, label] of [
+    ["Language", "Русский", "Узлов параллельно"],
+    ["Язык", "Español", "Máx. nodos en paralelo"],
+    ["Idioma", "English", "Max parallel nodes"],
+  ]) {
+    await page
+      .getByRole("combobox", { name: locale, exact: true })
+      .selectOption({ label: language });
+    await expect(page.getByLabel(label, { exact: true })).toHaveValue("8");
+  }
+  // Exercise the same editor with a synthetic read-only workspace.
+  await page.route("**/console/api/session/", async (route) => {
+    const response = await route.fetch();
+    const session = await response.json();
+    await route.fulfill({
+      response,
+      json: { ...session, local_saas: { enabled: true } },
+    });
+  });
+  await page.route("**/console/api/workspaces/", (route) =>
+    route.fulfill({
+      json: {
+        results: [
+          {
+            id: "00000000-0000-4000-8000-000000000048",
+            owner_id: 1,
+            role: "operator",
+            name: "Read",
+            active: true,
+            capabilities: ["definitions_view"],
+          },
+        ],
+      },
+    }),
+  );
+  await page.route("**/console/api/workflows/**", (route) =>
+    route.fulfill({
+      json: {
+        count: 1,
+        results: [
+          {
+            name: "Read-only sample",
+            version: 1,
+            id: "00000000-0000-4000-8000-000000000049",
+            owner: 1,
+            ...next,
+          },
+        ],
+      },
+    }),
+  );
+  for (const path of ["agents", "tools", "output-schemas"]) {
+    await page.route("**/console/api/" + path + "/**", (route) =>
+      route.fulfill({ json: { count: 0, results: [] } }),
+    );
+  }
+  await page.reload();
+  await expect(parallel).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "New workflow", exact: true }).first(),
+  ).toBeDisabled();
+  await expect(parallel).toBeDisabled();
+});
+
 test("a new workflow draft survives the initial library selection", async ({
   page,
 }) => {

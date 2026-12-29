@@ -257,19 +257,21 @@ async def test_checkpointed_output_repair_counter_survives_worker_restart(
 ):
     _, run = await run_factory(repairs=1)
     provider[0].extend([completion("not-json"), completion("still-invalid")])
-    append = persistence.append_event
+    save = persistence.save_progress
 
-    async def crash(run_id, event_type, *args, **kwargs):
-        if event_type == "output_validation_failed":
+    async def crash(run_id, **kwargs):
+        await save(run_id, **kwargs)
+        event = kwargs.get("node_event")
+        if event and event[0].value == "output_validation_failed":
             raise ExecutionLeaseLost("Stopped after saving output correction")
-        return await append(run_id, event_type, *args, **kwargs)
 
-    monkeypatch.setattr(persistence, "append_event", crash)
+    monkeypatch.setattr(persistence, "save_progress", crash)
     with pytest.raises(ExecutionLeaseLost):
         await WorkflowExecutor(run.pk).execute()
     await run.arefresh_from_db()
     assert run.checkpoint["node_states"]["review"]["output_repairs"] == 1
-    monkeypatch.setattr(persistence, "append_event", append)
+    assert await run.event_records.filter(event_type="output_validation_failed").acount() == 1
+    monkeypatch.setattr(persistence, "save_progress", save)
     await WorkflowExecutor(run.pk).execute()
     await run.arefresh_from_db()
     assert run.status == "failed" and len(provider[1]) == 2
@@ -282,17 +284,18 @@ async def test_cancellation_after_saved_correction_does_not_dispatch_again(
 ):
     _, run = await run_factory()
     provider[0].append(completion("not-json"))
-    append = persistence.append_event
+    save = persistence.save_progress
 
-    async def cancel(run_id, event_type, *args, **kwargs):
-        event = await append(run_id, event_type, *args, **kwargs)
-        if event_type == "output_validation_failed":
+    async def cancel(run_id, **kwargs):
+        await save(run_id, **kwargs)
+        event = kwargs.get("node_event")
+        if event and event[0].value == "output_validation_failed":
             await WorkflowRun.objects.filter(pk=run_id).aupdate(cancel_requested=True)
-        return event
 
-    monkeypatch.setattr(persistence, "append_event", cancel)
+    monkeypatch.setattr(persistence, "save_progress", cancel)
     await WorkflowExecutor(run.pk).execute()
     await run.arefresh_from_db()
+    assert await run.event_records.filter(event_type="output_validation_failed").acount() == 1
     assert run.status == "cancelled" and len(provider[1]) == 1
     assert run.checkpoint["usage"]["total_tokens"] == 10
 
