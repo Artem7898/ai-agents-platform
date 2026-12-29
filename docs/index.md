@@ -42,6 +42,8 @@ for local setup and API examples.
 - [Schema-first tools](schema-first-tools.md) covers registered tools, validation and bounded repairs.
 - [Structured results](structured-results.md) covers output schemas and persisted results.
 - [LLM usage and quotas](llm-usage.md) covers metering, quotas and reconciliation.
+- [Parallel workflows](parallel-workflows.md) explains bounded fan-out, joins, approval and recovery.
+- [Policy comparison](shadow-policies.md) compares candidate rules and limits against committed workflow events.
 
 ## Accounts and billing
 
