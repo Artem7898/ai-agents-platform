@@ -56,6 +56,12 @@ jobs:
       - run: uv run --frozen --all-extras ruff check .
       - run: uv run --frozen --all-extras python scripts/audit_sql.py src config
       - run: uv run --frozen --all-extras pyright
+      - run: uv run --frozen --all-extras pyright scripts/build_guest_pages.py
+      - name: Build the checked-out guest site for Chromium tests
+        run: |
+          site="$RUNNER_TEMP/guest-pages/ai-agents-platform"
+          uv run --frozen --all-extras python scripts/build_guest_pages.py --revision "$GITHUB_SHA" --output "$site"
+          echo "GUEST_PAGES_DIR=$site" >> "$GITHUB_ENV"
       - run: uv run --frozen --all-extras python manage.py check
       - run: uv run --frozen --all-extras python manage.py makemigrations --check --dry-run
       - run: mkdir -p demo-evidence

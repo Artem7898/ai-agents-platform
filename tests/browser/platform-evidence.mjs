@@ -3,18 +3,25 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { chromium } from "../../frontend/node_modules/playwright/index.mjs";
 
-const origin = process.argv[2];
+import {
+  checkCopy,
+  checkDetails,
+  checkLostResponse,
+  exportData,
+  navigate,
+} from "./platform-report-helpers.mjs";
+
+const [, , origin, output, mode] = process.argv;
+const sha = process.argv[5] || null;
+const expectedBuild = {
+  git_sha: sha,
+  source: sha ? "server_timing" : "unavailable",
+};
 const url = origin + "/sandbox/platform/";
 const browser = await chromium.launch({
   executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
   args: ["--no-sandbox", "--disable-dev-shm-usage"],
 });
-
-async function navigate(page, name) {
-  const link = page.locator(`[data-page="${name}"]`).first();
-  if (!(await link.isVisible())) await page.locator("#menu").click();
-  await link.click();
-}
 
 async function checkSummary(page) {
   const summary = page.locator("#failure-summary");
@@ -86,9 +93,11 @@ async function checkFixtures(page) {
       id,
     );
     if (id === "empty") {
-      await page.locator("#copy-scenario").click();
-      sharedUrl = await page.evaluate(() => navigator.clipboard.readText());
-      assert.equal(sharedUrl, url + "#scenario=empty&lang=en");
+      sharedUrl = await checkCopy(
+        page,
+        "#copy-scenario",
+        url + "#scenario=empty&lang=en",
+      );
     }
     // Inspecting a fixture cannot dispatch a real or simulated action.
     assert.equal(await page.locator("#dispatch-count").innerText(), "0");
@@ -113,14 +122,6 @@ async function checkPrivacy(page) {
     await page.evaluate(() => JSON.stringify(localStorage)),
     sensitive,
   );
-}
-
-async function exportData(page) {
-  const [download] = await Promise.all([
-    page.waitForEvent("download"),
-    page.locator("#export").click(),
-  ]);
-  return readFileSync(await download.path(), "utf8");
 }
 
 async function checkRedaction(page) {
@@ -204,11 +205,14 @@ async function checkReport(page) {
   assert.ok(text.includes(process.env.APP_RELEASE_SHA));
   assert.doesNotMatch(text, sensitive);
   assert.ok(!text.includes(operatorNote));
-  await page.locator("#copy-report").click();
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), text);
+  assert.equal(
+    text.split("\n")[0],
+    "AgentOps · Simulated · Lost response (missing)",
+  );
+  await checkCopy(page, "#copy-report", text);
 }
 
-try {
+async function guestPage() {
   const context = await browser.newContext({
     viewport: { width: 1366, height: 768 },
   });
@@ -237,6 +241,52 @@ try {
       await route.abort();
     }
   });
+  return { page, errors };
+}
+
+async function checkDjangoRelease(page) {
+  const response = await page.goto(url + "#scenario=missing&lang=en");
+  const template = new URL(
+    "../../src/console/templates/sandbox/platform.html",
+    import.meta.url,
+  );
+  assert.deepEqual(await response.body(), readFileSync(template));
+  const published = sha && process.env.SANDBOX_PUBLIC_REVISION === "1";
+  const timing = await page.evaluate(() =>
+    performance
+      .getEntriesByType("navigation")[0]
+      .serverTiming.filter((entry) =>
+        ["git_sha", "published_sha"].includes(entry.name),
+      )
+      .map((entry) => [entry.name, entry.description]),
+  );
+  assert.deepEqual(timing, [
+    ...(sha ? [["git_sha", sha]] : []),
+    ...(published ? [["published_sha", sha]] : []),
+  ]);
+  await checkDetails(page, expectedBuild, process.env.APP_DEPLOYED_AT);
+  for (const scope of ["#build-sha", "#technical-details"]) {
+    const links = await page
+      .locator(scope + " a")
+      .evaluateAll((items) => items.map((a) => a.href));
+    assert.deepEqual(
+      links,
+      published
+        ? ["https://github.com/Artem7898/ai-agents-platform/commit/" + sha]
+        : [],
+    );
+  }
+  await page.locator("#run-notification").click();
+  const report = JSON.parse(await exportData(page));
+  assert.deepEqual(report.build, expectedBuild);
+  assert.equal(report.recovery.timeline[0].git_sha, sha);
+  await navigate(page, "report");
+  const text = await page.locator("#report-text").inputValue();
+  assert.equal(text.split("\n")[2], "Git SHA " + (sha || "Unavailable"));
+  await checkCopy(page, "#copy-report", text);
+}
+
+async function checkEvidence(page) {
   await page.goto(url);
   assert.equal(
     await page.locator("#build-sha").textContent(),
@@ -267,7 +317,11 @@ try {
   assert.equal(await page.locator("#dispatch-count").innerText(), "0");
   await page.locator("#run-notification").click();
   await page.locator("#lose-response").click();
-  const { recovery } = JSON.parse(await exportData(page));
+  const { build, recovery } = JSON.parse(await exportData(page));
+  assert.deepEqual(build, expectedBuild);
+  assert.equal(recovery.scenario, "empty");
+  assert.equal(recovery.scenario_locale, "en");
+  assert.equal(recovery.scenario_label, "Empty response body");
   assert.equal(recovery.http_status, null);
   assert.equal(recovery.sample_response.http_status, 204);
   assert.equal(recovery.sample_response.body_bytes, 0);
@@ -276,6 +330,20 @@ try {
   for (const event of recovery.timeline) {
     assert.equal(event.git_sha, process.env.APP_RELEASE_SHA);
     assert.ok(Number.isFinite(Date.parse(event.observed_at)));
+  }
+}
+
+try {
+  const { page, errors } = await guestPage();
+  if (mode === "metadata") {
+    await checkDjangoRelease(page);
+  } else {
+    await checkEvidence(page);
+    await page.context().close();
+    const fresh = await guestPage();
+    await fresh.page.goto(url + "#scenario=missing&lang=en");
+    await checkLostResponse(fresh.page, expectedBuild, output);
+    assert.deepEqual(fresh.errors, []);
   }
   assert.deepEqual(errors, []);
 } finally {

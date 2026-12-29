@@ -4,6 +4,13 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { chromium } from "../../frontend/node_modules/playwright/index.mjs";
 
+import { exportData, navigate } from "./platform-report-helpers.mjs";
+
+const release = process.env.APP_RELEASE_SHA || "";
+const expectedBuild = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(release)
+  ? { git_sha: release.toLowerCase(), source: "server_timing" }
+  : { git_sha: null, source: "unavailable" };
+
 const [, , origin, output] = process.argv;
 const url = origin + "/sandbox/platform/";
 const file = new URL(
@@ -43,12 +50,6 @@ async function dashboard(page) {
   return Number(await page.locator("#receipt-count").innerText());
 }
 
-async function navigate(page, name) {
-  const link = page.locator(`[data-page="${name}"]:visible`).first();
-  if (!(await link.isVisible())) await page.locator("#menu").click();
-  await link.click();
-}
-
 async function review(page, ticket) {
   await page.locator("#new-run").click();
   const selection = page.locator("#case-id");
@@ -69,16 +70,13 @@ async function fitsViewport(page) {
 }
 
 async function downloadReport(page) {
-  const [download] = await Promise.all([
-    page.waitForEvent("download"),
-    page.locator("#export").click(),
-  ]);
-  return JSON.parse(readFileSync(await download.path(), "utf8"));
+  return JSON.parse(await exportData(page));
 }
 
 async function checkExport(page, firstReceipt, note) {
   const report = await downloadReport(page);
   assert.equal(report.synthetic, true);
+  assert.deepEqual(report.build, expectedBuild);
   assert.ok(!Object.hasOwn(report, "recovery"));
   assert.deepEqual(
     report.results.map((r) => [
@@ -121,7 +119,14 @@ async function checkBlockedExport(page, results) {
   assert.equal(await page.locator("#check-retry, #lose-response").count(), 0);
   const report = await downloadReport(page);
   assert.equal(report.synthetic, true);
+  assert.deepEqual(report.build, expectedBuild);
   assert.deepEqual(report.results, results);
+  assert.equal(report.recovery.scenario, "missing");
+  assert.equal(report.recovery.scenario_label, "Потеря ответа");
+  assert.equal(report.recovery.scenario_locale, "ru");
+  assert.equal(report.recovery.source, "browser_simulation");
+  assert.equal(report.recovery.trust_level, "SIMULATED");
+  assert.equal(report.recovery.http_status, null);
   assert.equal(report.recovery.policy, "strict");
   assert.equal(report.recovery.retry_blocked, true);
   assert.equal(report.recovery.dispatch_attempts, 1);
@@ -133,6 +138,10 @@ async function checkBlockedExport(page, results) {
   ]);
   assert.deepEqual(
     await page.locator("#recovery-history code").allTextContents(),
+    report.recovery.events,
+  );
+  assert.deepEqual(
+    report.recovery.timeline.map((event) => event.code),
     report.recovery.events,
   );
   // Downloading again, including via Runs, must never advance the exercise.
@@ -276,7 +285,11 @@ try {
   await navigate(page, "recovery");
   await page.locator("#again").click();
   await navigate(page, "runs");
-  assert.deepEqual(await downloadReport(page), { synthetic: true, results });
+  assert.deepEqual(await downloadReport(page), {
+    synthetic: true,
+    build: expectedBuild,
+    results,
+  });
   await navigate(page, "dashboard");
   await page.locator("#reset-demo").click();
   await page.locator("#confirm-reset").click();
