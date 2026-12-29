@@ -35,6 +35,14 @@ In a parallel graph, templates, condition nodes and edge predicates can read ano
 - A retryable branch lets its peers finish. Recovery skips checkpointed results. A terminal failure cancels remaining local work in the group and prevents downstream execution. Cancelling a task cannot undo a remote request. Reconcile unknown outcomes before retrying.
 - To disable concurrency for new runs, set the limit to 1. Before rolling back worker software, finish or safely cancel active parallel runs and remove non-default limits from saved definitions. Older workers reject unknown fields. No database migration is required.
 
+### Handling interruptions
+
+When a tool or model reports a terminal failure, queued branches stop before starting another call. The first failure remains visible. Late results cannot turn a timeout into a success. Before resuming a parallel group, the worker checks unfinished model requests against the usage ledger. A permanent refusal, an unresolved dispatch or a successful response missing from the checkpoint blocks new requests. A transient error such as HTTP 503 remains eligible for retry.
+
+During parallel execution the worker reserves the entire validated list of tool calls in a model response before starting its first call. The same call keys retain their slots across recovery. If the group stops early, unused slots may remain reserved. Reservations do not prove that an external operation ran. Cancellation preserves the last committed graph transition.
+
+Use `input.tool_result_lookup` to read an input field named `tool_result_lookup`. The short name belongs to the result of node `lookup` and stays absent when that node is skipped. The same rule applies to model and approval results, including restored workflows. Check older templates for such collisions before upgrading.
+
 ## Verify locally
 
 In a test environment with PostgreSQL and the project dependencies, run the following checks. They use synthetic providers and synchronization barriers to verify concurrent requests, a single join, retry, cancellation and recovery.
