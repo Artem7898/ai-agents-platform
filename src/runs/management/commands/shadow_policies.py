@@ -51,7 +51,9 @@ class Command(BaseCommand):
         if not 1 <= len(options["run_id"]) <= 16 or not 1 <= options["poll_seconds"] <= 60:
             raise CommandError("Select 1–16 distinct runs and a poll interval of 1–60 seconds")
         baseline = (
-            _policy(options["baseline"], "baseline") if options["baseline"] else ShadowPolicy()
+            _policy(options["baseline"], "baseline")
+            if options["baseline"] is not None
+            else ShadowPolicy()
         )
         candidate = _policy(options["candidate"], "candidate")
         try:
