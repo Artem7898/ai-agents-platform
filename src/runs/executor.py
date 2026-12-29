@@ -44,6 +44,7 @@ from src.workflows.schemas import (
     WorkflowEdgeSpec,
     WorkflowNodeSpec,
     WorkflowSpec,
+    result_alias,
 )
 
 log = structlog.get_logger()
@@ -175,6 +176,7 @@ class WorkflowExecutor:
         self._timer = time.monotonic()
         self._elapsed_base = 0.0
         self._batch: NodeBatch | None = None
+        self._deadline: float | None = None
 
     async def execute(self) -> None:
         self.run = await self.persistence.load_run(self.run_id)
@@ -303,6 +305,12 @@ class WorkflowExecutor:
         ):
             raise WorkflowExecutionError("Run token budget exceeded")
         self.context = self.checkpoint.context
+        # A matching user field is always accessible through input.<field>.
+        # Short names are reserved for actual outputs, also on legacy checkpoints.
+        for node in self.workflow.nodes:
+            alias = result_alias(node)
+            if alias is not None and node.id not in completed:
+                self.context.pop(alias, None)
         self._elapsed_base = self.checkpoint.elapsed_seconds
         self._timer = time.monotonic()
 
@@ -311,8 +319,9 @@ class WorkflowExecutor:
         remaining = self.workflow.limits.max_duration_seconds - self._elapsed_base
         if remaining <= 0:
             raise WorkflowExecutionError("Run time budget exceeded")
+        self._deadline = asyncio.get_running_loop().time() + remaining
         try:
-            async with asyncio.timeout(remaining):
+            async with asyncio.timeout_at(self._deadline):
                 await self._authorize_execution()
                 await self._persist(RunStatus.RUNNING)
                 if (
@@ -331,10 +340,18 @@ class WorkflowExecutor:
             return
         from src.usage.services import interrupted_call_failure
 
+        assert self.workflow is not None
         rounds = {}
         for node in unfinished:
             state = self.checkpoint.node_states[node.id]
             if node.kind == NodeKind.LLM_CALL and not state.get("done"):
+                # Validation advances the round even when no repair was granted.
+                # In that case there is no later ledger row to block redelivery.
+                if (
+                    node.output_schema is not None
+                    and state.get("output_rounds", 0) > self.workflow.limits.max_output_repairs
+                ):
+                    raise WorkflowNodeFailure(node.id, "Structured output repair budget exhausted")
                 key = "output_rounds" if node.output_schema is not None else "rounds"
                 rounds[node.id] = state.get(key, 0)
         if rounds:
@@ -419,7 +436,12 @@ class WorkflowExecutor:
         self, request: Awaitable[T], tokens: int = 0, *, tool_name: str | None = None
     ) -> T:
         if self._batch is None:
-            return await request
+            result = await request
+            # A single ready node also uses this path in parallel workflows.
+            # A provider may return normally after swallowing cancellation.
+            if self._deadline is not None and asyncio.get_running_loop().time() >= self._deadline:
+                raise WorkflowExecutionError("Run time budget exceeded")
+            return result
 
         def recoverable(error: Exception) -> bool:
             # Keep repair and outbox handoff on the normal checkpoint path.
@@ -577,7 +599,9 @@ class WorkflowExecutor:
                     state["history"].pop()
                     await self._repair_tool_response(node, state, error.feedback, error.issues)
                     continue
-                self._preflight_tool_budget(node, pending)
+                if self._admit_tool_batch(node, pending):
+                    # An older checkpoint may have reserved only the first call.
+                    await self._persist(RunStatus.RUNNING)
             for index in range(state["next_call"], len(state["pending_calls"])):
                 call = state["pending_calls"][index]
                 await self._reserve_tool_call(f"{node.id}:{call['id']}")
@@ -594,8 +618,7 @@ class WorkflowExecutor:
                     ).model_dump(mode="json")
                 )
                 state["next_call"] = index + 1
-                await self._persist(RunStatus.RUNNING)
-                await self._event(
+                await self._persist_event(
                     EventType.TOOL_CALL,
                     {"node_id": node.id, "tool": call["name"], "tool_call_id": call["id"]},
                 )
@@ -663,7 +686,7 @@ class WorkflowExecutor:
             except ToolArgumentsValidationError as error:
                 await self._repair_tool_response(node, state, error.feedback, error.issues)
                 continue
-            self._preflight_tool_budget(node, response.tool_calls)
+            self._admit_tool_batch(node, response.tool_calls)
             state["history"].append(response.as_message().model_dump(mode="json"))
             state["pending_calls"] = [call.model_dump(mode="json") for call in response.tool_calls]
             state["next_call"] = 0
@@ -798,8 +821,7 @@ class WorkflowExecutor:
                 ).model_dump(mode="json")
             )
         # Persist the granted correction before any further billable request.
-        await self._persist(RunStatus.RUNNING)
-        await self._event(
+        await self._persist_event(
             EventType.OUTPUT_VALIDATION_FAILED,
             {
                 "node_id": node.id,
@@ -836,13 +858,20 @@ class WorkflowExecutor:
             + int(reported_tokens is None and response.accounted_tokens is None)
         )
 
-    def _preflight_tool_budget(self, node: WorkflowNodeSpec, calls: list[ToolCall]) -> None:
+    def _admit_tool_batch(self, node: WorkflowNodeSpec, calls: list[ToolCall]) -> bool:
+        """Reserve a validated response as a unit while we own the checkpoint writer."""
         assert self.workflow is not None
-        needed = sum(
-            f"{node.id}:{call.id}" not in self.checkpoint.reserved_tool_calls for call in calls
-        )
-        if self.checkpoint.tool_calls + needed > self.workflow.limits.max_tool_calls:
+        reserved = set(self.checkpoint.reserved_tool_calls)
+        keys = [f"{node.id}:{call.id}" for call in calls]
+        needed = [key for key in keys if key not in reserved]
+        if self.checkpoint.tool_calls + len(needed) > self.workflow.limits.max_tool_calls:
             raise WorkflowExecutionError("Run tool-call budget exceeded")
+        if self._batch is None or not needed:
+            # Sequential execution retains its original per-call checkpoints.
+            return False
+        self.checkpoint.tool_calls += len(needed)
+        self.checkpoint.reserved_tool_calls.extend(needed)
+        return True
 
     async def _repair_tool_response(
         self,
@@ -881,8 +910,7 @@ class WorkflowExecutor:
                 node.id, "Tool argument repair budget exhausted", tool_validation_failure=validation
             )
         # Save the correction and its counter before another billable request.
-        await self._persist(RunStatus.RUNNING)
-        await self._event(EventType.TOOL_VALIDATION_FAILED, validation)
+        await self._persist_event(EventType.TOOL_VALIDATION_FAILED, validation)
 
     def _tool_context(self, node_id: str, call_id: str) -> ToolExecutionContext:
         return ToolExecutionContext(
@@ -1119,11 +1147,15 @@ class WorkflowExecutor:
         self.run.status = status.value
 
     async def _persist_node(self, node: WorkflowNodeSpec, kind: EventType) -> None:
-        from src.runs import persistence
-
         payload = {"node_id": node.id}
         if kind == EventType.NODE_ENTER:
             payload["kind"] = node.kind.value
+        await self._persist_event(kind, payload)
+
+    async def _persist_event(self, kind: EventType, payload: dict[str, Any]) -> None:
+        """Recovery skips checkpointed work, so commit its evidence with the state."""
+        from src.runs import persistence
+
         if self.persistence is persistence:
             await self._refresh_usage()
             await persistence.save_progress(

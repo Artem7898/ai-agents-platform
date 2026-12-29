@@ -8,6 +8,7 @@ import pytest
 from src.agents.llm_service import LLMResponse, TokenUsage
 from src.agents.schemas import AgentSpec, ToolCall
 from src.runs import executor as scheduler
+from src.runs.parallel import NodeBatch
 from tests.unit.test_parallel_graph import executor, parallel
 from tests.unit.test_workflow_engine import TOOL_ID, MemoryPersistence, Tools, tool
 
@@ -124,3 +125,35 @@ async def test_tool_timeout_duration_excludes_waiting_for_a_peer_checkpoint(monk
     (failure,) = [e["payload"] for e in memory.events if e["type"] == "node_failed"]
     assert (failure["node_id"], failure["error_code"]) == ("slow", "tool_timeout")
     assert failure["duration_ms"] == 125
+
+
+async def test_terminal_error_does_not_cancel_an_in_progress_settlement_twice():
+    batch = NodeBatch()
+    settling = asyncio.Event()
+    release = asyncio.Event()
+    settled = []
+
+    async def request():
+        task = asyncio.current_task()
+        assert task
+        task.cancel()
+        try:
+            await asyncio.sleep(0)
+        except asyncio.CancelledError:
+            settling.set()
+            await release.wait()
+            settled.append(True)
+            raise
+
+    async def branch(node):
+        if node.id == "first":
+            await batch.dispatch(request(), 0)
+            return
+        await settling.wait()
+        release.set()
+        raise ValueError("terminal")
+
+    nodes = parallel([tool("first"), tool("second")]).nodes
+    with pytest.raises(ValueError, match="terminal"):
+        await asyncio.wait_for(batch.run(nodes, branch), 3)
+    assert settled == [True]

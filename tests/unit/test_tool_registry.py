@@ -115,6 +115,31 @@ async def test_tool_deadline_cancels_an_unfinished_coroutine():
     assert cancelled.is_set()
 
 
+@pytest.mark.parametrize("swallow_cancellation", [True, False])
+async def test_late_return_cannot_override_the_tool_deadline(monkeypatch, swallow_cancellation):
+    loop = asyncio.get_running_loop()
+    returned = []
+
+    @ToolRegistry.register(description="Return a late synthetic result")
+    async def late() -> str:
+        if swallow_cancellation:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                pass
+        else:
+            # Simulate work that finishes after its deadline without yielding.
+            later = loop.time() + 1
+            monkeypatch.setattr(loop, "time", lambda: later)
+        returned.append("late")
+        return "late"
+
+    spec = ToolRegistry.get_specs()[0]
+    with pytest.raises(TimeoutError):
+        await ToolRegistry.execute("late", {}, allowed_tool_ids=[spec.id], timeout=0.01)
+    assert returned == ["late"]
+
+
 async def test_idempotency_keys_are_isolated_between_concurrent_calls():
     from src.agents.tool_registry import current_tool_idempotency_key
 

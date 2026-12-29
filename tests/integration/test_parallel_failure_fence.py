@@ -4,9 +4,11 @@ import asyncio
 
 import pytest
 
+from src.agents.llm_service import LLMResponse, LLMService, TokenUsage, ToolResponseValidationError
 from src.agents.tool_registry import ToolRegistry
 from src.runs import persistence
 from src.runs.services import create_run
+from src.usage.transport import ProviderTransportError
 from tests.integration import test_outbox_transport_retry as fixtures
 from tests.integration.test_outbox_transport_retry import work
 
@@ -133,3 +135,41 @@ async def test_record_first_tool_timeout_if_peer_budget_is_exhausted(
         errors,
         run.checkpoint["error"],
     )
+
+
+@pytest.mark.parametrize("outcome", ["http_422", "http_503", "repair"])
+async def test_immediate_provider_failure_only_fences_terminal_responses(
+    owner, agent_factory, workflow_factory, http, monkeypatch, outcome
+):
+    agent = await agent_factory(owner=owner, model_name="model")
+    flow = await workflow_factory(
+        owner=owner,
+        nodes=[{"id": k, "kind": "llm_call", "agent_id": str(agent.pk)} for k in ("first", "peer")],
+        edges=[],
+        limits={"max_parallel_nodes": 2, "max_tool_repairs": 1},
+    )
+    run = await create_run(flow.pk, {"prompt": "synthetic"}, owner)
+    calls = []
+
+    async def generate(self, invocation_context, **kwargs):
+        calls.append(invocation_context.node_id)
+        if len(calls) == 1:
+            if outcome != "repair":
+                raise ProviderTransportError(outcome, 0, 0)
+            raise ToolResponseValidationError(
+                usage=TokenUsage(total_tokens=1), accounted_tokens=1, unknown_calls=0
+            )
+        return LLMResponse(content="ok")
+
+    monkeypatch.setattr(LLMService, "generate_with_tools", generate)
+    command = await work(run)
+    if outcome == "http_422":
+        assert run.status == "failed" and "http_422" in run.checkpoint["error"]
+        assert calls == ["first"]
+    elif outcome == "http_503":
+        assert command.status == "pending" and run.checkpoint["completed"] == ["peer"]
+        assert calls == ["first", "peer"]
+    else:
+        assert run.status == "completed"
+        assert run.checkpoint["node_states"]["first"]["repairs"] == 1
+        assert calls == ["first", "peer", "first"]
