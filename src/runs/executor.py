@@ -326,12 +326,29 @@ class WorkflowExecutor:
         except TimeoutError as error:
             raise WorkflowExecutionError("Run time budget exceeded") from error
 
+    async def _check_interrupted_calls(self, unfinished: list[WorkflowNodeSpec]) -> None:
+        if not self._metered or self.execution_token is None:
+            return
+        from src.usage.services import interrupted_call_failure
+
+        rounds = {}
+        for node in unfinished:
+            state = self.checkpoint.node_states[node.id]
+            if node.kind == NodeKind.LLM_CALL and not state.get("done"):
+                key = "output_rounds" if node.output_schema is not None else "rounds"
+                rounds[node.id] = state.get(key, 0)
+        if rounds:
+            blocker = await interrupted_call_failure(self.run_id, self.execution_token, rounds)
+            if blocker is not None:
+                raise WorkflowNodeFailure(*blocker)
+
     async def _drive(self) -> None:
         assert self.workflow is not None
         incoming: dict[str, list[WorkflowEdgeSpec]] = {node.id: [] for node in self.workflow.nodes}
         for edge in self.workflow.edges:
             incoming[edge.target].append(edge)
         limit = self.workflow.limits.max_parallel_nodes
+        recovering = limit > 1 and bool(self.checkpoint.node_states)
         while True:
             ready = []
             terminal = set(self.checkpoint.completed) | set(self.checkpoint.skipped)
@@ -346,6 +363,18 @@ class WorkflowExecutor:
                     # Preserve the original in-pass traversal for old snapshots.
                     await self._visit(node, predecessors)
                     terminal = set(self.checkpoint.completed) | set(self.checkpoint.skipped)
+            if recovering:
+                # NODE_ENTER is durable before dispatch. Check every interrupted
+                # call before a completed peer's children can start fresh I/O.
+                recovering = False
+                interrupted = [
+                    node
+                    for node in ready
+                    if self.checkpoint.node_states.get(node.id, {}).get("entered")
+                ]
+                if interrupted:
+                    await self._check_interrupted_calls(interrupted)
+                    ready = interrupted
             if not ready:
                 break
             if limit > 1:
@@ -386,11 +415,35 @@ class WorkflowExecutor:
         finally:
             self._batch = None
 
-    async def _dispatch[T](self, request: Awaitable[T], tokens: int = 0) -> T:
+    async def _dispatch[T](
+        self, request: Awaitable[T], tokens: int = 0, *, tool_name: str | None = None
+    ) -> T:
         if self._batch is None:
             return await request
+
+        def recoverable(error: Exception) -> bool:
+            # Keep repair and outbox handoff on the normal checkpoint path.
+            if tool_name is None and isinstance(
+                error,
+                (
+                    ToolResponseValidationError,
+                    StructuredOutputValidationError,
+                    RetryableExecutionError,
+                ),
+            ):
+                return True
+            if not self._metered or self.execution_token is None:
+                return False
+            if tool_name is None:
+                return isinstance(error, ProviderTransportError) and error.retryable
+            return tool_name == "search_knowledge_base" and isinstance(
+                error, KnowledgeTransportError
+            )
+
         # PostgreSQL already reserves actual estimates under the run lock.
-        return await self._batch.dispatch(request, 0 if self._metered else tokens)
+        return await self._batch.dispatch(
+            request, 0 if self._metered else tokens, recoverable=recoverable
+        )
 
     def _remaining_tokens(self) -> int:
         assert self.workflow is not None
@@ -904,7 +957,7 @@ class WorkflowExecutor:
                     raise WorkflowToolTimeout(node_id, tool_name, duration_ms) from None
 
             try:
-                return await self._dispatch(invoke())
+                return await self._dispatch(invoke(), tool_name=tool_name)
             except (DatabaseError, ConnectionError):
                 # A tool may already have sent a write before losing its own
                 # receipt. Keep checkpoint/authorization errors outside this

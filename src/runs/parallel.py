@@ -1,6 +1,7 @@
 """One bounded set of ready nodes within a single run lease."""
 
 import asyncio
+import inspect
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -19,7 +20,7 @@ class NodeBatch:
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
         self._writer: asyncio.Task[Any] | None = None
-        self._stopped = False
+        self._failing: asyncio.Task[Any] | None = None
         self.held_tokens = 0
 
     async def _acquire(self) -> None:
@@ -27,7 +28,9 @@ class NodeBatch:
         task = asyncio.current_task()
         # A tool can catch CancelledError during cleanup and return normally.
         # Never let that response authorize a new call after a peer failed.
-        if self._stopped or (task is not None and task.cancelling()):
+        if (self._failing is not None and self._failing is not task) or (
+            task is not None and task.cancelling()
+        ):
             self._lock.release()
             raise asyncio.CancelledError
         self._writer = task
@@ -36,11 +39,31 @@ class NodeBatch:
         self._writer = None
         self._lock.release()
 
-    async def dispatch[T](self, request: Awaitable[T], tokens: int) -> T:
+    async def dispatch[T](
+        self,
+        request: Awaitable[T],
+        tokens: int,
+        *,
+        recoverable: Callable[[Exception], bool] | None = None,
+    ) -> T:
+        # A peer can fail during the writer's checkpoint or authorization.
+        # Finish that write, but never start its subsequent external call.
+        if self._failing is not None:
+            if inspect.iscoroutine(request):
+                request.close()
+            raise asyncio.CancelledError
         self.held_tokens += tokens
         self._release()
         try:
             return await request
+        except Exception as error:
+            # Publish the failure before joining the FIFO writer queue. The
+            # failing branch still waits for any active writer to finish.
+            if self._failing is None and not (
+                recoverable(error) if recoverable else isinstance(error, RetryableExecutionError)
+            ):
+                self._failing = asyncio.current_task()
+            raise
         finally:
             await self._acquire()
             self.held_tokens -= tokens
@@ -60,7 +83,11 @@ class NodeBatch:
             except BaseException:
                 # Fence further dispatches before releasing the writer. A task
                 # cancelled while reacquiring must not unlock another writer.
-                self._stopped = True
+                if self._failing is not None and self._failing is not asyncio.current_task():
+                    # A queued peer must not cancel the original failure or
+                    # replace it with a later budget or cancellation error.
+                    raise asyncio.CancelledError from None
+                self._failing = asyncio.current_task()
                 for task in tasks:
                     # A second cancellation can interrupt provider settlement.
                     if (
